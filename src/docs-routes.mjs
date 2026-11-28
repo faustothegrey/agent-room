@@ -79,6 +79,12 @@ function readJson(req, limit = 100_000) {
 // for any other path.
 function handleScreen(req, res, url, dir, screen) {
   const send = (status, type, body) => { res.writeHead(status, { 'content-type': type }); res.end(body); };
+  if (url.pathname === '/__preview-picker.js') {
+    if (req.method !== 'GET') { send(405, 'text/plain; charset=utf-8', 'Use GET.'); return true; }
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
+    res.end(PREVIEW_PICKER_JS);
+    return true;
+  }
   if (handleNext(req, res, url, screen)) return true;
   if (handleShell(req, res, url)) return true; // the terminal pane (host-shell.mjs)
   if (handleNotes(req, res, url, dir)) return true; // the Notes pane (notes.mjs)
@@ -303,6 +309,56 @@ function handleScreen(req, res, url, dir, screen) {
 // What the page can still send while viewing another node's line.
 const VIEW_COMMANDS = ['/usage', '/reload', '/restart', '/quit', '/shutdown'];
 
+// Small dev-only script an app can include via <script src="http://…/__preview-picker.js"></script>.
+// When framed inside agent-room, it reports the app's current route (including SPA navigation)
+// to the room's origin derived from this script's own URL. Standalone tabs do nothing.
+const PREVIEW_PICKER_JS = `(() => {
+  if (typeof window === 'undefined' || window.parent === window) return;
+  if (window.__agentRoomPreviewPickerInstalled) return;
+  let roomOrigin = null;
+  try {
+    let src = document.currentScript && document.currentScript.src;
+    if (!src) {
+      const scripts = document.scripts || [];
+      for (let i = scripts.length - 1; i >= 0; i--) {
+        if (/__preview-picker\\.js(?:\\?|$)/.test(scripts[i].src || '')) { src = scripts[i].src; break; }
+      }
+    }
+    if (!src) return;
+    const parsed = new URL(src);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+    roomOrigin = parsed.origin;
+  } catch { return; }
+  window.__agentRoomPreviewPickerInstalled = true;
+  let lastRoute = null;
+  const currentRoute = () => (location.pathname || '/') + (location.search || '') + (location.hash || '');
+  const report = (force) => {
+    const route = currentRoute();
+    if (!force && route === lastRoute) return;
+    lastRoute = route;
+    try { window.parent.postMessage({ type: 'agent-room:preview-route', route }, roomOrigin); } catch {}
+  };
+  const wrapHistory = (name) => {
+    const orig = history && history[name];
+    if (typeof orig !== 'function') return;
+    history[name] = function (...args) {
+      const result = orig.apply(this, args);
+      report(false);
+      return result;
+    };
+  };
+  wrapHistory('pushState');
+  wrapHistory('replaceState');
+  window.addEventListener('popstate', () => report(false));
+  window.addEventListener('hashchange', () => report(false));
+  window.addEventListener('message', (event) => {
+    if (event.origin !== roomOrigin || event.source !== window.parent) return;
+    if (event.data && event.data.type === 'agent-room:preview-ping') report(true);
+  });
+  report(true);
+})();
+`;
 
-return { fromOwnPage, ATTACH_LIMIT, ATTACH_TOTAL, saveAttachments, handleScreen, ownHost };
+
+return { fromOwnPage, ATTACH_LIMIT, ATTACH_TOTAL, saveAttachments, handleScreen, ownHost, PREVIEW_PICKER_JS };
 }
