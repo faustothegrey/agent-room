@@ -113,6 +113,7 @@ export interface ProviderHealthReply {
   permissions?: Record<string, PermissionReport> | null;
   diagnostics?: HealthDiagnostics | null;
   promptRunning: string[]; promptResults: { provider: string; model: string; at: string; durationMs: number; outcome: string; reply?: string | null; error?: string | null }[];
+  capabilities?: CapabilitiesReport | null;
   sessions: { room: string; board: string | null; agents: { role: string; name: string; provider: string; id: string | null; lastTurn?: { ended: string; outcome: string; error?: { at: string; message: string } | null } | null }[] }[];
   leftoversChecked: string | null; nextLeftovers: string | null; running: HealthProgram[]; leftovers: HealthProgram[];
   quota: { room: string; reachable: boolean | null; measured: string | null; providers?: Record<string, string | null>; checked: string | null }[];
@@ -130,6 +131,19 @@ export interface HealthDiagnostics {
 export interface PermissionReport {
   launch: string; state: 'ok' | 'problem' | 'unknown'; mode: string | null; problems: string[]; checked: string | null;
   config: { file: string; found?: boolean; error?: string } | null; live: { mode: string; at: string } | null;
+}
+export interface CapabilityResult {
+  provider: 'claude' | 'codex' | 'agy';
+  capability: 'browser' | 'computer';
+  outcome: 'passed' | 'failed' | 'not_given' | 'not_tested';
+  error?: string | null;
+  at?: string | null;
+  durationMs?: number | null;
+}
+export interface CapabilitiesReport {
+  running: boolean;
+  checked: string | null;
+  results: CapabilityResult[];
 }
 export interface HealthProgram { pid: number; provider: string; agent: string; room: string; started?: string | null; unverified?: boolean }
 export interface PromptTestRequest { provider: string; model: string }

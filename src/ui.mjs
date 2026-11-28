@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import * as defaultInstructions from './instructions.mjs';
 import { formattedTurn as defaultFormattedTurn } from './room.mjs';
 // Preserve the public exports for callers that import ui.mjs directly.
-const { run: runCommand } = await import(`./agents.mjs${new URL(import.meta.url).search}`);
+const { run: runCommand, LAUNCH_CAPABILITIES } = await import(`./agents.mjs${new URL(import.meta.url).search}`);
 const laneModule = await import(`./lanes.mjs${new URL(import.meta.url).search}`);
 const workshopModule = await import(`./workshop.mjs${new URL(import.meta.url).search}`);
 const boardsModule = await import(`./boards.mjs${new URL(import.meta.url).search}`);
@@ -300,7 +300,7 @@ export async function load(ctx, v) {
   const researchingInstructions = readRulebooks('researching');
   const instructions = isResearch ? researchingInstructions : discussingInstructions;
   const workerInstructions = readRulebooks('worker');
-  const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
+  const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, CHROME_TOOLS, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
   const { createRoom, closingStatement, formattedTurn } = await import(`./room.mjs${v}`);
   const docs = await import(`./docs.mjs${v}`);
   const lanes = await import(`./lanes.mjs${v}`);
@@ -369,10 +369,13 @@ export async function load(ctx, v) {
   });
   const testPrompt = (room, provider, model, options) =>
     runPromptTest(room, provider, model, runner, { parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM }, options);
+  const testCapabilities = (room, options) =>
+    runCapabilityTest(room, runner, { parseClaudeStream, CLAUDE_STREAM, CHROME_TOOLS }, options);
   return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
     permissions: { read: readPermissionConfig, report: permissionReport },
     shop: roomShop,
     testPrompt,
+    testCapabilities,
     // A new worker agent on `session` (detachWorker), as this load made ctx.worker.
     makeWorker,
     // Close's closing statement, written by a one-off agent with the worker's provider and model, in
@@ -456,6 +459,7 @@ function wire(ctx) {
   };
   ctx.screen.providerHealth = () => healthView(ctx);
   ctx.screen.testPrompt = (body) => ctx.testPrompt(ctx, body?.provider, body?.model);
+  ctx.screen.testCapabilities = () => ctx.testCapabilities(ctx);
   ctx.screen.checkProviderHealth = () => checkProviderHealth(ctx, { diagnostics: true }); // Check now
   ctx.screen.saveSettings = (value) => (value?.scope === 'defaults' ? saveDefaultSettings(ctx, value) : saveSettings(ctx, value));
   ctx.screen.retryWork = (id, settings) => retryWork(ctx, id, settings);
@@ -1289,6 +1293,7 @@ export function route(hub, req, res) {
     req.url = m[2] + url.search; // what the room's handler sees: its own paths, as with one room
     return ctx.docs.handle(req, res, ctx.cwd, ctx.screen, roomPath(ctx));
   }
+  if (monitorModule.handleCapabilityProbe(hub, req, res, url)) return;
   if (url.pathname === '/__health') {
     return send(200, 'application/json', JSON.stringify({ app: 'agent-room', pid: process.pid, startedAt: hub.startedAt ?? null,
       rooms: rooms.map((r) => ({ id: r.id, root: r.cwd, pages: r.screen.clients.size })) }));
@@ -1503,8 +1508,8 @@ async function pairWith(ctx, peer, confirm) {
 
 // Monitoring binds the current coordinator; hub and room state retain timer ownership.
 const monitor = monitorModule.createMonitor({ hubOf, toScreen, currentSettings, claudeModels, codexModels, agyModels,
-  modelAlignment, readDefaults, sessionView, folderOf: (...args) => folderOf(...args) });
-export const { monitorAgentTurns, checkLogins, checkLeftovers, checkCli, runPromptTest, monitorView, startupChecks, startupProblems } = monitor;
+  modelAlignment, readDefaults, sessionView, folderOf: (...args) => folderOf(...args), launchCapabilities: LAUNCH_CAPABILITIES });
+export const { monitorAgentTurns, checkLogins, checkLeftovers, checkCli, runPromptTest, runCapabilityTest, monitorView, startupChecks, startupProblems } = monitor;
 const { refreshQuota, watchMonitor, healthView, checkProviderHealth, showMonitor } = monitor;
 
 // Board callbacks are rebound with each UI version; running operations keep their original set.

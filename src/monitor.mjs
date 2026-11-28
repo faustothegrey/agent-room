@@ -1,5 +1,6 @@
 // Per-room quota and server-wide provider monitoring, bound to the current room coordinator.
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,8 +32,73 @@ export function parseProcesses(text, recorded) {
 const execText = (command, args, { ok = [] } = {}) => new Promise((resolve, reject) => execFile(command, args, { timeout: 20_000, env: { ...process.env, LC_ALL: 'C' } },
   (err, out) => err && !ok.includes(err.code) ? reject(err) : resolve(String(out ?? ''))));
 
+const PROBE_PREFIX = '/__capability-probe/';
+const CAPABILITY_PROVIDERS = ['claude', 'codex', 'agy'];
+const CAPABILITIES = ['browser', 'computer'];
+// One-off probe page on the server's own HTTP server for capability tests: GET records that the
+// page was opened and serves one button; clicking POSTs the per-run code back to confirm it.
+export function handleCapabilityProbe(hub, req, res, url) {
+  if (!url.pathname.startsWith(PROBE_PREFIX)) return false;
+  const send = (status, type, body) => { res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' }); res.end(body); };
+  const code = url.pathname.slice(PROBE_PREFIX.length);
+  const probe = hub.capabilityProbe;
+  if (!probe || !code || code !== probe.code) { send(404, 'text/plain; charset=utf-8', 'No active capability probe for this code.'); return true; }
+  if (req.method === 'GET') {
+    probe.opened = true;
+    const html = `<!doctype html>
+<meta charset="utf-8">
+<title>Agent-room capability probe</title>
+<button id="probe-button" type="button">Confirm browser capability</button>
+<p id="status"></p>
+<script>
+const button = document.getElementById('probe-button');
+const status = document.getElementById('status');
+button.addEventListener('click', async () => {
+  button.disabled = true;
+  try {
+    const res = await fetch(location.pathname, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: ${JSON.stringify(code)} }) });
+    status.textContent = res.ok ? 'Confirmed.' : 'Failed: ' + res.status;
+  } catch (err) { status.textContent = 'Failed: ' + err.message; }
+});
+</script>`;
+    send(200, 'text/html; charset=utf-8', html);
+    return true;
+  }
+  if (req.method === 'POST') {
+    let body = '';
+    req.on('data', (d) => { body += d; if (body.length > 1024) req.destroy(); });
+    req.on('end', () => {
+      let parsed = null;
+      try { parsed = JSON.parse(body); } catch {}
+      if (hub.capabilityProbe !== probe || parsed?.code !== probe.code) {
+        send(403, 'text/plain; charset=utf-8', 'Invalid or expired probe code.');
+        return;
+      }
+      probe.clicked = true;
+      send(200, 'application/json', JSON.stringify({ ok: true }));
+    });
+    return true;
+  }
+  send(405, 'text/plain; charset=utf-8', 'Use GET or POST.');
+  return true;
+}
+
+export function capabilityRows(launchCapabilities, probed = new Map()) {
+  const rows = [];
+  for (const provider of CAPABILITY_PROVIDERS) {
+    for (const capability of CAPABILITIES) {
+      if (!launchCapabilities?.[provider]?.[capability]) {
+        rows.push({ provider, capability, outcome: 'not_given', error: null, at: null, durationMs: null });
+      } else {
+        rows.push(probed.get(`${provider}:${capability}`) ?? { provider, capability, outcome: 'not_tested', error: null, at: null, durationMs: null });
+      }
+    }
+  }
+  return rows;
+}
+
 export function createMonitor({ hubOf, toScreen, currentSettings, claudeModels, codexModels, agyModels,
-  modelAlignment, readDefaults, sessionView, folderOf }) {
+  modelAlignment, readDefaults, sessionView, folderOf, launchCapabilities }) {
 // Turn records live only in memory, keyed by the actual provider session, never in checkpoints.
 // With `ctx` (its room), each turn that ends also updates its provider's quota (turnQuota).
 function monitorAgentTurns(agent, session, records, ctx) {
@@ -210,6 +276,67 @@ async function runPromptTest(ctx, provider, model, runner, parsers, { scheduled 
   updateStartupSummary(hub);
   return result;
 }
+// Capability tests (README, "Provider health"): run only on explicit click, one run at a time,
+// separate from Check now, startup checks and scheduled checks. Keeps results in memory only.
+const CAPABILITY_TIMEOUT_MS = 90_000;
+async function runCapabilityTest(ctx, runner, parsers, { timeoutMs = CAPABILITY_TIMEOUT_MS, probeBaseUrl } = {}) {
+  const hub = hubOf(ctx);
+  if (hub.capabilityRunning) throw new Error('A capability test is already running.');
+  hub.capabilityRunning = true;
+  const probed = new Map();
+  let quota = null;
+  try {
+    if (launchCapabilities?.claude?.browser) {
+      const started = Date.now(), at = new Date(started).toISOString();
+      const baseUrl = probeBaseUrl ?? (hub.server?.address()?.port ? `http://127.0.0.1:${hub.server.address().port}` : null);
+      if (!baseUrl) {
+        probed.set('claude:browser', { provider: 'claude', capability: 'browser', outcome: 'failed',
+          error: 'No HTTP server is listening for the capability probe.', at, durationMs: Date.now() - started });
+      } else {
+        const code = randomBytes(16).toString('hex');
+        const probe = { code, opened: false, clicked: false };
+        hub.capabilityProbe = probe;
+        const probeUrl = `${baseUrl.replace(/\/+$/, '')}${PROBE_PREFIX}${code}`;
+        const prompt = `Open ${probeUrl} in a new browser tab, click the button on that page, then close that tab.`;
+        const args = ['-p', ...parsers.CLAUDE_STREAM, '--no-session-persistence', '--chrome', '--strict-mcp-config',
+          '--allowedTools', 'ToolSearch', ...parsers.CHROME_TOOLS, '--tools', 'ToolSearch'];
+        let dir, runError = null;
+        try {
+          dir = mkdtempSync(join(tmpdir(), 'agent-room-capability-test-'));
+          const output = await runner('claude', args, { input: prompt, cwd: dir, timeoutMs, agent: 'capability test' });
+          if (parsers.parseClaudeStream) {
+            try {
+              const parsed = parsers.parseClaudeStream(output);
+              quota = parsed.quota ?? null;
+              if (parsed.result?.is_error) runError = `claude: ${parsed.result.result || 'probe failed'}`;
+            } catch {}
+          }
+        } catch (err) { runError = err?.message || String(err); }
+        finally {
+          if (hub.capabilityProbe === probe) hub.capabilityProbe = null;
+          try { if (dir) rmSync(dir, { recursive: true, force: true }); }
+          catch (err) { runError = [runError, `Could not remove temporary folder: ${err.message}`].filter(Boolean).join('; '); }
+        }
+        // Only the server receiving the button click with this run's code proves browser use;
+        // the agent's reply is not evidence.
+        const outcome = probe.clicked ? 'passed' : 'failed';
+        let error = null;
+        if (!probe.clicked) {
+          const reason = probe.opened ? 'page opened, button not clicked' : 'page never opened';
+          error = runError ? `${reason} (${runError})` : reason;
+        }
+        probed.set('claude:browser', { provider: 'claude', capability: 'browser', outcome, error, at, durationMs: Date.now() - started });
+      }
+    }
+    const results = capabilityRows(launchCapabilities, probed);
+    hub.capabilityResults = { at: new Date().toISOString(), results };
+    if (quota) await feedQuota(ctx, 'claude', quota);
+    return hub.capabilityResults;
+  } finally {
+    hub.capabilityProbe = null;
+    hub.capabilityRunning = false;
+  }
+}
 // Each provider's permission configuration, read afresh (Check now and the startup checks).
 async function checkPermissions(hub) {
   const rooms = loadedRooms(hub), perms = rooms[0]?.permissions;
@@ -236,7 +363,10 @@ function healthView(ctx) {
       ...view.agents.map((a) => entry(a, 'member', a.name)), entry(view.worker, 'worker', `worker:${view.worker.name}`) ] };
   });
   return { promptResults: [...(hub.promptResults?.values() ?? [])].flatMap((results) => [...results.values()]),
-    promptRunning: [...(hub.promptRunning ?? [])], sessions, scheduledProviders: [...new Set(rooms.flatMap(providersOf))], catalogs,
+    promptRunning: [...(hub.promptRunning ?? [])],
+    capabilities: { running: !!hub.capabilityRunning, checked: hub.capabilityResults?.at ?? null,
+      results: hub.capabilityResults?.results ?? capabilityRows(launchCapabilities) },
+    sessions, scheduledProviders: [...new Set(rooms.flatMap(providersOf))], catalogs,
     configured: rooms.map((r) => ({ room: r.cwd, board: folderOf(r), agents: configured(currentSettings(r)).map((a) => ({ ...a, enabled: a.role === 'worker' || !(r.state.disabledAgents ?? []).includes(a.name) })) })),
     defaults: defaults ? configured(defaults) : null, diagnostics: m.diagnostics ?? null, permissions: permissionReports(hub), login: m.login, loginCurrent: m.loginCurrent ?? {}, cli: m.cli, errors: m.errors,
     leftovers: m.leftovers, leftoversChecked: m.leftoversChecked, nextLogin: m.nextLogin, nextLeftovers: m.nextLeftovers,
@@ -357,5 +487,5 @@ function showMonitor(ctx) {
 
 
 return { monitorAgentTurns, refreshQuota, watchMonitor, checkLogins, checkLeftovers, checkCli,
-  runPromptTest, healthView, checkProviderHealth, checkDiagnostics, monitorView, showMonitor, startupChecks, startupProblems, checkPermissions };
+  runPromptTest, runCapabilityTest, healthView, checkProviderHealth, checkDiagnostics, monitorView, showMonitor, startupChecks, startupProblems, checkPermissions };
 }

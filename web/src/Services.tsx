@@ -108,12 +108,13 @@ export function InstructionsPanel({ open }: { open: boolean }) {
     {set.pieces.map((piece) => <details className="ins-piece" key={piece.id}><summary><b>{piece.id}</b><span className="when">{piece.when}</span></summary>
       <div className="ins-intent">{piece.intent}</div><pre className="ins-content">{piece.content}</pre></details>)}</div>)}</div>;
 }
-type ProvidersPost = (path: '__settings' | '__provider-health' | '__prompt-test', body: SettingsSaveRequest | PromptTestRequest | Record<string, never>) => Promise<Response>;
+type ProvidersPost = (path: '__settings' | '__provider-health' | '__prompt-test' | '__capability-test', body: SettingsSaveRequest | PromptTestRequest | Record<string, never>) => Promise<Response>;
 // Provider health · all rooms on this server: what the server knows of each provider's CLI, login,
-// model list, prompt tests, operations, sessions, running and leftover programs and the quota meter.
+// model list, prompt tests, capabilities, operations, sessions, running and leftover programs and the quota meter.
 function Health({ open, post }: { open: boolean; post: ProvidersPost }) {
   const [data, setData] = useState<ProviderHealthReply | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [models, setModels] = useState<Record<string, string>>({}), [tests, setTests] = useState<Record<string, string>>({}), [testing, setTesting] = useState<Record<string, boolean>>({});
+  const [capTesting, setCapTesting] = useState(false), [capStatus, setCapStatus] = useState('');
   const load = async (check = false) => {
     setBusy(true);
     try { const res = check ? await post('__provider-health', {}) : await fetch('__provider-health'); if (!res.ok) throw new Error(await res.text()); setData(await res.json() as ProviderHealthReply); setError(''); setTesting({}); }
@@ -181,6 +182,22 @@ function Health({ open, post }: { open: boolean; post: ProvidersPost }) {
           catch (e) { setTests((t) => ({ ...t, [provider]: ' Could not run test: ' + message(e) })); setTesting((t) => ({ ...t, [provider]: false })); }
         }}>Test prompt (uses quota)</button><span>{tests[provider]}</span></p>);
       for (const r of data.promptResults.filter((item) => item.provider === provider)) line(provider.toUpperCase() + ' · ' + (r.model || 'CLI default') + ' · ' + when(r.at) + ' · ' + (r.durationMs / 1000).toFixed(1) + ' s · ' + r.outcome + ' · reply: ' + (r.reply || '(none)') + (r.error ? ' · error: ' + r.error : ''));
+    }
+    heading('Capabilities');
+    line('Capability tests use quota and run only when clicked (not part of Check now, startup checks or scheduled checks).');
+    const caps = data.capabilities;
+    lines.push(<p key={lines.length}><button type="button" disabled={capTesting || !!caps?.running} onClick={async () => {
+      setCapTesting(true); setCapStatus(' Running…');
+      try { const res = await post('__capability-test', {}); if (!res.ok) throw new Error(await res.text()); await load(); setCapStatus(''); }
+      catch (e) { setCapStatus(' Could not run test: ' + message(e)); }
+      finally { setCapTesting(false); }
+    }}>Test capabilities (uses quota)</button><span>{capStatus}</span></p>);
+    const capLabel: Record<string, string> = { browser: 'Browser use', computer: 'Computer use (desktop control)' };
+    for (const r of caps?.results ?? []) {
+      const label = r.provider.toUpperCase() + ' · ' + (capLabel[r.capability] ?? r.capability);
+      if (r.outcome === 'not_given') line(label + ': not given by agent-room');
+      else if (r.outcome === 'not_tested') line(label + ': not tested yet');
+      else line(label + ': ' + r.outcome + (r.error ? ' (' + r.error + ')' : '') + ' · ' + when(r.at) + (typeof r.durationMs === 'number' ? ' · ' + (r.durationMs / 1000).toFixed(1) + ' s' : ''));
     }
     heading('Operations');
     line('Operations · provider and model used now');

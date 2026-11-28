@@ -16,12 +16,21 @@ import * as defaultInstructions from './instructions.mjs';
 // look-and-click subset of Claude in Chrome (no JavaScript, forms, uploads or batches). The
 // claude.ai connectors (Gmail, Calendar, Drive, Docs) are left out: --strict-mcp-config drops them.
 const CLAUDE_TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', 'Bash'];
-const CHROME_TOOLS = ['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'computer', 'read_page',
+export const CHROME_TOOLS = ['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'computer', 'read_page',
   'get_page_text', 'find', 'read_console_messages', 'read_network_requests', 'resize_window'].map((t) => `mcp__claude-in-chrome__${t}`);
 // Headless claude refuses anything that would need a permission prompt, so these are pre-approved.
 // The plain tool names allow any path. The read tools are listed too: inside the working directory
 // they need no approval, but outside it they do.
 const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', ...CHROME_TOOLS, 'Bash'];
+const CLAUDE_CHROME = CHROME_TOOLS.length > 0 && CHROME_TOOLS.every((t) => CLAUDE_ALLOWED.includes(t));
+// Capabilities agent-room grants each provider via its launch flags (one source of truth for
+// Providers' capability tests). Claude in Chrome's `computer` tool acts inside the browser tab,
+// not desktop control; no provider is launched with desktop computer-use tools.
+export const LAUNCH_CAPABILITIES = {
+  claude: { browser: CLAUDE_CHROME, computer: false },
+  codex: { browser: false, computer: false },
+  agy: { browser: false, computer: false },
+};
 
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 // An agent's working directory: a path, or a function giving it at each turn (the worker's worktree,
@@ -166,7 +175,8 @@ export function createClaudeAgent({ name, model, cwd, timeoutMs, instructions, r
         args.push(session.started ? '--resume' : '--session-id', session.id);
         if (model) args.push('--model', model);
         if (instructions) args.push('--append-system-prompt', instructions);
-        args.push('--chrome', '--strict-mcp-config', '--allowedTools', ...CLAUDE_ALLOWED);
+        if (CLAUDE_CHROME) args.push('--chrome');
+        args.push('--strict-mcp-config', '--allowedTools', ...CLAUDE_ALLOWED);
         // --tools is variadic, so it must come last: the prompt goes on stdin.
         args.push('--tools', ...CLAUDE_TOOLS);
         return runner('claude', args, { input: prompt, cwd: at(cwd), timeoutMs, agent: name });

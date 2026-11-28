@@ -8019,3 +8019,133 @@ test('delete archived and deferred sprints/workbenches: succeeds, clears finishe
   assert.equal(existsSync(benchDir), false);
   assert.match(lastStatus().text, new RegExp(`Deleted the workbench ${benchName}`));
 });
+
+test('capability tests: not-given rows derived from launch config, Claude Chrome probe verifies click via server, stays active until exit, invalidates code, and distinguishes opened vs never opened', async () => {
+  const { existsSync } = await import('node:fs');
+  const { createServer } = await import('node:http');
+  const { CHROME_TOOLS, LAUNCH_CAPABILITIES, CLAUDE_STREAM, parseClaudeStream } = await import('../src/agents.mjs');
+  const { createMonitor, handleCapabilityProbe, capabilityRows } = await import('../src/monitor.mjs');
+
+  // "Not given" rows come from LAUNCH_CAPABILITIES in src/agents.mjs (one source of truth).
+  assert.equal(LAUNCH_CAPABILITIES.claude.browser, true);
+  assert.equal(LAUNCH_CAPABILITIES.claude.computer, false);
+  assert.equal(LAUNCH_CAPABILITIES.codex.browser, false);
+  assert.equal(LAUNCH_CAPABILITIES.codex.computer, false);
+  assert.equal(LAUNCH_CAPABILITIES.agy.browser, false);
+  assert.equal(LAUNCH_CAPABILITIES.agy.computer, false);
+  const initialRows = capabilityRows(LAUNCH_CAPABILITIES);
+  assert.deepEqual(initialRows.filter((r) => r.outcome === 'not_given').map((r) => `${r.provider}:${r.capability}`),
+    ['claude:computer', 'codex:browser', 'codex:computer', 'agy:browser', 'agy:computer']);
+  assert.deepEqual(initialRows.filter((r) => r.outcome === 'not_tested').map((r) => `${r.provider}:${r.capability}`),
+    ['claude:browser']);
+
+  const catalog = { status: () => ({ loaded: true, checked: 'x', models: [], error: null }), refresh: async () => {} };
+  const m = createMonitor({ hubOf: (c) => c.hub, toScreen: () => {}, currentSettings: () => ({ agents: [], worker: { provider: 'claude', model: '' } }),
+    claudeModels: [], codexModels: Object.assign(() => [], catalog), agyModels: catalog, modelAlignment: () => 'as saved', readDefaults: () => null,
+    sessionView: () => ({ agents: [], worker: {} }), folderOf: () => null, launchCapabilities: LAUNCH_CAPABILITIES });
+  const hub = { rooms: new Map(), monitor: { login: {}, leftovers: [], cli: {}, errors: { login: {}, cli: {}, leftovers: null } } };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (handleCapabilityProbe(hub, req, res, url)) return;
+    res.writeHead(404); res.end('Not found');
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  hub.server = server;
+  const ctx = { cwd: '/a', hub, usage: {}, room: { agents: [] }, worker: { provider: 'claude' }, screen: { clients: new Set(), transcript: [] },
+    programs: { running: new Set() }, state: {}, sessions: new Map() };
+  hub.rooms.set('a', ctx);
+  const parsers = { CLAUDE_STREAM, CHROME_TOOLS, parseClaudeStream };
+  const okStream = '{"type":"result","result":"Clicked the button.","is_error":false}\n';
+
+  try {
+    // Before running: healthView shows not_tested for Claude browser and not_given for the rest.
+    const before = m.healthView(ctx).capabilities;
+    assert.equal(before.running, false);
+    assert.equal(before.checked, null);
+    assert.equal(before.results.find((r) => r.provider === 'claude' && r.capability === 'browser').outcome, 'not_tested');
+    assert.equal(before.results.filter((r) => r.outcome === 'not_given').length, 5);
+
+    // 1. Passing run: verify Claude flags, temp empty dir, one-run-at-a-time even after click arrives, and code invalidation after exit.
+    let seenCall, probeUrl, releaseRunner;
+    const clickedPromise = new Promise((resolve, reject) => {
+      const fakeRunner = async (command, args, opts) => {
+        try {
+          seenCall = { command, args, opts };
+          assert.ok(existsSync(opts.cwd));
+          const match = opts.input.match(/http:\/\/127\.0\.0\.1:\d+\/__capability-probe\/([0-9a-f]+)/);
+          assert.ok(match, 'prompt includes probe URL with hex code');
+          probeUrl = match[0];
+          const code = match[1];
+          // Wrong code is rejected and does not pass.
+          const wrong = await fetch(probeUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'wrong' }) });
+          assert.equal(wrong.status, 403);
+          // Open the page (GET) and click the button (POST with code).
+          const page = await fetch(probeUrl);
+          assert.equal(page.status, 200);
+          assert.match(await page.text(), /Confirm browser capability/);
+          const click = await fetch(probeUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+          assert.equal(click.status, 200);
+          const hold = new Promise((done) => { releaseRunner = done; });
+          resolve();
+          // Keep the process running after the click arrives to verify the run stays active.
+          await hold;
+          return okStream;
+        } catch (err) {
+          reject(err);
+          throw err;
+        }
+      };
+      // Start run without awaiting yet.
+      ctx._runPromise = m.runCapabilityTest(ctx, fakeRunner, parsers);
+    });
+    await clickedPromise;
+    assert.equal(m.healthView(ctx).capabilities.running, true);
+    await assert.rejects(m.runCapabilityTest(ctx, async () => okStream, parsers), /already running/);
+    releaseRunner();
+    const passedRun = await ctx._runPromise;
+
+    assert.equal(seenCall.command, 'claude');
+    assert.ok(seenCall.args.includes('--chrome'));
+    assert.ok(seenCall.args.includes('--strict-mcp-config'));
+    assert.ok(seenCall.args.includes('--no-session-persistence'));
+    assert.ok(!seenCall.args.includes('--model'));
+    assert.ok(!seenCall.args.includes('Bash'));
+    assert.ok(!seenCall.args.includes('WebFetch'));
+    assert.ok(!seenCall.args.includes('Read'));
+    assert.ok(!seenCall.args.includes('Write'));
+    const toolsIdx = seenCall.args.indexOf('--tools');
+    assert.deepEqual(seenCall.args.slice(toolsIdx + 1), ['ToolSearch']);
+    for (const tool of CHROME_TOOLS) assert.ok(seenCall.args.includes(tool));
+    assert.equal(seenCall.opts.timeoutMs, 90_000);
+    assert.equal(existsSync(seenCall.opts.cwd), false, 'temporary folder is removed after run');
+
+    const claudeBrowser = passedRun.results.find((r) => r.provider === 'claude' && r.capability === 'browser');
+    assert.equal(claudeBrowser.outcome, 'passed');
+    assert.equal(claudeBrowser.error, null);
+    assert.ok(claudeBrowser.at);
+    assert.equal(m.healthView(ctx).capabilities.running, false);
+    assert.equal(m.healthView(ctx).capabilities.checked, passedRun.at);
+    // Code is invalidated once the run finishes.
+    assert.equal((await fetch(probeUrl)).status, 404);
+    assert.equal((await fetch(probeUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404);
+
+    // 2. Agent reply claiming success without opening the page -> failed ("page never opened").
+    const neverOpened = await m.runCapabilityTest(ctx, async () => okStream, parsers);
+    const neverRow = neverOpened.results.find((r) => r.provider === 'claude' && r.capability === 'browser');
+    assert.equal(neverRow.outcome, 'failed');
+    assert.equal(neverRow.error, 'page never opened');
+
+    // 3. Page opened (GET) but button not clicked (no POST) -> failed ("page opened, button not clicked").
+    const openedOnly = await m.runCapabilityTest(ctx, async (_cmd, _args, opts) => {
+      const url = opts.input.match(/http:\/\/127\.0\.0\.1:\d+\/__capability-probe\/[0-9a-f]+/)[0];
+      assert.equal((await fetch(url)).status, 200);
+      return okStream;
+    }, parsers);
+    const openedRow = openedOnly.results.find((r) => r.provider === 'claude' && r.capability === 'browser');
+    assert.equal(openedRow.outcome, 'failed');
+    assert.equal(openedRow.error, 'page opened, button not clicked');
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((done) => server.close(done));
+  }
+});
