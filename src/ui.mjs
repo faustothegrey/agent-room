@@ -30,7 +30,7 @@ const real = (p) => (existsSync(p) ? realpathSync(p) : p);
 export const USAGE = `Usage: agent-room [--agents claude,codex] [--worker claude:Worker] [--cwd DIR] [--port 5566] [--no-screen] [--open] [--reopen NAME] [--dev]
                   [--node NAME [--peer NAME=http://ADDRESS:PORT ...]]
 
-Providers: claude, codex, agy. Each agent is provider[:name[:model]], e.g. --agents claude:Ada:opus,codex:Linus
+Providers: claude, codex, agy (and hermes for --worker only). Each agent is provider[:name[:model]], e.g. --agents claude:Ada:opus,codex:Linus
 Without saved defaults: discussion claude,codex; worker claude:Worker.
 The provider/model sections in the Discussion and Worker tabs save changes automatically to
 ~/.config/agent-room/defaults.json. CLI flags override the corresponding defaults for this launch.
@@ -99,15 +99,16 @@ export function validateSettings(value) {
   if (!value || !Array.isArray(value.agents) || !value.agents.length || value.agents.length > 8)
     throw new Error('Choose between 1 and 8 discussion agents.');
   const names = new Set();
-  const agent = (a) => {
-    if (!a || !['claude', 'codex', 'agy'].includes(a.provider)) throw new Error('Choose Claude, Codex or Agy.');
+  const agent = (a, isWorker = false) => {
+    const allowed = isWorker ? ['claude', 'codex', 'agy', 'hermes'] : ['claude', 'codex', 'agy'];
+    if (!a || !allowed.includes(a.provider)) throw new Error(isWorker ? 'Choose Claude, Codex, Agy or Hermes.' : 'Choose Claude, Codex or Agy.');
     if (typeof a.name !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(a.name)) throw new Error('Names must use letters, numbers, underscores or hyphens.');
     if (names.has(a.name.toLowerCase())) throw new Error('Each agent and the worker need a different name.');
     names.add(a.name.toLowerCase());
-    if (typeof a.model !== 'string' || !/^[A-Za-z0-9._[\]()-]*$/.test(a.model) || a.model.length > 150) throw new Error('Invalid model ID.');
+    if (typeof a.model !== 'string' || !/^[A-Za-z0-9._/[\]()-]*$/.test(a.model) || a.model.length > 150) throw new Error('Invalid model ID.');
     return { provider: a.provider, name: a.name, model: a.model };
   };
-  return { agents: value.agents.map(agent), worker: agent(value.worker) };
+  return { agents: value.agents.map((a) => agent(a, false)), worker: agent(value.worker, true) };
 }
 export function readDefaults(file = defaultsFile()) {
   try { return validateSettings(JSON.parse(readFileSync(file, 'utf8'))); }
@@ -175,10 +176,11 @@ export function codexModelCatalog(read = readFileSync, now = Date.now) {
 const codexModels = codexModelCatalog();
 const claudeModels = ['opus', 'sonnet', 'haiku'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
 export function modelChoices() {
-  return { claude: claudeModels, codex: codexModels(), agy: agyModels() };
+  return { claude: claudeModels, codex: codexModels(), agy: agyModels(), hermes: [] };
 }
 export function modelAlignment(model, catalog) {
   if (!model) return 'CLI default';
+  if (!catalog) return 'custom';
   if (!catalog.loaded) return catalog.checked ? 'list unavailable' : 'list not read yet';
   return catalog.models.some((m) => m.id === model) ? 'in list' : 'not in list';
 }
@@ -519,7 +521,9 @@ export function sessionView(ctx) {
   const id = (agent, key) => {
     const session = ctx.sessions?.get(key);
     return agent.provider === 'claude' ? (session?.started ? session.id : null)
-      : agent.provider === 'codex' ? session?.threadId : agent.provider === 'agy' ? session?.conversationId : null;
+      : agent.provider === 'codex' ? session?.threadId
+      : agent.provider === 'agy' ? session?.conversationId
+      : agent.provider === 'hermes' ? session?.sessionId : null;
   };
   return { agents: ctx.room.agents.map((a) => ({ name: a.name, provider: a.provider, id: id(a, a.name) ?? null })),
     worker: { name: ctx.worker.name, provider: ctx.worker.provider, id: id(ctx.worker, `worker:${ctx.worker.name}`) ?? null } };

@@ -4,7 +4,8 @@ agent-room is a collaboration platform for a human and several AI agents. You an
 discuss and revise ideas around shared documents and drawings, with the conversation and its
 subject visible together, and a separate worker agent carries out your instructions in its own
 Git worktree. It is domain-agnostic: a room is any folder, holding any kind of work. Agents run
-through your installed Claude Code, Codex and Antigravity (`agy`) CLIs, using their existing authentication and
+through your installed Claude Code, Codex and Antigravity (`agy`) CLIs (and optionally Hermes Agent
+`hermes` for the worker), using their existing authentication and
 subscriptions.
 
 How it works (the two harnesses,
@@ -13,7 +14,7 @@ the main loop, the core protocol, the summary contract, current restrictions) is
 
 ## Start a room
 
-Requires Node.js 20 or newer and the installed, authenticated CLI commands for the providers you use (`claude`, `codex` or `agy`).
+Requires Node.js 20 or newer and the installed, authenticated CLI commands for the providers you use (`claude`, `codex` or `agy`, plus `hermes` on `PATH` configured with a provider if you use Hermes for the worker).
 The default sprint uses both providers; Claude also supplies new board titles.
 Browser opening, the folder chooser and the Dock launcher use macOS commands.
 
@@ -614,11 +615,19 @@ from later rounds and summaries in this discussion; **Enable** brings it back wi
 session. At least one agent must remain enabled. This choice survives Reload and Resume of the
 discussion, and does not change other discussions or future-room defaults.
 
-- **Provider:** Claude, Codex or Agy, for both discussion agents and the worker.
+- **Provider:** Claude, Codex or Agy for discussion agents; Claude, Codex, Agy or Hermes for the
+  worker (worker-only: selectable in **Worker · provider & model**, **Providers**, **Retry with…**,
+  or `--worker hermes[:name[:model]]`). Hermes requires `hermes` on `PATH`, already configured with
+  a provider. Worker runs pass `--in <worktree> --yolo --source tool` (so Hermes reads the
+  worktree's `AGENTS.md`) and use an isolated `0700` `HERMES_HOME` under
+  `~/.local/state/agent-room/hermes` (linking credentials from `~/.hermes` and writing a `0600`
+  `config.yaml` with automatic provider fallback and Hermes memory disabled, leaving `~/.hermes`'s
+  sessions, `SOUL.md` and personal memory untouched). Hermes shows no quota gauges or turn usage.
 - **Model:** Claude offers Opus, Sonnet and Haiku aliases. Codex reads the visible entries in
   its local `models_cache.json` under `CODEX_HOME` or `~/.codex`. There is no live account-model
-  lookup for Codex. Agy reads its available models from `agy models`. If a catalog is unavailable,
-  use CLI default or a custom model ID.
+  lookup for Codex. Agy reads its available models from `agy models`. Hermes has no model catalog
+  in agent-room: use CLI default (Hermes's configured default) or a custom model ID (such as
+  `deepseek/deepseek-v4-pro`). If a catalog is unavailable, use CLI default or a custom model ID.
 - **CLI default:** pass no model argument and let that CLI choose.
 - **Custom…:** enter a model ID supported by your installed CLI and account.
 - **Names:** use distinct names for the agents and worker, with letters, numbers, underscores

@@ -7,9 +7,9 @@
 // Access settings apply on every turn for discussion agents and the worker.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import * as defaultInstructions from './instructions.mjs';
 
 // Claude: Bash and the file, web and sub-agent built-ins, plus the
@@ -25,6 +25,7 @@ const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'W
 const CLAUDE_CHROME = CHROME_TOOLS.length > 0 && CHROME_TOOLS.every((t) => CLAUDE_ALLOWED.includes(t));
 export const CODEX_ROOM_ARGS = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="danger-full-access"'];
 export const AGY_ROOM_ARGS = ['--output-format', 'json', '--dangerously-skip-permissions'];
+export const HERMES_ROOM_ARGS = ['chat', '--yolo', '--source', 'tool'];
 // Capabilities agent-room grants each provider via its launch flags (one source of truth for
 // Providers' capability tests). Claude in Chrome's `computer` tool acts inside the browser tab,
 // not desktop control; no provider is launched with desktop computer-use tools. Claude isn't
@@ -46,9 +47,9 @@ const at = (cwd) => (typeof cwd === 'function' ? cwd() : cwd);
 // `record` ({ agent, room, dir? }, optional) writes the program in the record of programs (below)
 // until its process group ends. `started` (optional) is given the process as soon as it is spawned
 // (the worker's Stop now stops only its own task's).
-export function run(command, args, { input = '', cwd, timeoutMs = DEFAULT_TIMEOUT_MS, procs, record, started } = {}) {
+export function run(command, args, { input = '', cwd, env, captureStderr = false, timeoutMs = DEFAULT_TIMEOUT_MS, procs, record, started } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(command, args, { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const proc = spawn(command, args, { cwd, ...(env && { env }), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     proc.provider = command;
     if (record && proc.pid) recordProgram({ pid: proc.pid, started: new Date().toISOString(), provider: command, agent: record.agent, room: record.room, server: SERVER }, record.dir);
     const forget = () => { if (record && proc.pid) forgetProgram(proc.pid, record.dir); };
@@ -69,12 +70,17 @@ export function run(command, args, { input = '', cwd, timeoutMs = DEFAULT_TIMEOU
     proc.on('error', (err) => { clearTimeout(timer); procs?.delete(proc); forget(); reject(err); });
     proc.on('close', (code, signal) => {
       clearTimeout(timer);
+      const result = captureStderr ? { stdout, stderr } : stdout;
       if (code === 0) {
         // Exited 0: with input, only once all of it was sent; an error closing an empty stdin is harmless.
-        if (!input) resolve(stdout);
-        else sent.then((err) => (err ? reject(new Error(`${command} could not send the complete prompt: ${err.message}`)) : resolve(stdout)));
+        if (!input) resolve(result);
+        else sent.then((err) => (err ? reject(new Error(`${command} could not send the complete prompt: ${err.message}`)) : resolve(result)));
       } else if (code === null) reject(new Error(`${command} was stopped (${signal})`));
-      else reject(new Error(`${command} exited with code ${code}: ${stderr.trim().slice(-500)}`));
+      else {
+        const err = new Error(`${command} exited with code ${code}: ${stderr.trim().slice(-500)}`);
+        if (captureStderr) Object.assign(err, { code, stdout, stderr });
+        reject(err);
+      }
     });
     // Errors writing stdin (EPIPE when the program exits before reading it) are kept, not thrown.
     const sent = new Promise((done) => {
@@ -413,7 +419,110 @@ export function createAgyAgent({ name, model, cwd, timeoutMs, instructions, runn
   return agent;
 }
 
-const FACTORIES = { claude: createClaudeAgent, codex: createCodexAgent, agy: createAgyAgent };
+// Dedicated HERMES_HOME for agent-room worker runs: keeps sessions (state.db) and SOUL.md
+// separate from the user's personal ~/.hermes, links existing credentials (.env, auth.json,
+// shared/), and copies config.yaml with automatic provider fallback and memory disabled.
+export const hermesWorkerHome = (home = homedir()) => join(home, '.local', 'state', 'agent-room', 'hermes');
+export function prepareHermesConfig(yamlText) {
+  const kept = [];
+  let skipping = false;
+  for (const line of String(yamlText ?? '').split('\n')) {
+    if (skipping) {
+      if (/^\s*$/.test(line) || /^\s/.test(line)) continue;
+      skipping = false;
+    }
+    if (/^(?:fallback_providers|fallback_model|memory)\s*:/.test(line)) { skipping = true; continue; }
+    kept.push(line);
+  }
+  const body = kept.join('\n').replace(/\s+$/, '');
+  return (body ? `${body}\n` : '') + 'fallback_providers: []\nmemory:\n  memory_enabled: false\n  user_profile_enabled: false\n  provider: ""\n';
+}
+export function prepareHermesHome({ sourceHome = process.env.HERMES_HOME || join(homedir(), '.hermes'), workerHome = hermesWorkerHome() } = {}) {
+  mkdirSync(workerHome, { recursive: true, mode: 0o700 });
+  chmodSync(workerHome, 0o700);
+  const same = resolve(sourceHome) === resolve(workerHome);
+  if (!same) {
+    for (const item of ['.env', 'auth.json', 'shared']) {
+      const src = join(sourceHome, item), dst = join(workerHome, item);
+      let dstExists = false;
+      try { lstatSync(dst); dstExists = true; } catch {}
+      if (!dstExists && existsSync(src)) {
+        try { symlinkSync(src, dst); } catch {}
+      }
+    }
+  }
+  let rawConfig = '';
+  try { rawConfig = readFileSync(join(sourceHome, 'config.yaml'), 'utf8'); } catch {}
+  const temp = join(workerHome, `config.yaml.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temp, prepareHermesConfig(rawConfig), { mode: 0o600 });
+    chmodSync(temp, 0o600);
+    renameSync(temp, join(workerHome, 'config.yaml'));
+  } catch (err) {
+    try { unlinkSync(temp); } catch {}
+    throw err;
+  }
+  return workerHome;
+}
+
+// `hermes chat -q … -Q` prints the final reply on stdout and `session_id: <id>` on stderr.
+export function parseHermesOutput(stdout, stderr = '') {
+  const errText = String(stderr ?? '');
+  const outText = String(stdout ?? '').trim();
+  const errLine = errText.match(/^\s*Error:\s*(.+)$/m);
+  if (!outText && errLine) throw new Error(`hermes: ${errLine[1].trim()}`);
+  let sessionId = null;
+  for (const line of errText.split('\n')) {
+    const m = line.match(/^\s*session_id:\s*([A-Za-z0-9_-]+)\s*$/);
+    if (m) sessionId = m[1];
+  }
+  if (!sessionId) throw new Error('hermes: missing session ID');
+  if (!outText) throw new Error('hermes: empty response');
+  return { sessionId, text: outText, usage: null };
+}
+
+export function createHermesAgent({ name, model, cwd, timeoutMs, instructions, runner = run, session = {}, hermesHome }) {
+  const agent = {
+    name, provider: 'hermes', lastUsage: null,
+    reset() { delete session.sessionId; delete session.receivedInstructions; },
+    async turn(prompt) {
+      agent.lastUsage = null;
+      const dir = at(cwd);
+      const workerHome = hermesHome ?? prepareHermesHome();
+      const args = [...HERMES_ROOM_ARGS];
+      if (dir) args.push('--in', dir);
+      if (model) args.push('-m', model);
+      if (session.sessionId) args.push('--resume', session.sessionId);
+      const rules = instructions ?? '';
+      const includeRules = !session.sessionId || session.receivedInstructions !== rules;
+      const query = includeRules && rules ? `${rules}\n\n${prompt}` : prompt;
+      args.push('-q', query, '-Q');
+      let out;
+      try {
+        out = await runner('hermes', args, { cwd: dir, timeoutMs, agent: name, env: { ...process.env, HERMES_HOME: workerHome }, captureStderr: true });
+      } catch (err) {
+        if (err && typeof err === 'object' && ('stdout' in err || 'stderr' in err)) {
+          const stderrDetail = String(err.stderr ?? '').replace(/^\s*session_id:\s*\S+\s*$/gm, '').trim();
+          const stdoutDetail = String(err.stdout ?? '').trim();
+          const detail = (stderrDetail || stdoutDetail || String(err.stderr ?? '').trim()).slice(-500);
+          const prefix = err.code != null ? `hermes exited with code ${err.code}` : 'hermes';
+          throw new Error(detail ? `${prefix}: ${detail}` : prefix);
+        }
+        throw err;
+      }
+      const stdout = typeof out === 'string' ? out : out?.stdout;
+      const stderr = typeof out === 'string' ? '' : out?.stderr;
+      const result = parseHermesOutput(stdout, stderr);
+      session.sessionId = result.sessionId;
+      session.receivedInstructions = rules;
+      agent.lastUsage = result.usage;
+      return result.text;
+    },
+  };
+  return agent;
+}
+
+const FACTORIES = { claude: createClaudeAgent, codex: createCodexAgent, agy: createAgyAgent, hermes: createHermesAgent };
 
 export function createAgent(provider, options) {
   const factory = FACTORIES[provider];

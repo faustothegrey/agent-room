@@ -38,13 +38,13 @@ type Plan = ReturnType<typeof memberPlan>;
 export const incomplete = (r: Row) => r.active && r.custom && !r.model.trim();
 export const choice = (r: Row): AgentSettings => ({ name: r.name.trim(), provider: r.provider, model: r.custom ? r.model.trim() : r.model });
 // One provider / name / model row (agentRow); a member row also has its On box.
-export function AgentRow({ row, models, title, member, locked, disabled, change, commit }: { row: Row; models: Models; title: string; member: boolean; locked: boolean; disabled: boolean; change: (edit: Partial<Row> | 'provider' | 'toggle', value?: string | boolean) => void; commit: () => void }) {
+export function AgentRow({ row, models, title, member, worker = false, locked, disabled, change, commit }: { row: Row; models: Models; title: string; member: boolean; worker?: boolean; locked: boolean; disabled: boolean; change: (edit: Partial<Row> | 'provider' | 'toggle', value?: string | boolean) => void; commit: () => void }) {
   const label = (text: string) => member ? text : title + ' ' + text;
   const typed = useRef('');
   return <div className={'agent-row' + (member ? ' member-row' : '')} data-provider={row.provider} data-active={member ? String(row.active) : undefined}>
     {member && <label className="member-toggle">On<input type="checkbox" aria-label={title + ' On'} checked={row.active} disabled={locked} onChange={(e) => change('toggle', e.target.checked)} /></label>}
     <label>{label('provider')}<select aria-label={title + ' provider'} value={row.provider} disabled={disabled} onChange={(e) => change('provider', e.target.value)}>
-      <option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Agy</option></select></label>
+      <option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Agy</option>{worker && <option value="hermes">Hermes</option>}</select></label>
     <label>{label('name')}<input aria-label={title + ' name'} className={row.automatic && member ? 'auto-name' : undefined} value={row.name} required={!member || row.active} disabled={disabled}
       onFocus={(e) => { typed.current = e.target.value; }} onChange={(e) => change({ name: e.target.value })} onBlur={(e) => { if (e.target.value !== typed.current) commit(); }} /></label>
     <label>{label('model')}<select aria-label={title + ' model'} value={row.custom ? '__custom' : row.model} disabled={disabled} onChange={(e) => change(e.target.value === '__custom' ? { custom: true, model: '' } : { custom: false, model: e.target.value })}>
@@ -129,7 +129,7 @@ export function SettingsPanel({ scope, room, post, queue, openSignal }: { scope:
     <summary>{scope === 'talk' ? 'Discussion members' : 'Worker'} · <span>{models.length ? models.join(', ') : 'provider & model'}</span></summary>
     {open && <form aria-label={scope === 'talk' ? 'Discussion members' : 'Worker settings'} onSubmit={(e) => { e.preventDefault(); save(); }}>
       {panel && <p className="settings-hint">{panel.hint}</p>}
-      {panel?.rows.map((row, i) => <AgentRow key={i} row={row} models={panel.models} title={scope === 'talk' ? 'Agent ' + (i + 1) : 'Worker'} member={!!panel.plan || panel.members}
+      {panel?.rows.map((row, i) => <AgentRow key={i} row={row} models={panel.models} title={scope === 'talk' ? 'Agent ' + (i + 1) : 'Worker'} member={!!panel.plan || panel.members} worker={scope === 'work'}
         locked={panel.members ? row.active && membersOn <= 1 : !!panel.plan?.locked(i)} disabled={panel.members} change={change(i)} commit={save} />)}
       <div className="settings-hint">{sessions.map((s) => <div key={s.name}>{s.name + ' (' + s.provider + ') session ID: ' + (s.id ?? 'available after its first completed turn')}</div>)}</div>
       {panel?.note && (panel.plan ? panel.rows.some((_, i) => panel.plan!.locked(i)) : true) && <p className="settings-hint member-note">{panel.note}</p>}

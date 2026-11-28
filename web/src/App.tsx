@@ -812,7 +812,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     try {
       await settingsQueue.current;
       const data = await readSettings(), worker = data.settings.worker;
-      const custom = !!worker.model && !data.models[worker.provider].some((model) => model.id === worker.model);
+      const custom = !!worker.model && !(data.models[worker.provider] ?? []).some((model) => model.id === worker.model);
       setRetryDialog({ id, models: data.models, worker: { ...worker }, custom, error: '', busy: false });
     } catch (error) { workerError(error); }
   };
@@ -1657,9 +1657,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </section>}
     {retryDialog && <dialog ref={retryDialogElement} aria-label="Retry with…" onCancel={() => setRetryDialog(null)}><form onSubmit={(event) => { event.preventDefault(); void submitRetry(); }}>
       <h3>Retry with…</h3>
-      <label>Worker provider<select value={retryDialog.worker.provider} onChange={(event) => setRetryDialog({ ...retryDialog, worker: { ...retryDialog.worker, provider: event.target.value as AgentSettings['provider'], model: '' }, custom: false })}><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Agy</option></select></label>
+      <label>Worker provider<select value={retryDialog.worker.provider} onChange={(event) => setRetryDialog({ ...retryDialog, worker: { ...retryDialog.worker, provider: event.target.value as AgentSettings['provider'], model: '' }, custom: false })}><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Agy</option><option value="hermes">Hermes</option></select></label>
       <label>Worker name<input readOnly value={retryDialog.worker.name} /></label>
-      <label>Worker model<select value={retryDialog.custom ? '__custom' : retryDialog.worker.model} onChange={(event) => setRetryDialog({ ...retryDialog, custom: event.target.value === '__custom', worker: { ...retryDialog.worker, model: event.target.value === '__custom' ? '' : event.target.value } })}><option value="">CLI default</option>{retryDialog.models[retryDialog.worker.provider].map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}<option value="__custom">Custom…</option></select></label>
+      <label>Worker model<select value={retryDialog.custom ? '__custom' : retryDialog.worker.model} onChange={(event) => setRetryDialog({ ...retryDialog, custom: event.target.value === '__custom', worker: { ...retryDialog.worker, model: event.target.value === '__custom' ? '' : event.target.value } })}><option value="">CLI default</option>{(retryDialog.models[retryDialog.worker.provider] ?? []).map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}<option value="__custom">Custom…</option></select></label>
       {retryDialog.custom && <label>Worker custom model ID<input placeholder="Model ID" value={retryDialog.worker.model} onChange={(event) => setRetryDialog({ ...retryDialog, worker: { ...retryDialog.worker, model: event.target.value } })} /></label>}
       <button type="button" onClick={() => setRetryDialog(null)}>Cancel</button> <button type="submit" disabled={retryDialog.busy}>Retry</button>{retryDialog.error && <p role="alert">{retryDialog.error}</p>}
     </form></dialog>}

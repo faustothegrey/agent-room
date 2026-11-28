@@ -423,7 +423,7 @@ export function authModeOf(provider, stdout, stderr = '') {
 // non-zero with a readable answer); a failure to run, or unreadable output, is 'unknown'. With
 // `authMode` (Check now only), the result also carries authModeOf's answer.
 export function checkLogin(provider, exec = execFile, { authMode = false } = {}) {
-  if (provider === 'agy') return Promise.resolve({ state: 'unmonitored' });
+  if (provider === 'agy' || provider === 'hermes') return Promise.resolve({ state: 'unmonitored' });
   const known = LOGIN_COMMANDS[provider];
   if (!known) return Promise.resolve({ state: 'unknown', error: `no login check for ${provider}` });
   const [command, args, parse] = known, label = `${command} ${args.join(' ')}`;

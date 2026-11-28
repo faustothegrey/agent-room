@@ -425,6 +425,7 @@ button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 
 .agent-row[data-provider="claude"] { --provider: #d97706; }
 .agent-row[data-provider="codex"] { --provider: #10b981; }
 .agent-row[data-provider="agy"] { --provider: #6366f1; }
+.agent-row[data-provider="hermes"] { --provider: #0d9488; }
 .agent-row label { display: flex; flex-direction: column; font-size: .8rem; flex: 1; min-width: 100px; }
 .agent-row label[hidden] { display: none; }
 .agent-row.member-row { flex-wrap: nowrap; align-items: end; padding: .35rem; margin: .25rem 0; }
