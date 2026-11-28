@@ -1015,15 +1015,15 @@ function openLiveDocDom(rel, initialMd, { withMermaid = false, withVega = false,
     };
   };
   const installVega = (win) => {
-    win.vegaEmbed = async (box, spec) => {
-      vegaCalls.push({ box, spec });
-      if (vegaEmbedImpl) return vegaEmbedImpl(box, spec, win);
+    win.vegaEmbed = async (target, spec) => {
+      vegaCalls.push({ box: target, spec });
+      if (vegaEmbedImpl) return vegaEmbedImpl(target, spec, win);
       const datum = (spec.data && spec.data.values && spec.data.values[0]) || { day: '16 Nov', runs: 42 };
       const svg = win.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       const rect = win.document.createElementNS('http://www.w3.org/2000/svg', 'rect');
       svg.append(rect);
-      box.innerHTML = '';
-      box.append(svg);
+      target.innerHTML = '';
+      target.append(svg);
       const item = { datum, _svg: rect, mark: { role: 'mark' } };
       let clickHandler = null;
       const view = {
@@ -1032,6 +1032,7 @@ function openLiveDocDom(rel, initialMd, { withMermaid = false, withVega = false,
         triggerClick: () => clickHandler && clickHandler({}, item),
         finalize() {},
       };
+      const box = target.closest('.vl-box') || target;
       box._view = view;
       return { view };
     };
@@ -1791,5 +1792,85 @@ test('switching tabs during an in-flight render: stale render or hidden-frame er
     assert.equal(finalizedOld, 1);
   } finally {
     env.dom.window.close();
+  }
+});
+
+test('hiding and reopening Document mid-chart render without an edit: older render finishing last (resolve or reject) cannot overwrite or break the latest chart', async () => {
+  const chartDoc = [
+    '# Chart',
+    '',
+    '```vega-lite',
+    '{"mark":"bar","data":{"values":[{"day":"20 Nov","runs":9}]}}',
+    '```',
+  ].join('\n');
+
+  for (const oldOutcome of ['resolve', 'reject']) {
+    const resolvers = [];
+    const env = openLiveDocDom('discussions/x/chart-race.md', chartDoc, {
+      withVega: true,
+      shown: true,
+      vegaEmbedImpl(mount, spec, win) {
+        assert.equal(mount.isConnected, true);
+        assert.notEqual(mount, mount.closest('.vl-box'));
+        return new Promise((resolve, reject) => resolvers.push({ mount, spec, win, resolve, reject }));
+      },
+    });
+    try {
+      const win = env.dom.window;
+      await env.flush();
+      assert.equal(resolvers.length, 1);
+
+      // Hide and reopen with no file edit: starts a second render on a fresh mount.
+      await env.setShown(false);
+      await env.setShown(true);
+      assert.equal(resolvers.length, 2);
+      assert.notEqual(resolvers[0].mount, resolvers[1].mount);
+      assert.equal(resolvers[0].mount.isConnected, false);
+      assert.equal(resolvers[1].mount.isConnected, true);
+
+      // Newer render draws and resolves first.
+      const datum2 = { day: '20 Nov', runs: 9 };
+      let click2 = null;
+      let finalized2 = 0;
+      const svg2 = win.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg2.setAttribute('data-render', '2');
+      resolvers[1].mount.append(svg2);
+      const item2 = { datum: datum2, _svg: svg2, mark: { role: 'mark' } };
+      const view2 = {
+        scenegraph: () => ({ root: { items: [item2] } }),
+        addEventListener: (ev, fn) => { if (ev === 'click') click2 = fn; },
+        finalize() { finalized2++; },
+      };
+      resolvers[1].resolve({ view: view2 });
+      await env.flush();
+
+      // Older render finishes last: either draws into its own mount and resolves, or rejects.
+      let finalized1 = 0;
+      if (oldOutcome === 'resolve') {
+        resolvers[0].mount.innerHTML = '<svg data-render="1"></svg>';
+        resolvers[0].resolve({
+          view: { scenegraph: () => ({ root: { items: [] } }), addEventListener() {}, finalize() { finalized1++; } },
+        });
+      } else {
+        resolvers[0].reject(new Error('stale hidden-frame chart error'));
+      }
+      await env.flush();
+
+      const box = win.document.querySelector('.vl-box');
+      assert.equal(box.querySelectorAll('.vl-mount').length, 1);
+      assert.equal(box.querySelector('svg')?.getAttribute('data-render'), '2');
+      assert.equal(box.querySelector('.vl-src'), null);
+      assert.equal(box.querySelector('.mermaid-error'), null);
+      assert.equal(finalized2, 0);
+      if (oldOutcome === 'resolve') assert.equal(finalized1, 1);
+
+      // Click (pointing) handler on the latest chart still works.
+      assert.ok(click2);
+      click2({}, item2);
+      assert.equal(env.posted.length, 1);
+      assert.match(env.posted[0].data.text, /chart point day: 20 Nov, runs: 9 in discussions\/x\/chart-race\.md/);
+    } finally {
+      env.dom.window.close();
+    }
   }
 });

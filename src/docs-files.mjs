@@ -792,7 +792,7 @@ async function renderCharts(gen) {
       views.splice(i, 1);
     }
   }
-  const boxes = [...document.querySelectorAll('.vl-box')].filter((b) => b.querySelector('.vl-src') || (b._vlSrc != null && !b._vlDone));
+  const boxes = [...document.querySelectorAll('.vl-box')].filter((b) => !b._vlDone);
   if (!boxes.length) return;
   inFlight++;
   try {
@@ -810,22 +810,41 @@ async function renderCharts(gen) {
       const raw = src ? src.textContent : box._vlSrc;
       if (raw == null) return;
       box._vlSrc = raw;
-      const badge = box.querySelector('.diff-chart-badge');
-      const fail = (err) => {
-        if (gen !== renderGen || !box.isConnected) return;
+      if (box._vlMount) { box._vlMount.remove(); box._vlMount = null; }
+      const showError = (err) => {
         const p = document.createElement('p'); p.className = 'mermaid-error'; p.textContent = 'This chart has an error: ' + ((err && err.message) || err);
         box.append(p);
       };
       let spec;
-      try { spec = JSON.parse(raw); } catch (err) { fail(err); return; }
-      return vegaEmbed(box, spec, { renderer: 'svg', actions: false, theme: 'dark' })
+      try { spec = JSON.parse(raw); } catch (err) {
+        if (gen !== renderGen || !box.isConnected) return;
+        box._vlDone = true;
+        showError(err);
+        return;
+      }
+      const mount = document.createElement('div');
+      mount.className = 'vl-mount';
+      box.append(mount);
+      box._vlMount = mount;
+      return vegaEmbed(mount, spec, { renderer: 'svg', actions: false, theme: 'dark' })
         .then(({ view }) => {
-          if (gen !== renderGen || !box.isConnected) { try { view.finalize(); } catch {} return; }
+          if (gen !== renderGen || !box.isConnected || box._vlMount !== mount) {
+            mount.remove();
+            try { view.finalize(); } catch {}
+            return;
+          }
           box._vlDone = true;
-          if (badge && !box.contains(badge)) box.prepend(badge);
+          const srcEl = box.querySelector('.vl-src');
+          if (srcEl) srcEl.remove();
           views.push({ box, view });
           view.addEventListener('click', (e, item) => pointAtDatum(item));
-        }).catch(fail);
+        }).catch((err) => {
+          mount.remove();
+          if (gen !== renderGen || !box.isConnected || box._vlMount !== mount) return;
+          box._vlMount = null;
+          box._vlDone = true;
+          showError(err);
+        });
     }));
   } finally {
     inFlight--;
