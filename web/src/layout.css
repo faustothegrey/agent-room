@@ -61,7 +61,10 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
 #preview-toolbar { display: flex; flex-direction: column; gap: .4rem; padding: .5rem .65rem; border-bottom: 1px solid var(--line); background: #1e2128; font-size: .82rem; }
 .preview-form { display: flex; align-items: center; gap: .4rem; }
 .preview-form input { flex: 1; min-width: 0; padding: .28rem .5rem; border: 1px solid var(--line); border-radius: 4px; background: #15171c; color: inherit; font: inherit; }
-.preview-form button, .preview-script-copy, #focus-toggle, #focus-collapse { padding: .25rem .6rem; border: 1px solid #3a3f4b; border-radius: 4px; background: #2a2f3a; color: #e6e6e6; font: inherit; font-size: .8rem; cursor: pointer; white-space: nowrap; }
+.preview-form button, .preview-script-copy, #focus-toggle, #focus-collapse, .point-btn { padding: .25rem .6rem; border: 1px solid #3a3f4b; border-radius: 4px; background: #2a2f3a; color: #e6e6e6; font: inherit; font-size: .8rem; cursor: pointer; white-space: nowrap; }
+.point-btn.active { background: #f5c542; border-color: #f5c542; color: #1b1d23; font-weight: 600; }
+.point-notice { display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; color: #f5c542; margin-left: .25rem; }
+.point-notice button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 .2rem; font-size: .78rem; }
 .preview-form button:disabled { opacity: .5; cursor: default; }
 .preview-error { margin: 0; color: #f87171; font-size: .8rem; }
 .preview-script { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; font-size: .78rem; color: var(--dim); }

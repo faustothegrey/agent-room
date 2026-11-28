@@ -64,7 +64,7 @@ test('preview picker script is served at /__preview-picker.js and reports SPA ro
   // Framed app: reports initial route, pushState, replaceState, popstate, hashchange, and valid ping.
   const posted = [];
   const listeners = new Map();
-  const parentWin = { postMessage(msg, targetOrigin) { posted.push({ msg: { type: msg.type, route: msg.route }, targetOrigin }); } };
+  const parentWin = { postMessage(msg, targetOrigin) { posted.push({ msg: JSON.parse(JSON.stringify(msg)), targetOrigin }); } };
   const loc = { pathname: '/', search: '', hash: '' };
   const hist = {
     pushState(_s, _t, url) {
@@ -82,12 +82,32 @@ test('preview picker script is served at /__preview-picker.js and reports SPA ro
     parent: parentWin,
     location: loc,
     history: hist,
+    innerWidth: 1200,
+    innerHeight: 700,
+    devicePixelRatio: 2,
     addEventListener(type, fn) { (listeners.get(type) ?? listeners.set(type, []).get(type)).push(fn); },
+    removeEventListener(type, fn) { const list = listeners.get(type); if (list) { const idx = list.indexOf(fn); if (idx >= 0) list.splice(idx, 1); } },
   };
   win.window = win;
+  const targetEl = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'term-bank',
+    className: 'panel-btn',
+    innerText: '  Term   Bank  ',
+    getAttribute() { return null; },
+    getBoundingClientRect() { return { left: 960, top: 140, width: 220, height: 200 }; },
+  };
+  const fakeDoc = {
+    currentScript: { src: `${origin}/__preview-picker.js` },
+    scripts: [],
+    documentElement: { appendChild(node) { node.parentNode = fakeDoc.documentElement; }, removeChild(node) { node.parentNode = null; } },
+    createElement() { return { style: {}, setAttribute() {}, appendChild() {}, parentNode: null }; },
+    elementFromPoint() { return targetEl; },
+  };
   vm.runInNewContext(script, {
     window: win,
-    document: { currentScript: { src: `${origin}/__preview-picker.js` }, scripts: [] },
+    document: fakeDoc,
     location: loc,
     history: hist,
     URL,
@@ -115,4 +135,54 @@ test('preview picker script is served at /__preview-picker.js and reports SPA ro
     { msg: { type: 'agent-room:preview-route', route: '/scenes#terms' }, targetOrigin: origin },
     { msg: { type: 'agent-room:preview-route', route: '/scenes#terms' }, targetOrigin: origin },
   ]);
+
+  // Point mode: wrong origin is ignored; valid start intercepts one click and then disarms.
+  posted.length = 0;
+  for (const fn of listeners.get('message') ?? []) {
+    fn({ origin: 'http://evil.example', source: parentWin, data: { type: 'agent-room:preview-point-start' } });
+  }
+  assert.equal((listeners.get('click') ?? []).length, 0);
+
+  for (const fn of listeners.get('message') ?? []) {
+    fn({ origin, source: parentWin, data: { type: 'agent-room:preview-point-start' } });
+  }
+  assert.equal((listeners.get('click') ?? []).length, 1);
+  let prevented = false, stopped = false, stoppedImmediate = false;
+  for (const fn of [...(listeners.get('click') ?? [])]) {
+    fn({
+      clientX: 980,
+      clientY: 160,
+      target: targetEl,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+      stopImmediatePropagation() { stoppedImmediate = true; },
+    });
+  }
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(stoppedImmediate, true);
+  assert.equal((listeners.get('click') ?? []).length, 0, 'disarms right after the picked click');
+  assert.deepEqual(posted, [{
+    msg: {
+      type: 'agent-room:preview-picked',
+      selector: '#term-bank',
+      tag: 'button',
+      text: 'Term Bank',
+      rect: { x: 960, y: 140, width: 220, height: 200 },
+      viewport: { width: 1200, height: 700, dpr: 2 },
+      route: '/scenes#terms',
+    },
+    targetOrigin: origin,
+  }]);
+
+  // Escape inside the framed app cancels pointing and notifies the room.
+  posted.length = 0;
+  for (const fn of listeners.get('message') ?? []) {
+    fn({ origin, source: parentWin, data: { type: 'agent-room:preview-point-start' } });
+  }
+  for (const fn of [...(listeners.get('keydown') ?? [])]) {
+    fn({ key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  }
+  assert.equal((listeners.get('click') ?? []).length, 0);
+  assert.deepEqual(posted, [{ msg: { type: 'agent-room:preview-point-cancelled' }, targetOrigin: origin }]);
 });
