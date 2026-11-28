@@ -110,6 +110,14 @@ function handleScreen(req, res, url, dir, screen) {
       (err) => send(400, 'text/plain; charset=utf-8', err.message));
     return true;
   }
+  if (url.pathname === '/__capability-test') {
+    if (req.method !== 'POST' || !fromOwnPage(req)) { send(403, 'text/plain', 'Refused: only the room page can run a capability test.'); return true; }
+    if (!screen.testCapabilities) { send(409, 'text/plain', 'Capability tests are unavailable in this room.'); return true; }
+    Promise.resolve().then(() => screen.testCapabilities()).then(
+      (result) => send(200, 'application/json', JSON.stringify(result)),
+      (err) => send(400, 'text/plain; charset=utf-8', err.message));
+    return true;
+  }
   // The Instructions tab: the prompt catalog, with each rulebook's current text.
   if (url.pathname === '/__instructions') {
     if (req.method !== 'GET') { send(405, 'text/plain', 'Use GET.'); return true; }

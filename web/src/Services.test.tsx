@@ -222,7 +222,7 @@ it('groups provider health under headings and shows Check now diagnostics: never
   await user.click(within(panel()).getByText(/^Provider health · all rooms on this server/));
   const report = await within(panel()).findByRole('status', { name: 'Provider health' });
   await waitFor(() => expect(report.textContent).toContain('CLAUDE · executables on PATH: never checked'));
-  expect([...report.querySelectorAll('h4')].map((h) => h.textContent)).toEqual(['Providers', 'Launch environment', 'Model lists', 'Configured models', 'Prompt tests', 'Operations', 'Sessions', 'Programs agent-room started', 'CLI processes visible to this server', 'Quota meter']);
+  expect([...report.querySelectorAll('h4')].map((h) => h.textContent)).toEqual(['Providers', 'Launch environment', 'Model lists', 'Configured models', 'Prompt tests', 'Capabilities', 'Operations', 'Sessions', 'Programs agent-room started', 'CLI processes visible to this server', 'Quota meter']);
   expect(report.textContent).toContain('CLI processes: never checked'); expect(report.textContent).toContain('AGY · auth mode: not monitored');
   await user.click(within(panel()).getByRole('button', { name: 'Check now' }));
   await waitFor(() => expect(report.textContent).toContain('CLAUDE · executables on PATH: found: /a/claude (agent-room runs this one), /b/claude · checked '));
@@ -237,4 +237,127 @@ it('groups provider health under headings and shows Check now diagnostics: never
   expect(text).toMatch(/CLI processes: couldn't check: ps: denied \(.*\) · previous result: found: 2 processes · checked /);
   const rows = [...report.querySelectorAll('table')].at(-1)!.querySelectorAll('tr');
   expect([...rows].map((r) => [...r.children].map((c) => c.textContent))).toEqual([['PID', 'Provider', 'Elapsed', 'Owner', 'Evidence'], ['101', 'claude', '01:02', 'agent-room', 'recorded program'], ['202', 'codex', '00:05', 'external', 'has a terminal; agent-room starts CLIs without one']]);
+});
+
+it('shows capability results and not-given rows, runs Test capabilities (uses quota) one run at a time, and reports failures', async () => {
+  const notGiven = [
+    { provider: 'claude', capability: 'computer', outcome: 'not_given' },
+    { provider: 'codex', capability: 'browser', outcome: 'not_given' },
+    { provider: 'codex', capability: 'computer', outcome: 'not_given' },
+    { provider: 'agy', capability: 'browser', outcome: 'not_given' },
+    { provider: 'agy', capability: 'computer', outcome: 'not_given' },
+  ];
+  let currentCaps: object = { running: false, checked: null, results: [{ provider: 'claude', capability: 'browser', outcome: 'not_tested' }, ...notGiven] };
+  let finishCap: (() => void) | null = null;
+  let capFail = false;
+  answer = (url) => {
+    if (url === '__provider-health') return ok({ ...health, capabilities: currentCaps });
+    if (url === '__capability-test') {
+      if (capFail) return fail('A capability test is already running.');
+      return new Promise((resolve) => {
+        finishCap = () => {
+          currentCaps = { running: false, checked: '2026-11-28T18:10:00Z',
+            results: [{ provider: 'claude', capability: 'browser', outcome: 'passed', at: '2026-11-28T18:10:00Z', durationMs: 4200 }, ...notGiven] };
+          resolve(ok(currentCaps));
+        };
+      });
+    }
+    return url === '__settings' ? ok({ settings: { agents, worker }, started: false, models }) : ok([]);
+  };
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '⚙ Providers' }));
+  await user.click(within(panel()).getByText(/^Provider health · all rooms on this server/));
+  const report = await within(panel()).findByRole('status', { name: 'Provider health' });
+  await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: not tested yet'));
+  expect(report.textContent).toContain('CLAUDE · Computer use (desktop control): not given by agent-room');
+  expect(report.textContent).toContain('CODEX · Browser use: not given by agent-room');
+  expect(report.textContent).toContain('CODEX · Computer use (desktop control): not given by agent-room');
+  expect(report.textContent).toContain('AGY · Browser use: not given by agent-room');
+  expect(report.textContent).toContain('AGY · Computer use (desktop control): not given by agent-room');
+  const btn = within(report).getByRole('button', { name: 'Test capabilities (uses quota)' }) as HTMLButtonElement;
+  await user.click(btn);
+  expect(btn.disabled).toBe(true);
+  expect(report.textContent).toContain('Running…');
+  await act(async () => { finishCap!(); });
+  await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: passed · '));
+  expect(report.textContent).toContain('4.2 s');
+  expect(btn.disabled).toBe(false);
+  capFail = true;
+  await user.click(btn);
+  expect(await within(report).findByText(/Could not run test: A capability test is already running\./)).toBeTruthy();
+  // Also shows failed and couldn't verify outcomes including Network from the shell (local/public).
+  currentCaps = { running: false, checked: '2026-11-28T18:12:00Z',
+    results: [
+      { provider: 'claude', capability: 'browser', outcome: 'failed', error: 'page opened, button not clicked', at: '2026-11-28T18:12:00Z', durationMs: 90000 },
+      { provider: 'codex', capability: 'network', scope: 'local', outcome: 'passed', at: '2026-11-28T18:12:00Z', durationMs: 3100 },
+      { provider: 'codex', capability: 'network', scope: 'public', outcome: 'could_not_verify', error: 'IP mismatch: agent saw 198.51.100.7, server saw 203.0.113.10', at: '2026-11-28T18:12:00Z', durationMs: 3100 },
+      { provider: 'agy', capability: 'network', scope: 'local', outcome: 'failed', error: 'local probe URL was never fetched', at: '2026-11-28T18:12:00Z', durationMs: 5000 },
+      { provider: 'agy', capability: 'network', scope: 'public', outcome: 'passed', at: '2026-11-28T18:12:00Z', durationMs: 5000 },
+      ...notGiven,
+    ] };
+  await user.click(within(panel()).getByRole('button', { name: 'Check now' }));
+  await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: failed (page opened, button not clicked) · '));
+  expect(report.textContent).toContain('CODEX · Network from the shell (local): passed · ');
+  expect(report.textContent).toContain("CODEX · Network from the shell (public): couldn't verify (IP mismatch: agent saw 198.51.100.7, server saw 203.0.113.10) · ");
+  expect(report.textContent).toContain('AGY · Network from the shell (local): failed (local probe URL was never fetched) · ');
+  expect(report.textContent).toContain('AGY · Network from the shell (public): passed · ');
+});
+
+it('refreshes capability state in a second tab when a monitor event signals a run finished', async () => {
+  let currentCaps: object = { running: true, checked: null, results: [{ provider: 'claude', capability: 'browser', outcome: 'not_tested' }] };
+  answer = (url) => url === '__provider-health' ? ok({ ...health, capabilities: currentCaps })
+    : url === '__settings' ? ok({ settings: { agents, worker }, started: false, models }) : ok([]);
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '⚙ Providers' }));
+  await user.click(within(panel()).getByText(/^Provider health · all rooms on this server/));
+  const report = await within(panel()).findByRole('status', { name: 'Provider health' });
+  const btn = await within(report).findByRole('button', { name: 'Test capabilities (uses quota)' }) as HTMLButtonElement;
+  await waitFor(() => expect(btn.disabled).toBe(true));
+  // Run finishes on the server and broadcasts a monitor event.
+  currentCaps = { running: false, checked: '2026-11-28T18:20:00Z',
+    results: [{ provider: 'claude', capability: 'browser', outcome: 'passed', at: '2026-11-28T18:20:00Z', durationMs: 2500 }] };
+  act(() => { Source.current.send({ type: 'monitor', monitor: {} }); });
+  await waitFor(() => expect(btn.disabled).toBe(false));
+  expect(report.textContent).toContain('CLAUDE · Browser use: passed · ');
+});
+
+it('ignores a superseded start-of-run health response that resolves after a finish-of-run response', async () => {
+  const initialCaps = { running: false, checked: null, results: [{ provider: 'claude', capability: 'browser', outcome: 'not_tested' }] };
+  const runningCaps = { running: true, checked: null, results: [{ provider: 'claude', capability: 'browser', outcome: 'not_tested' }] };
+  const finishedCaps = { running: false, checked: '2026-11-28T18:25:00Z',
+    results: [{ provider: 'claude', capability: 'browser', outcome: 'passed', at: '2026-11-28T18:25:00Z', durationMs: 1800 }] };
+  let healthCalls = 0;
+  let resolveStart!: (res: ReturnType<typeof ok>) => void;
+  let resolveFinish!: (res: ReturnType<typeof ok>) => void;
+  answer = (url) => {
+    if (url === '__provider-health') {
+      healthCalls++;
+      if (healthCalls === 1) return ok({ ...health, capabilities: initialCaps });
+      if (healthCalls === 2) return new Promise<ReturnType<typeof ok>>((resolve) => { resolveStart = resolve; });
+      return new Promise<ReturnType<typeof ok>>((resolve) => { resolveFinish = resolve; });
+    }
+    return url === '__settings' ? ok({ settings: { agents, worker }, started: false, models }) : ok([]);
+  };
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '⚙ Providers' }));
+  await user.click(within(panel()).getByText(/^Provider health · all rooms on this server/));
+  const report = await within(panel()).findByRole('status', { name: 'Provider health' });
+  const btn = await within(report).findByRole('button', { name: 'Test capabilities (uses quota)' }) as HTMLButtonElement;
+  await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: not tested yet'));
+
+  // Start-of-run monitor event starts request #2, then finish-of-run starts request #3.
+  act(() => { Source.current.send({ type: 'monitor', monitor: {} }); });
+  await waitFor(() => expect(healthCalls).toBe(2));
+  act(() => { Source.current.send({ type: 'monitor', monitor: {} }); });
+  await waitFor(() => expect(healthCalls).toBe(3));
+
+  // Finish-of-run response (#3) resolves first.
+  await act(async () => { resolveFinish(ok({ ...health, capabilities: finishedCaps })); });
+  await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: passed · '));
+  expect(btn.disabled).toBe(false);
+
+  // Superseded start-of-run response (#2) resolves later and must not overwrite state or disable the button.
+  await act(async () => { resolveStart(ok({ ...health, capabilities: runningCaps })); });
+  expect(btn.disabled).toBe(false);
+  expect(report.textContent).toContain('CLAUDE · Browser use: passed · ');
 });

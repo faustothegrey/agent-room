@@ -16,12 +16,24 @@ import * as defaultInstructions from './instructions.mjs';
 // look-and-click subset of Claude in Chrome (no JavaScript, forms, uploads or batches). The
 // claude.ai connectors (Gmail, Calendar, Drive, Docs) are left out: --strict-mcp-config drops them.
 const CLAUDE_TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', 'Bash'];
-const CHROME_TOOLS = ['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'computer', 'read_page',
+export const CHROME_TOOLS = ['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'computer', 'read_page',
   'get_page_text', 'find', 'read_console_messages', 'read_network_requests', 'resize_window'].map((t) => `mcp__claude-in-chrome__${t}`);
 // Headless claude refuses anything that would need a permission prompt, so these are pre-approved.
 // The plain tool names allow any path. The read tools are listed too: inside the working directory
 // they need no approval, but outside it they do.
 const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', ...CHROME_TOOLS, 'Bash'];
+const CLAUDE_CHROME = CHROME_TOOLS.length > 0 && CHROME_TOOLS.every((t) => CLAUDE_ALLOWED.includes(t));
+export const CODEX_ROOM_ARGS = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="danger-full-access"'];
+export const AGY_ROOM_ARGS = ['--output-format', 'json', '--dangerously-skip-permissions'];
+// Capabilities agent-room grants each provider via its launch flags (one source of truth for
+// Providers' capability tests). Claude in Chrome's `computer` tool acts inside the browser tab,
+// not desktop control; no provider is launched with desktop computer-use tools. Claude isn't
+// tested for shell network here, so `network` is recorded only for Codex and Agy.
+export const LAUNCH_CAPABILITIES = {
+  claude: { browser: CLAUDE_CHROME, computer: false },
+  codex: { browser: false, computer: false, network: true },
+  agy: { browser: false, computer: false, network: true },
+};
 
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 // An agent's working directory: a path, or a function giving it at each turn (the worker's worktree,
@@ -166,7 +178,8 @@ export function createClaudeAgent({ name, model, cwd, timeoutMs, instructions, r
         args.push(session.started ? '--resume' : '--session-id', session.id);
         if (model) args.push('--model', model);
         if (instructions) args.push('--append-system-prompt', instructions);
-        args.push('--chrome', '--strict-mcp-config', '--allowedTools', ...CLAUDE_ALLOWED);
+        if (CLAUDE_CHROME) args.push('--chrome');
+        args.push('--strict-mcp-config', '--allowedTools', ...CLAUDE_ALLOWED);
         // --tools is variadic, so it must come last: the prompt goes on stdin.
         args.push('--tools', ...CLAUDE_TOOLS);
         return runner('claude', args, { input: prompt, cwd: at(cwd), timeoutMs, agent: name });
@@ -320,7 +333,7 @@ export function createCodexAgent({ name, model, cwd, timeoutMs, instructions, ru
       // `exec resume` has no -s flag, so the sandbox is set through -c on every call: none at all
       // (any file, any command, network). Web search is live rather than cached.
       const args = session.threadId ? ['exec', 'resume'] : ['exec'];
-      args.push('--json', '--skip-git-repo-check', '-c', 'sandbox_mode="danger-full-access"', '-c', 'web_search="live"');
+      args.push(...CODEX_ROOM_ARGS, '-c', 'web_search="live"');
       if (model) args.push('-m', model);
       // -c takes TOML; a JSON string is a valid TOML basic string.
       if (instructions) args.push('-c', `developer_instructions=${JSON.stringify(instructions)}`);
@@ -382,7 +395,7 @@ export function createAgyAgent({ name, model, cwd, timeoutMs, instructions, runn
     reset() { delete session.conversationId; delete session.receivedInstructions; },
     async turn(prompt) {
       agent.lastUsage = null;
-      const args = ['--output-format', 'json', '--dangerously-skip-permissions'];
+      const args = [...AGY_ROOM_ARGS];
       if (model) args.push('--model', model);
       if (session.conversationId) args.push('--conversation', session.conversationId);
       const rules = instructions ?? '';

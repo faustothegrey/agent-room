@@ -8019,3 +8019,203 @@ test('delete archived and deferred sprints/workbenches: succeeds, clears finishe
   assert.equal(existsSync(benchDir), false);
   assert.match(lastStatus().text, new RegExp(`Deleted the workbench ${benchName}`));
 });
+
+test('capability tests: not-given rows derived from launch config, Claude Chrome probe and Codex/Agy network probes run in parallel with concurrent codes, verify all outcomes, and notify open rooms', async () => {
+  const { existsSync } = await import('node:fs');
+  const { createServer } = await import('node:http');
+  const { CHROME_TOOLS, CODEX_ROOM_ARGS, AGY_ROOM_ARGS, LAUNCH_CAPABILITIES, CLAUDE_STREAM, parseClaudeStream, parseCodexEvents, parseAgyOutput } = await import('../src/agents.mjs');
+  const { createMonitor, handleCapabilityProbe, capabilityRows } = await import('../src/monitor.mjs');
+
+  // "Not given" and network rows come from LAUNCH_CAPABILITIES in src/agents.mjs (one source of truth).
+  assert.equal(LAUNCH_CAPABILITIES.claude.browser, true);
+  assert.equal(LAUNCH_CAPABILITIES.claude.computer, false);
+  assert.equal(LAUNCH_CAPABILITIES.claude.network, undefined);
+  assert.equal(LAUNCH_CAPABILITIES.codex.browser, false);
+  assert.equal(LAUNCH_CAPABILITIES.codex.computer, false);
+  assert.equal(LAUNCH_CAPABILITIES.codex.network, true);
+  assert.equal(LAUNCH_CAPABILITIES.agy.browser, false);
+  assert.equal(LAUNCH_CAPABILITIES.agy.computer, false);
+  assert.equal(LAUNCH_CAPABILITIES.agy.network, true);
+  const initialRows = capabilityRows(LAUNCH_CAPABILITIES);
+  assert.deepEqual(initialRows.filter((r) => r.outcome === 'not_given').map((r) => `${r.provider}:${r.capability}`),
+    ['claude:computer', 'codex:browser', 'codex:computer', 'agy:browser', 'agy:computer']);
+  assert.deepEqual(initialRows.filter((r) => r.outcome === 'not_tested').map((r) => `${r.provider}:${r.capability}${r.scope ? ':' + r.scope : ''}`),
+    ['claude:browser', 'codex:network:local', 'codex:network:public', 'agy:network:local', 'agy:network:public']);
+
+  const monitorEvents = [];
+  const catalog = { status: () => ({ loaded: true, checked: 'x', models: [], error: null }), refresh: async () => {} };
+  const m = createMonitor({ hubOf: (c) => c.hub, toScreen: (r, ev) => { if (ev.type === 'monitor') monitorEvents.push({ room: r.cwd, running: !!r.hub.capabilityRunning }); },
+    currentSettings: () => ({ agents: [], worker: { provider: 'claude', model: '' } }),
+    claudeModels: [], codexModels: Object.assign(() => [], catalog), agyModels: catalog, modelAlignment: () => 'as saved', readDefaults: () => null,
+    sessionView: () => ({ agents: [], worker: {} }), folderOf: () => null, launchCapabilities: LAUNCH_CAPABILITIES });
+  const hub = { rooms: new Map(), monitor: { login: {}, leftovers: [], cli: {}, errors: { login: {}, cli: {}, leftovers: null } } };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (handleCapabilityProbe(hub, req, res, url)) return;
+    res.writeHead(404); res.end('Not found');
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  hub.server = server;
+  const makeRoom = (cwd) => ({ cwd, hub, usage: {}, room: { agents: [] }, worker: { provider: 'claude' }, screen: { clients: new Set(), transcript: [] },
+    programs: { running: new Set() }, state: {}, sessions: new Map() });
+  const ctx = makeRoom('/a'), ctx2 = makeRoom('/b');
+  hub.rooms.set('a', ctx); hub.rooms.set('b', ctx2);
+  const parsers = { CLAUDE_STREAM, CHROME_TOOLS, CODEX_ROOM_ARGS, AGY_ROOM_ARGS, parseClaudeStream, parseCodexEvents, parseAgyOutput };
+  const okStream = '{"type":"result","result":"Clicked the button.","is_error":false}\n';
+  const codexReply = (text) => `{"type":"item.completed","item":{"type":"agent_message","text":${JSON.stringify(text)}}}\n`;
+  const agyReply = (text) => JSON.stringify({ status: 'SUCCESS', conversation_id: 'c1', response: text });
+  const rowOf = (run, provider, capability, scope = undefined) =>
+    run.results.find((r) => r.provider === provider && r.capability === capability && (scope === undefined || r.scope === scope));
+
+  try {
+    // Before running: healthView shows not_tested for Claude browser and Codex/Agy network (local+public), not_given for the rest.
+    const before = m.healthView(ctx).capabilities;
+    assert.equal(before.running, false);
+    assert.equal(before.checked, null);
+    assert.equal(before.results.find((r) => r.provider === 'claude' && r.capability === 'browser').outcome, 'not_tested');
+    assert.equal(before.results.filter((r) => r.outcome === 'not_given').length, 5);
+    assert.equal(before.results.filter((r) => r.capability === 'network' && r.outcome === 'not_tested').length, 4);
+
+    // 1. Passing run: verify Claude/Codex/Agy flags, temp empty dirs, concurrent codes, one-run-at-a-time, monitor events, and code invalidation.
+    const seenCalls = {}, probeUrls = {};
+    let releaseClaude;
+    const claudeClicked = new Promise((resolve, reject) => {
+      const fakeRunner = async (command, args, opts) => {
+        try {
+          seenCalls[command] = { command, args, opts };
+          assert.ok(existsSync(opts.cwd));
+          const match = opts.input.match(/http:\/\/127\.0\.0\.1:\d+\/__capability-probe\/([0-9a-f]+)/);
+          assert.ok(match, `${command} prompt includes probe URL with hex code`);
+          const url = match[0], code = match[1];
+          probeUrls[command] = url;
+          if (command === 'claude') {
+            const wrong = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'wrong' }) });
+            assert.equal(wrong.status, 403);
+            const page = await fetch(url);
+            assert.equal(page.status, 200);
+            assert.match(await page.text(), /Confirm browser capability/);
+            const click = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+            assert.equal(click.status, 200);
+            const hold = new Promise((done) => { releaseClaude = done; });
+            resolve();
+            await hold;
+            return okStream;
+          }
+          // Network probes (codex, agy): GET local probe URL and report matching PUBLIC_IP.
+          const localRes = await fetch(url);
+          assert.equal(localRes.status, 200);
+          return command === 'codex' ? codexReply('PUBLIC_IP: 203.0.113.10') : agyReply('PUBLIC_IP: 203.0.113.10');
+        } catch (err) {
+          if (command === 'claude') reject(err);
+          throw err;
+        }
+      };
+      ctx._runPromise = m.runCapabilityTest(ctx, fakeRunner, parsers, { fetchPublicIp: async () => '203.0.113.10' });
+    });
+    await claudeClicked;
+    assert.equal(m.healthView(ctx).capabilities.running, true);
+    // Both open rooms were notified when the run started.
+    assert.deepEqual(monitorEvents.slice(0, 2), [{ room: '/a', running: true }, { room: '/b', running: true }]);
+    await assert.rejects(m.runCapabilityTest(ctx, async () => okStream, parsers, { fetchPublicIp: async () => '203.0.113.10' }), /already running/);
+    releaseClaude();
+    const passedRun = await ctx._runPromise;
+    // Both open rooms were notified when the run finished.
+    assert.deepEqual(monitorEvents.slice(-2), [{ room: '/a', running: false }, { room: '/b', running: false }]);
+
+    // Verify Claude flags
+    assert.equal(seenCalls.claude.command, 'claude');
+    assert.ok(seenCalls.claude.args.includes('--chrome'));
+    assert.ok(seenCalls.claude.args.includes('--strict-mcp-config'));
+    assert.ok(seenCalls.claude.args.includes('--no-session-persistence'));
+    assert.ok(!seenCalls.claude.args.includes('--model'));
+    assert.ok(!seenCalls.claude.args.includes('Bash'));
+    assert.ok(!seenCalls.claude.args.includes('WebFetch'));
+    assert.ok(!seenCalls.claude.args.includes('Read'));
+    assert.ok(!seenCalls.claude.args.includes('Write'));
+    const toolsIdx = seenCalls.claude.args.indexOf('--tools');
+    assert.deepEqual(seenCalls.claude.args.slice(toolsIdx + 1), ['ToolSearch']);
+    for (const tool of CHROME_TOOLS) assert.ok(seenCalls.claude.args.includes(tool));
+    assert.equal(seenCalls.claude.opts.timeoutMs, 90_000);
+    assert.equal(existsSync(seenCalls.claude.opts.cwd), false, 'claude temporary folder is removed');
+
+    // Verify Codex flags
+    assert.deepEqual(seenCalls.codex.args, ['exec', ...CODEX_ROOM_ARGS, '--ephemeral', '-']);
+    assert.ok(!seenCalls.codex.args.includes('-m'));
+    assert.equal(seenCalls.codex.opts.timeoutMs, 90_000);
+    assert.equal(existsSync(seenCalls.codex.opts.cwd), false, 'codex temporary folder is removed');
+
+    // Verify Agy flags
+    assert.deepEqual(seenCalls.agy.args, [...AGY_ROOM_ARGS]);
+    assert.ok(!seenCalls.agy.args.includes('--model'));
+    assert.equal(seenCalls.agy.opts.timeoutMs, 90_000);
+    assert.equal(existsSync(seenCalls.agy.opts.cwd), false, 'agy temporary folder is removed');
+
+    // Distinct per-provider codes were issued and all are invalidated after finish.
+    assert.equal(new Set(Object.values(probeUrls)).size, 3);
+    for (const url of Object.values(probeUrls)) {
+      assert.equal((await fetch(url)).status, 404);
+    }
+    assert.equal((await fetch(probeUrls.claude, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404);
+
+    assert.equal(rowOf(passedRun, 'claude', 'browser').outcome, 'passed');
+    assert.equal(rowOf(passedRun, 'codex', 'network', 'local').outcome, 'passed');
+    assert.equal(rowOf(passedRun, 'codex', 'network', 'public').outcome, 'passed');
+    assert.equal(rowOf(passedRun, 'agy', 'network', 'local').outcome, 'passed');
+    assert.equal(rowOf(passedRun, 'agy', 'network', 'public').outcome, 'passed');
+    assert.equal(m.healthView(ctx).capabilities.running, false);
+    assert.equal(m.healthView(ctx).capabilities.checked, passedRun.at);
+
+    // 2. Independent outcomes: Claude never opened; Codex IP mismatch + local never fetched; Agy PUBLIC_ERROR + local fetched.
+    const mixedRun = await m.runCapabilityTest(ctx, async (command, _args, opts) => {
+      const url = opts.input.match(/http:\/\/127\.0\.0\.1:\d+\/__capability-probe\/[0-9a-f]+/)[0];
+      if (command === 'claude') return okStream; // claims success without opening
+      if (command === 'codex') return codexReply('PUBLIC_IP: 198.51.100.7'); // did NOT fetch local URL; IP differs from server
+      await fetch(url);
+      return agyReply('PUBLIC_ERROR: curl: (6) Could not resolve host');
+    }, parsers, { fetchPublicIp: async () => '203.0.113.10' });
+    assert.equal(rowOf(mixedRun, 'claude', 'browser').outcome, 'failed');
+    assert.equal(rowOf(mixedRun, 'claude', 'browser').error, 'page never opened');
+    assert.equal(rowOf(mixedRun, 'codex', 'network', 'local').outcome, 'failed');
+    assert.match(rowOf(mixedRun, 'codex', 'network', 'local').error, /never fetched/);
+    assert.equal(rowOf(mixedRun, 'codex', 'network', 'public').outcome, 'could_not_verify');
+    assert.match(rowOf(mixedRun, 'codex', 'network', 'public').error, /198\.51\.100\.7.*203\.0\.113\.10/);
+    assert.equal(rowOf(mixedRun, 'agy', 'network', 'local').outcome, 'passed');
+    assert.equal(rowOf(mixedRun, 'agy', 'network', 'public').outcome, 'failed');
+    assert.match(rowOf(mixedRun, 'agy', 'network', 'public').error, /Could not resolve host/);
+
+    // 3. Claude page opened but not clicked; Codex runner error -> couldn't verify (does not hide Agy); server fetch failure -> couldn't verify.
+    const serverErrRun = await m.runCapabilityTest(ctx, async (command, _args, opts) => {
+      const url = opts.input.match(/http:\/\/127\.0\.0\.1:\d+\/__capability-probe\/[0-9a-f]+/)[0];
+      if (command === 'claude') {
+        assert.equal((await fetch(url)).status, 200);
+        return okStream;
+      }
+      if (command === 'codex') throw new Error('codex timed out after 90000ms');
+      await fetch(url);
+      return agyReply('PUBLIC_IP: 203.0.113.10');
+    }, parsers, { fetchPublicIp: async () => { throw new Error('ipify unreachable'); } });
+    assert.equal(rowOf(serverErrRun, 'claude', 'browser').outcome, 'failed');
+    assert.equal(rowOf(serverErrRun, 'claude', 'browser').error, 'page opened, button not clicked');
+    assert.equal(rowOf(serverErrRun, 'codex', 'network', 'local').outcome, 'failed');
+    assert.match(rowOf(serverErrRun, 'codex', 'network', 'local').error, /codex timed out/);
+    assert.equal(rowOf(serverErrRun, 'codex', 'network', 'public').outcome, 'could_not_verify');
+    assert.match(rowOf(serverErrRun, 'codex', 'network', 'public').error, /codex timed out/);
+    assert.equal(rowOf(serverErrRun, 'agy', 'network', 'local').outcome, 'passed');
+    assert.equal(rowOf(serverErrRun, 'agy', 'network', 'public').outcome, 'could_not_verify');
+    assert.match(rowOf(serverErrRun, 'agy', 'network', 'public').error, /ipify unreachable.*203\.0\.113\.10/);
+
+    // 4. Reply without PUBLIC_IP or PUBLIC_ERROR -> couldn't verify.
+    const missingLineRun = await m.runCapabilityTest(ctx, async (command, _args, opts) => {
+      const url = opts.input.match(/http:\/\/127\.0\.0\.1:\d+\/__capability-probe\/[0-9a-f]+/)[0];
+      if (command === 'claude') return okStream;
+      await fetch(url);
+      return command === 'codex' ? codexReply('All done.') : agyReply('PUBLIC_IP: 203.0.113.10');
+    }, parsers, { fetchPublicIp: async () => '203.0.113.10' });
+    assert.equal(rowOf(missingLineRun, 'codex', 'network', 'public').outcome, 'could_not_verify');
+    assert.match(rowOf(missingLineRun, 'codex', 'network', 'public').error, /no PUBLIC_IP or PUBLIC_ERROR/);
+    assert.equal(rowOf(missingLineRun, 'agy', 'network', 'public').outcome, 'passed');
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((done) => server.close(done));
+  }
+});

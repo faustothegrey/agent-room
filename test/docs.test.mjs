@@ -829,6 +829,34 @@ test('Archived and deferred brainstorms appear in Archived · Deferred with read
 
 });
 
+test('POST /__capability-test requires own page, returns 409 when unavailable, 200 on success and 400 on error', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cap-route-'));
+  let busy = false;
+  const result = { at: '2026-11-28T18:00:00Z', results: [{ provider: 'claude', capability: 'browser', outcome: 'passed', error: null, at: '2026-11-28T18:00:00Z', durationMs: 1200 }] };
+  const screen = {
+    clients: new Set(), transcript: [], worker: [],
+    testCapabilities: async () => { if (busy) throw new Error('A capability test is already running.'); return result; },
+  };
+  const s = await serve(dir, screen);
+  try {
+    assert.equal((await s.get('/__capability-test')).status, 403);
+    const foreign = await fetch(`${s.base}/__capability-test`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://evil.example' }, body: '{}' });
+    assert.equal(foreign.status, 403);
+    const okRes = await postFrom(s, '/__capability-test', {});
+    assert.equal(okRes.status, 200);
+    assert.deepEqual(await okRes.json(), result);
+    busy = true;
+    const busyRes = await postFrom(s, '/__capability-test', {});
+    assert.equal(busyRes.status, 400);
+    assert.match(await busyRes.text(), /already running/);
+    delete screen.testCapabilities;
+    const offRes = await postFrom(s, '/__capability-test', {});
+    assert.equal(offRes.status, 409);
+  } finally {
+    s.close();
+  }
+});
+
 function openDocDom(rel, markdown) {
   const html = page(rel, md.parse(markdown), rel);
   const posted = [];
