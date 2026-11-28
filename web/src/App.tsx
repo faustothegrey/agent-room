@@ -11,7 +11,7 @@ import { InstructionsPanel, ProvidersPanel, SchedulePanel } from './Services';
 import { providerHealth } from './RoomZones';
 import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
-import type { PromptTestRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
+import type { PromptTestRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
@@ -262,6 +262,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [receivedFiles, setReceivedFiles] = useState<string[]>([]);
   const [layout, setLayout] = useState<Layout>(initialLayout);
   const layoutRef = useRef(layout); layoutRef.current = layout;
+  const docShown = subtab === 'document' && !layout.sideClosed;
+  const docShownRef = useRef(docShown); docShownRef.current = docShown;
+  const postDocVisibility = (shown: boolean) => {
+    const message: VisibilityMessage = { type: 'agent-room:visibility', shown };
+    frame.current?.contentWindow?.postMessage?.(message, location.origin);
+  };
   const layoutContext = useRef<{ id: string; readonly: boolean; folder: string; board: string | null } | null>(null);
   const beforeReadOnly = useRef<Layout | null>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -648,7 +654,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   useEffect(() => {
     const point = (event: MessageEvent<unknown>) => {
       if (event.origin !== location.origin || !frame.current || event.source !== frame.current.contentWindow) return;
-      const data = event.data as Partial<PointMessage> | null;
+      const data = event.data as Partial<PointMessage | VisibilityQueryMessage> | null;
+      if (data?.type === 'agent-room:visibility?') {
+        postDocVisibility(docShownRef.current);
+        return;
+      }
       if (data?.type !== 'agent-room:point' || typeof data.label !== 'string' || typeof data.text !== 'string') return;
       const label = data.label, text = data.text;
       if (data.kind === 'passage') {
@@ -674,6 +684,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       document.removeEventListener('mouseover', reference); document.removeEventListener('mouseout', reference); document.removeEventListener('click', reference);
     };
   }, []);
+
+  useEffect(() => { postDocVisibility(docShown); }, [docShown]);
 
   const showFile = async (file: string) => {
     setOffers([]); offerEpoch.current++;
@@ -1346,7 +1358,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
             onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement).open = false; if (f.cantShow || f.shown) return; if (f.received) { docRef.current = f.path; setDoc(f.path); } else void showFile(f.path); }}>{f.label}</button>) : 'No other files here.'}</div></details>
           {transcriptDoc && <button type="button" id="feed" title="Ask the agents to read this transcript in full" onClick={() => { tabRef.current = 'discussion'; setTab('discussion'); const root = room!.folder.endsWith('/') ? room!.folder : room!.folder + '/'; void boardCommand('Please read this transcript of an earlier session in full, as background for our discussion: ' + root + doc); }}>Send to agents</button>}
           <label className="follow-label" id="follow-label" title="When an agent or the worker names a file in a new message, show it here at once (this browser only)"><input type="checkbox" checked={follow} onChange={(event) => { const checked = event.target.checked; setFollow(checked); try { localStorage.setItem('agent-room.followMentions', checked ? '1' : '0'); } catch {} }} /> Follow mentions</label>
-        </div><div id="docpane"><iframe ref={frame} id="doc" title="Document viewer" src={doc.split('/').map(encodeURIComponent).join('/')} /></div></section>}
+        </div><div id="docpane"><iframe ref={frame} id="doc" title="Document viewer" src={doc.split('/').map(encodeURIComponent).join('/')} onLoad={() => postDocVisibility(docShownRef.current)} /></div></section>}
     </div>
     </div>
   </main>;

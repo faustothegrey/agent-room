@@ -252,3 +252,5 @@ export type MtimeResponse = string;
 // Messages exchanged between the room page and its embedded document viewer.
 export interface PointMessage { type: 'agent-room:point'; label: string; text: string; kind?: 'passage' }
 export interface HighlightMessage { type: 'agent-room:highlight'; ref: string; on: boolean }
+export interface VisibilityQueryMessage { type: 'agent-room:visibility?' }
+export interface VisibilityMessage { type: 'agent-room:visibility'; shown: boolean }

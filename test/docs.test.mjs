@@ -865,7 +865,7 @@ function openDocDom(rel, markdown) {
     runScripts: 'dangerously',
     beforeParse(win) {
       Object.defineProperty(win, 'parent', {
-        value: { postMessage: (data, origin) => posted.push({ data, origin }) },
+        value: { postMessage: (data, origin) => { if (data?.type !== 'agent-room:visibility?') posted.push({ data, origin }); } },
       });
     },
   });
@@ -987,20 +987,26 @@ test('passage pointing: 4000-character limit counts location + quote, shows a no
 });
 
 // Helper for in-place update tests: stubs polling interval, fetch, scroll, and dynamic Mermaid/Vega script loading.
-function openLiveDocDom(rel, initialMd, { withMermaid = false, withVega = false } = {}) {
+function openLiveDocDom(rel, initialMd, { withMermaid = false, withVega = false, embedded = true, shown = true, answerVisibility = true, mermaidRender = null, vegaEmbedImpl = null } = {}) {
   let currentMd = initialMd;
   let currentMtime = '1000';
   let failPageFetch = false;
   let pollFn = null;
   let reloaded = false;
+  let isShown = shown;
   const loadedScripts = [];
   const posted = [];
+  const visibilityQueries = [];
+  const mermaidCalls = [];
+  const vegaCalls = [];
   const scrollState = { x: 0, y: 0 };
 
   const installMermaid = (win) => {
     win.mermaid = {
       initialize() {},
       async render(id, src) {
+        mermaidCalls.push({ id, src });
+        if (mermaidRender) return mermaidRender(id, src, win);
         const node = /([A-Za-z0-9_]+)\[([^\]]+)\]/.exec(src);
         const nid = node ? node[1] : 'NodeA';
         const label = node ? node[2] : 'NodeA';
@@ -1010,6 +1016,8 @@ function openLiveDocDom(rel, initialMd, { withMermaid = false, withVega = false 
   };
   const installVega = (win) => {
     win.vegaEmbed = async (box, spec) => {
+      vegaCalls.push({ box, spec });
+      if (vegaEmbedImpl) return vegaEmbedImpl(box, spec, win);
       const datum = (spec.data && spec.data.values && spec.data.values[0]) || { day: '16 Nov', runs: 42 };
       const svg = win.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       const rect = win.document.createElementNS('http://www.w3.org/2000/svg', 'rect');
@@ -1035,14 +1043,31 @@ function openLiveDocDom(rel, initialMd, { withMermaid = false, withVega = false 
     if (/Not implemented: navigation/i.test(err.message)) reloaded = true;
     else console.error(err);
   });
+  let mockParent = null;
   const dom = new JSDOM(html, {
     url: `http://127.0.0.1:5566/${rel}`,
     runScripts: 'dangerously',
     virtualConsole,
     beforeParse(win) {
-      Object.defineProperty(win, 'parent', {
-        value: { postMessage: (data, origin) => posted.push({ data, origin }) },
-      });
+      if (embedded) {
+        mockParent = {
+          postMessage: (data, origin) => {
+            if (data?.type === 'agent-room:visibility?') {
+              visibilityQueries.push({ data, origin });
+              if (answerVisibility) {
+                queueMicrotask(() => win.dispatchEvent(new win.MessageEvent('message', {
+                  data: { type: 'agent-room:visibility', shown: isShown },
+                  origin: win.location.origin,
+                  source: mockParent,
+                })));
+              }
+              return;
+            }
+            posted.push({ data, origin });
+          },
+        };
+        Object.defineProperty(win, 'parent', { value: mockParent });
+      }
       win.setInterval = (fn) => { pollFn = fn; return 1; };
       Object.defineProperty(win, 'scrollX', { get: () => scrollState.x, configurable: true });
       Object.defineProperty(win, 'scrollY', { get: () => scrollState.y, configurable: true });
@@ -1076,11 +1101,24 @@ function openLiveDocDom(rel, initialMd, { withMermaid = false, withVega = false 
   return {
     dom,
     posted,
+    visibilityQueries,
+    mermaidCalls,
+    vegaCalls,
     loadedScripts,
     scrollState,
     wasReloaded: () => reloaded,
     setDoc(nextMd, nextMtime) { currentMd = nextMd; currentMtime = String(nextMtime); },
     setFailPageFetch(flag) { failPageFetch = flag; },
+    async setShown(flag, { origin = dom.window.location.origin, source = mockParent } = {}) {
+      isShown = flag;
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+        data: { type: 'agent-room:visibility', shown: flag },
+        origin,
+        source,
+      }));
+      await flush();
+    },
+    flush,
     async poll() { await pollFn(); await flush(); },
   };
 }
@@ -1469,7 +1507,7 @@ test('change tracking (8): pointing at a paragraph with a deletion and one below
     runScripts: 'dangerously',
     beforeParse(win) {
       Object.defineProperty(win, 'parent', {
-        value: { postMessage: (data, origin) => posted.push({ data, origin }) },
+        value: { postMessage: (data, origin) => { if (data?.type !== 'agent-room:visibility?') posted.push({ data, origin }); } },
       });
     },
   });
@@ -1600,4 +1638,158 @@ test('change tracking: removing a table cell and changing only an arrow in a Mer
   // 2 removed table cells + 1 arrow-only diagram change = 3 changes.
   assert.equal(diff.changeCount, 3);
   assert.match(diff.html, /<div class="mermaid-box diff-changed" data-changed-nodes="\[\]"><div class="diff-chart-badge">Changed since review<\/div>/);
+});
+
+test('hidden embedded frame: holds diagrams and charts across multiple refreshes and draws the latest when shown', async () => {
+  const rev = (n) => [
+    `# Rev ${n}`,
+    '',
+    '```mermaid',
+    'flowchart LR',
+    `  N${n}[Node ${n}]`,
+    '```',
+    '',
+    '```vega-lite',
+    `{"mark":"bar","data":{"values":[{"day":"Day ${n}","runs":${n}}]}}`,
+    '```',
+  ].join('\n');
+
+  const env = openLiveDocDom('discussions/x/notes.md', rev(1), { withMermaid: true, withVega: true, shown: false });
+  try {
+    const win = env.dom.window;
+    await env.flush();
+    assert.equal(env.visibilityQueries.length, 1);
+    assert.equal(env.visibilityQueries[0].data.type, 'agent-room:visibility?');
+    assert.equal(env.visibilityQueries[0].origin, 'http://127.0.0.1:5566');
+    assert.equal(env.mermaidCalls.length, 0);
+    assert.equal(env.vegaCalls.length, 0);
+    assert.ok(win.document.querySelector('.mermaid-box .mermaid-src'));
+    assert.ok(win.document.querySelector('.vl-box .vl-src'));
+
+    // Wrong origin or wrong source cannot trigger drawing.
+    await env.setShown(true, { origin: 'https://evil.example' });
+    await env.setShown(true, { source: win });
+    assert.equal(env.mermaidCalls.length, 0);
+    assert.equal(env.vegaCalls.length, 0);
+
+    // Edit several times while hidden (Explorer shown or side pane closed).
+    await env.poll(); // baseline mtime
+    env.setDoc(rev(2), 2000);
+    await env.poll();
+    env.setDoc(rev(3), 3000);
+    await env.poll();
+    assert.equal(env.mermaidCalls.length, 0);
+    assert.equal(env.vegaCalls.length, 0);
+    assert.equal(win.document.querySelector('.mermaid-error'), null);
+
+    // Show Document: latest revision is drawn with no error and no further edit.
+    await env.setShown(true);
+    assert.equal(env.mermaidCalls.length, 1);
+    assert.equal(env.vegaCalls.length, 1);
+    assert.equal(win.document.querySelector('.mermaid-error'), null);
+    assert.equal(win.document.querySelector('.mermaid-box g.node')?.textContent, 'Node 3');
+    win.document.querySelector('.vl-box')._view.triggerClick();
+    assert.match(env.posted[0].data.text, /day: Day 3, runs: 3/);
+
+    // Duplicate shown: true (e.g. from iframe onLoad) does not redraw.
+    await env.setShown(true);
+    assert.equal(env.mermaidCalls.length, 1);
+    assert.equal(env.vegaCalls.length, 1);
+  } finally {
+    env.dom.window.close();
+  }
+});
+
+test('standalone page draws diagrams and charts immediately without waiting for visibility', async () => {
+  const mdDoc = [
+    '# Standalone',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  Solo[Solo node]',
+    '```',
+    '',
+    '```vega-lite',
+    '{"mark":"bar","data":{"values":[{"day":"19 Nov","runs":5}]}}',
+    '```',
+  ].join('\n');
+  const env = openLiveDocDom('discussions/x/solo.md', mdDoc, { withMermaid: true, withVega: true, embedded: false });
+  try {
+    await env.flush();
+    assert.equal(env.mermaidCalls.length, 1);
+    assert.equal(env.vegaCalls.length, 1);
+    assert.equal(env.dom.window.document.querySelector('.mermaid-box g.node')?.textContent, 'Solo node');
+  } finally {
+    env.dom.window.close();
+  }
+});
+
+test('switching tabs during an in-flight render: stale render or hidden-frame error cannot overwrite the latest revision', async () => {
+  const rev = (n) => [
+    `# Rev ${n}`,
+    '',
+    '```mermaid',
+    'flowchart LR',
+    `  N${n}[Node ${n}]`,
+    '```',
+    '',
+    '```vega-lite',
+    `{"mark":"bar","data":{"values":[{"day":"Day ${n}","runs":${n}}]}}`,
+    '```',
+  ].join('\n');
+
+  const mermaidResolvers = [];
+  const vegaResolvers = [];
+  let finalizedOld = 0;
+
+  const env = openLiveDocDom('discussions/x/race.md', rev(1), {
+    withMermaid: true,
+    withVega: true,
+    shown: true,
+    mermaidRender(id, src) {
+      return new Promise((resolve, reject) => mermaidResolvers.push({ id, src, resolve, reject }));
+    },
+    vegaEmbedImpl(box, spec, win) {
+      return new Promise((resolve, reject) => vegaResolvers.push({ box, spec, win, resolve, reject }));
+    },
+  });
+  try {
+    const win = env.dom.window;
+    await env.poll(); // baseline mtime + initial visibility reply starts rev(1) render
+    assert.equal(mermaidResolvers.length, 1);
+    assert.equal(vegaResolvers.length, 1);
+
+    // Hide while rev(1) is still rendering, then edit to rev(2), then show again.
+    await env.setShown(false);
+    env.setDoc(rev(2), 2000);
+    await env.poll();
+    await env.setShown(true);
+    assert.equal(mermaidResolvers.length, 2);
+    assert.equal(vegaResolvers.length, 2);
+
+    // Newer rev(2) finishes first.
+    mermaidResolvers[1].resolve({ svg: `<svg id="${mermaidResolvers[1].id}"><g class="node" data-id="N2"><text>Node 2</text></g></svg>` });
+    const v2 = { scenegraph: () => ({ root: { items: [] } }), addEventListener() {}, finalize() {} };
+    vegaResolvers[1].box.innerHTML = '<svg data-rev="2"></svg>';
+    vegaResolvers[1].resolve({ view: v2 });
+    await env.flush();
+
+    // Older rev(1) finishes late: Mermaid fails as if hidden, Vega resolves late.
+    const stray = win.document.createElement('div');
+    stray.id = 'd' + mermaidResolvers[0].id;
+    win.document.body.append(stray);
+    mermaidResolvers[0].reject(new Error('Could not find a suitable point for the given distance'));
+    const v1 = { scenegraph: () => ({ root: { items: [] } }), addEventListener() {}, finalize() { finalizedOld++; } };
+    vegaResolvers[0].resolve({ view: v1 });
+    await env.flush();
+
+    // Latest revision wins: no error box, no stray mermaid element, old Vega view finalized.
+    assert.equal(win.document.querySelector('.mermaid-error'), null);
+    assert.equal(win.document.getElementById('d' + mermaidResolvers[0].id), null);
+    assert.equal(win.document.querySelector('.mermaid-box g.node')?.textContent, 'Node 2');
+    assert.equal(win.document.querySelector('.vl-box svg')?.getAttribute('data-rev'), '2');
+    assert.equal(finalizedOld, 1);
+  } finally {
+    env.dom.window.close();
+  }
 });
