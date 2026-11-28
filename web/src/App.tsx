@@ -64,6 +64,74 @@ function readLayout(folder: string, board: string): Layout | null {
   } catch { return null; }
 }
 const ATTACH_LIMIT = 25 * 1024 * 1024, ATTACH_TOTAL = 250 * 1024 * 1024;
+type PreviewTarget = { url: string; origin: string; host: string; initialRoute: string };
+type BrowserCaptureTrack = MediaStreamTrack & { cropTo?: (target: unknown) => Promise<void> };
+type CropTargetApi = { fromElement: (element: Element) => Promise<unknown> };
+type ImageCaptureCtor = new (track: MediaStreamTrack) => { grabFrame: () => Promise<ImageBitmap> };
+export function computePreviewCrop(
+  rect: { x: number; y: number; width: number; height: number },
+  viewport: { width: number; height: number },
+  frameWidth: number,
+  frameHeight: number,
+) {
+  const vw = Math.max(1, viewport.width);
+  const vh = Math.max(1, viewport.height);
+  const scaleX = frameWidth / vw;
+  const scaleY = frameHeight / vh;
+  const elemX = Math.max(0, Math.min(frameWidth, rect.x * scaleX));
+  const elemY = Math.max(0, Math.min(frameHeight, rect.y * scaleY));
+  const elemR = Math.max(elemX, Math.min(frameWidth, (rect.x + rect.width) * scaleX));
+  const elemB = Math.max(elemY, Math.min(frameHeight, (rect.y + rect.height) * scaleY));
+  const elemW = Math.max(1, elemR - elemX);
+  const elemH = Math.max(1, elemB - elemY);
+
+  const padX = Math.round(80 * scaleX);
+  const padY = Math.round(80 * scaleY);
+  const minW = Math.min(frameWidth, Math.round(320 * scaleX));
+  const minH = Math.min(frameHeight, Math.round(200 * scaleY));
+
+  let cropX = Math.max(0, Math.floor(elemX - padX));
+  let cropY = Math.max(0, Math.floor(elemY - padY));
+  let cropR = Math.min(frameWidth, Math.ceil(elemR + padX));
+  let cropB = Math.min(frameHeight, Math.ceil(elemB + padY));
+
+  if (cropR - cropX < minW) {
+    const center = (elemX + elemR) / 2;
+    cropX = Math.max(0, Math.min(frameWidth - minW, Math.floor(center - minW / 2)));
+    cropR = Math.min(frameWidth, cropX + minW);
+  }
+  if (cropB - cropY < minH) {
+    const center = (elemY + elemB) / 2;
+    cropY = Math.max(0, Math.min(frameHeight - minH, Math.floor(center - minH / 2)));
+    cropB = Math.min(frameHeight, cropY + minH);
+  }
+
+  return {
+    cropX,
+    cropY,
+    cropW: Math.max(1, cropR - cropX),
+    cropH: Math.max(1, cropB - cropY),
+    highlightX: elemX - cropX,
+    highlightY: elemY - cropY,
+    highlightW: elemW,
+    highlightH: elemH,
+    lineWidth: Math.max(2, Math.round(2.5 * Math.max(scaleX, scaleY))),
+  };
+}
+function normalizePreviewUrl(raw: string): PreviewTarget | { error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { error: 'Enter a local app address, such as http://localhost:3000.' };
+  const hasExplicitScheme = /^https?:\/\//i.test(trimmed) || trimmed.includes('://') || /^(?:javascript|data|vbscript|about|blob|file):/i.test(trimmed);
+  const candidate = hasExplicitScheme ? trimmed : `http://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { error: 'Only http:// and https:// addresses can be previewed.' };
+    return { url: parsed.href, origin: parsed.origin, host: parsed.host, initialRoute: (parsed.pathname || '/') + parsed.search + parsed.hash };
+  } catch {
+    return { error: 'That does not look like a valid address.' };
+  }
+}
+const previewUrlKey = (folder: string) => 'agent-room:preview-url:' + folder;
 const sizeText = (n: number) => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 const base64 = (file: File) => new Promise<string>((ok, fail) => {
   const reader = new FileReader();
@@ -240,7 +308,28 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [boardSections, setBoardSections] = useState(() => new Set(['sprints', 'research', 'brainstorms']));
   const [orderRevision, setOrderRevision] = useState(0);
   const [dragged, setDragged] = useState<{ kind: OrderKind; name: string; names: string[] } | null>(null);
-  const [subtab, setSubtab] = useState<'explorer' | 'document'>('explorer');
+  const [subtab, setSubtab] = useState<'explorer' | 'document' | 'preview'>('explorer');
+  const [previewInput, setPreviewInput] = useState('');
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewRoute, setPreviewRoute] = useState<string | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [focusCollapsed, setFocusCollapsed] = useState(false);
+  const [focusUnread, setFocusUnread] = useState(0);
+  const [scriptCopied, setScriptCopied] = useState(false);
+  const [pointingMode, setPointingMode] = useState(false);
+  const [capturingPick, setCapturingPick] = useState(false);
+  const [pointNotice, setPointNotice] = useState<string | null>(null);
+  const previewFrame = useRef<HTMLIFrameElement>(null);
+  const focusEdgeTab = useRef<HTMLButtonElement>(null);
+  const previewCaptureRef = useRef<{ stream: MediaStream; track: BrowserCaptureTrack; video: HTMLVideoElement; element: HTMLIFrameElement } | null>(null);
+  const previewCaptureNoteRef = useRef<string | null>(null);
+  const focusModeRef = useRef(focusMode); focusModeRef.current = focusMode;
+  const focusCollapsedRef = useRef(focusCollapsed); focusCollapsedRef.current = focusCollapsed;
+  const previewTargetRef = useRef(previewTarget); previewTargetRef.current = previewTarget;
+  const previewRouteRef = useRef<string | null>(previewRoute); previewRouteRef.current = previewRoute;
+  const pointingModeRef = useRef(pointingMode); pointingModeRef.current = pointingMode;
+  const scriptSnippet = `<script src="${window.location.origin}/__preview-picker.js"></script>`;
   const [explorerMode, setExplorerMode] = useState<'board' | 'root'>('board');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const explorer = useRef<HTMLElement>(null);
@@ -304,7 +393,268 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       if (saved) applyLayout(saved, false); else applyLayout(layoutRef.current);
     }
   }, [room?.folder, room?.active, peek, viewLayout]);
-  const openDocument = () => { if (layoutRef.current.sideClosed) applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed'); };
+  const openDocument = () => {
+    if (focusModeRef.current) { setFocusMode(false); setFocusCollapsed(false); }
+    if (layoutRef.current.sideClosed) applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed');
+  };
+  useEffect(() => {
+    const folder = room?.folder;
+    if (!folder) return;
+    try {
+      const saved = localStorage.getItem(previewUrlKey(folder));
+      if (saved) setPreviewInput((current) => current || saved);
+    } catch {}
+  }, [room?.folder]);
+  useEffect(() => {
+    if (!focusMode || !focusCollapsed) setFocusUnread(0);
+  }, [focusMode, focusCollapsed]);
+  const stopPreviewCapture = () => {
+    const current = previewCaptureRef.current;
+    previewCaptureRef.current = null;
+    if (!current) return;
+    for (const track of current.stream.getTracks()) { try { track.stop(); } catch {} }
+    try { current.video.pause(); current.video.srcObject = null; } catch {}
+  };
+  useEffect(() => () => stopPreviewCapture(), []);
+  const ensurePreviewCapture = async (): Promise<boolean> => {
+    const iframeEl = previewFrame.current;
+    const existing = previewCaptureRef.current;
+    if (existing && existing.track.readyState === 'live' && existing.element === iframeEl) {
+      previewCaptureNoteRef.current = null;
+      return true;
+    }
+    stopPreviewCapture();
+    const media = navigator.mediaDevices;
+    if (!media || typeof media.getDisplayMedia !== 'function') {
+      previewCaptureNoteRef.current = 'Tab capture is unsupported in this browser.';
+      return false;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await media.getDisplayMedia({
+        video: { displaySurface: 'browser' } as MediaTrackConstraints,
+        audio: false,
+        preferCurrentTab: true,
+        selfBrowserSurface: 'include',
+        surfaceSwitching: 'exclude',
+      } as DisplayMediaStreamOptions);
+    } catch {
+      previewCaptureNoteRef.current = 'Tab capture was declined.';
+      return false;
+    }
+    const stopAll = () => { for (const t of stream.getTracks()) { try { t.stop(); } catch {} } };
+    const track = stream.getVideoTracks()[0] as BrowserCaptureTrack | undefined;
+    const CropTargetCtor = (window as unknown as { CropTarget?: CropTargetApi }).CropTarget;
+    if (!track || !iframeEl || !CropTargetCtor?.fromElement || typeof track.cropTo !== 'function') {
+      stopAll();
+      previewCaptureNoteRef.current = 'Self-tab capture could not be verified in this browser.';
+      return false;
+    }
+    try {
+      const cropTarget = await CropTargetCtor.fromElement(iframeEl);
+      await track.cropTo(cropTarget);
+    } catch {
+      stopAll();
+      previewCaptureNoteRef.current = 'Another tab or screen was selected (sharing stopped).';
+      return false;
+    }
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = stream;
+    try { await video.play(); } catch {}
+    track.addEventListener('ended', () => {
+      if (previewCaptureRef.current?.track === track) previewCaptureRef.current = null;
+    });
+    previewCaptureRef.current = { stream, track, video, element: iframeEl };
+    previewCaptureNoteRef.current = null;
+    return true;
+  };
+  const capturePreviewCrop = async (
+    rect: { x: number; y: number; width: number; height: number },
+    viewport: { width: number; height: number },
+    filename: string,
+  ): Promise<File | null> => {
+    const session = previewCaptureRef.current;
+    if (!session || session.track.readyState !== 'live') return null;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    if (session.track.readyState !== 'live') return null;
+    let bitmap: ImageBitmap | null = null;
+    try {
+      let source: CanvasImageSource | null = null;
+      let frameW = 0, frameH = 0;
+      const ImageCaptureImpl = (window as unknown as { ImageCapture?: ImageCaptureCtor }).ImageCapture;
+      if (ImageCaptureImpl) {
+        try {
+          bitmap = await new ImageCaptureImpl(session.track).grabFrame();
+          source = bitmap;
+          frameW = bitmap.width;
+          frameH = bitmap.height;
+        } catch {}
+      }
+      if (!source && session.video.videoWidth > 0 && session.video.videoHeight > 0) {
+        source = session.video;
+        frameW = session.video.videoWidth;
+        frameH = session.video.videoHeight;
+      }
+      if (!source || frameW <= 0 || frameH <= 0) {
+        previewCaptureNoteRef.current = 'Could not read a frame from tab capture.';
+        return null;
+      }
+      const crop = computePreviewCrop(rect, viewport, frameW, frameH);
+      const canvas = document.createElement('canvas');
+      canvas.width = crop.cropW;
+      canvas.height = crop.cropH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(source, crop.cropX, crop.cropY, crop.cropW, crop.cropH, 0, 0, crop.cropW, crop.cropH);
+      ctx.fillStyle = 'rgba(232, 67, 31, 0.12)';
+      ctx.fillRect(crop.highlightX, crop.highlightY, crop.highlightW, crop.highlightH);
+      ctx.strokeStyle = '#e8431f';
+      ctx.lineWidth = crop.lineWidth;
+      ctx.strokeRect(crop.highlightX, crop.highlightY, crop.highlightW, crop.highlightH);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) return null;
+      return new File([blob], filename, { type: 'image/png' });
+    } catch {
+      previewCaptureNoteRef.current = 'Could not capture a cropped image.';
+      return null;
+    } finally {
+      try { bitmap?.close(); } catch {}
+    }
+  };
+  const cancelPreviewPoint = (notifyFrame = true) => {
+    const target = previewTargetRef.current;
+    if (notifyFrame && target && previewFrame.current?.contentWindow) {
+      try { previewFrame.current.contentWindow.postMessage({ type: 'agent-room:preview-point-cancel' }, target.origin); } catch {}
+    }
+    pointingModeRef.current = false;
+    setPointingMode(false);
+    if (focusModeRef.current) setFocusCollapsed(false);
+  };
+  const togglePreviewPoint = async () => {
+    if (pointingModeRef.current) { cancelPreviewPoint(true); return; }
+    const target = previewTargetRef.current;
+    if (!target || !previewFrame.current?.contentWindow) return;
+    setPointNotice(null);
+    await ensurePreviewCapture();
+    if (!previewTargetRef.current || !previewFrame.current?.contentWindow) return;
+    if (focusModeRef.current) setFocusCollapsed(true);
+    pointingModeRef.current = true;
+    setPointingMode(true);
+    try { previewFrame.current.contentWindow.postMessage({ type: 'agent-room:preview-point-start' }, target.origin); } catch {}
+  };
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const target = previewTargetRef.current;
+      if (!target) return;
+      if (event.origin !== target.origin) return;
+      if (!previewFrame.current?.contentWindow || event.source !== previewFrame.current.contentWindow) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data.type !== 'string') return;
+      if (data.type === 'agent-room:preview-route' && typeof data.route === 'string') {
+        const nextRoute = data.route.slice(0, 500);
+        previewRouteRef.current = nextRoute;
+        setPreviewRoute(nextRoute);
+        return;
+      }
+      if (data.type === 'agent-room:preview-point-cancelled') {
+        if (pointingModeRef.current) cancelPreviewPoint(false);
+        return;
+      }
+      if (data.type === 'agent-room:preview-picked' && pointingModeRef.current) {
+        pointingModeRef.current = false;
+        setPointingMode(false);
+        setCapturingPick(true);
+        const tag = typeof data.tag === 'string' && data.tag.trim() ? data.tag.trim().toLowerCase().slice(0, 40) : 'element';
+        const cleanText = typeof data.text === 'string' ? data.text.replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 60) : '';
+        const selector = typeof data.selector === 'string' && data.selector.trim() ? data.selector.trim().slice(0, 160) : tag;
+        const route = typeof data.route === 'string' && data.route.trim() ? data.route.trim().slice(0, 500) : (previewRouteRef.current ?? target.initialRoute);
+        previewRouteRef.current = route;
+        setPreviewRoute(route);
+        const rawRect = (data.rect && typeof data.rect === 'object' ? data.rect : {}) as Record<string, unknown>;
+        const rawViewport = (data.viewport && typeof data.viewport === 'object' ? data.viewport : {}) as Record<string, unknown>;
+        const rect = {
+          x: Number(rawRect.x) || 0,
+          y: Number(rawRect.y) || 0,
+          width: Math.max(1, Number(rawRect.width) || 1),
+          height: Math.max(1, Number(rawRect.height) || 1),
+        };
+        const viewport = {
+          width: Math.max(1, Number(rawViewport.width) || previewFrame.current?.clientWidth || 1),
+          height: Math.max(1, Number(rawViewport.height) || previewFrame.current?.clientHeight || 1),
+        };
+        const slug = (cleanText || tag).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28) || 'point';
+        const pointText = `element ${tag}${cleanText ? ` "${cleanText}"` : ''} (${selector}) at ${route}`;
+        const pointLabel = `◎ ${cleanText || tag}`;
+        void (async () => {
+          try {
+            const cropped = await capturePreviewCrop(rect, viewport, `preview-${slug}.png`);
+            if (cropped) {
+              setFiles((previous) => [...previous, cropped]);
+              setPointNotice(null);
+            } else {
+              const reason = previewCaptureNoteRef.current || 'Tab capture is not active.';
+              const notice = `No image attached: ${reason}`;
+              setPointNotice(notice);
+              addStatus(notice);
+            }
+            setPointed((previous) => [...previous, { label: pointLabel, text: pointText }]);
+            if (tabRef.current === 'worker' && !roomRef.current?.workbench) { tabRef.current = 'discussion'; setTab('discussion'); }
+          } finally {
+            setCapturingPick(false);
+            if (focusModeRef.current) setFocusCollapsed(false);
+          }
+        })();
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+  useEffect(() => {
+    if (!focusMode && !pointingMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || boardDialog || retryDialog || capturing) return;
+      if (pointingModeRef.current) {
+        event.preventDefault();
+        cancelPreviewPoint(true);
+      } else if (focusMode && focusCollapsed) {
+        event.preventDefault();
+        setFocusCollapsed(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [focusMode, focusCollapsed, pointingMode, boardDialog, retryDialog, capturing]);
+  const loadPreview = (raw = previewInput): PreviewTarget | null => {
+    const parsed = normalizePreviewUrl(raw);
+    if ('error' in parsed) { setPreviewError(parsed.error); return null; }
+    if (pointingModeRef.current) cancelPreviewPoint(true);
+    setPreviewError(null);
+    setPreviewInput(parsed.url);
+    if (previewTargetRef.current?.url !== parsed.url) { previewRouteRef.current = null; setPreviewRoute(null); }
+    setPreviewTarget(parsed);
+    if (room?.folder) { try { localStorage.setItem(previewUrlKey(room.folder), parsed.url); } catch {} }
+    return parsed;
+  };
+  const enterFocus = () => {
+    const active = previewTarget ?? (previewInput.trim() ? loadPreview(previewInput) : null);
+    if (!active) return;
+    setSubtab('preview');
+    setFocusCollapsed(false);
+    setFocusMode(true);
+  };
+  const collapseFocusPanel = () => {
+    setFocusCollapsed(true);
+    requestAnimationFrame(() => focusEdgeTab.current?.focus());
+  };
+  const copyScriptSnippet = async () => {
+    try {
+      await navigator.clipboard?.writeText(scriptSnippet);
+      setScriptCopied(true);
+      setTimeout(() => setScriptCopied(false), 1500);
+    } catch {}
+  };
   const resize = (position: number, stacked: boolean, save: boolean) => {
     const bounds = panel.current?.getBoundingClientRect();
     if (!bounds) return;
@@ -645,7 +995,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         response = await post('__say', { text: value, confirmed: true });
       }
       if (!response.ok) { const error = await response.text(); addStatus(files.length ? `✗ ${error}` : error, true); return; }
-      setText((current) => current === text || current === prepared ? '' : current); setFiles([]);
+      setText((current) => current === text || current === prepared ? '' : current); setFiles([]); setPointNotice(null);
     } catch (error) {
       fail(`Couldn't send${files.length ? ' the attachments' : ' the message'}: ${error instanceof Error ? error.message : String(error)}.`);
     } finally { if (plain) inFlight.current.delete(value); else setSending(false); }
@@ -687,7 +1037,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
 
   useEffect(() => { postDocVisibility(docShown); }, [docShown]);
 
-  const showFile = async (file: string) => {
+  const showFile = async (file: string, explicit = true) => {
+    if (explicit && focusModeRef.current) { setFocusMode(false); setFocusCollapsed(false); }
     setOffers([]); offerEpoch.current++;
     try { await post('__show', { file }); } catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); }
   };
@@ -863,12 +1214,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           liveMessages.current = [...liveMessages.current, message];
           if (!peekRef.current && !remoteRef.current) {
             setMessages(liveMessages.current);
+            if (message.speaker !== 'User' && focusModeRef.current && focusCollapsedRef.current) setFocusUnread((n) => n + 1);
             const eligible = message.speaker !== 'User' && message.speaker !== 'Relayed from discussion' && !message.error;
             const epoch = ++offerEpoch.current, active = roomRef.current?.active ?? null;
             void loadFiles().then((paths) => {
               if (!eligible || epoch !== offerEpoch.current || peekRef.current) return;
               const found = linkFiles(message.html, paths, active).found.filter((file) => file !== docRef.current).slice(0, 3);
-              if (found.length && followRef.current) void showFile(found[0]);
+              if (found.length && followRef.current && !focusModeRef.current) void showFile(found[0], false);
               else if (found.length) setOffers(found);
             });
           }
@@ -879,6 +1231,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           const message = event.message;
           setWorkerMessages((previous) => [...previous, message]);
           if (message.speaker !== 'User' && tabRef.current !== 'worker') setWorkerNews(true);
+          if (message.speaker !== 'User' && focusModeRef.current && focusCollapsedRef.current) setFocusUnread((n) => n + 1);
           if (message.speaker === 'User') { offerEpoch.current++; setOffers([]); }
           const eligible = message.speaker !== 'User' && message.speaker !== 'Relayed from discussion' && !message.error;
           if (eligible) {
@@ -886,7 +1239,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
             void loadFiles().then((paths) => {
               if (epoch !== offerEpoch.current || peekRef.current) return;
               const found = linkFiles(message.html, paths, active).found.filter((file) => file !== docRef.current).slice(0, 3);
-              if (found.length && followRef.current) void showFile(found[0]); else if (found.length) setOffers(found);
+              if (found.length && followRef.current && !focusModeRef.current) void showFile(found[0], false); else if (found.length) setOffers(found);
             });
           } else void loadFiles();
         }
@@ -914,7 +1267,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       } else if (event.type === 'workerinfo') {
         setWorkerInfo(event.info);
       } else if (event.type === 'doc') {
-        docRef.current = event.file; setDoc(event.file); setSubtab(event.file ? 'document' : 'explorer'); if (event.file) openDocument();
+        docRef.current = event.file; setDoc(event.file);
+        if (!focusModeRef.current) { setSubtab(event.file ? 'document' : 'explorer'); if (event.file) openDocument(); }
       } else if (event.type === 'room') {
         const changed = roomRef.current && roomRef.current.active !== event.room.active;
         const wasWorkbench = !!roomRef.current?.workbench;
@@ -1148,12 +1502,25 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     await loadDetails();
     requestAnimationFrame(() => explorer.current?.querySelector<HTMLElement>('.shown')?.scrollIntoView?.({ block: 'center' }));
   };
-  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
+  const roomName = room?.folder?.replace(/[/]+$/, '').split('/').pop() || room?.folder || 'agent-room';
+  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
+    {focusMode && previewTarget && <div id="focus-bar" role="region" aria-label="Focus room bar">
+      <span className="focus-brand">agent-room</span>
+      <span className="focus-room" title={room?.folder ?? undefined}>{roomName} · {title}</span>
+      <span id="focus-route" className="focus-route" title={previewRoute !== null ? `${previewTarget.origin}${previewRoute}` : `${previewTarget.url} (add the picker script to follow SPA route changes)`}>{previewTarget.host} · {previewRoute ?? previewTarget.initialRoute}</span>
+      <button type="button" id="focus-toggle" aria-pressed="true" title="Return to normal layout" onClick={() => { if (pointingModeRef.current) cancelPreviewPoint(true); setFocusMode(false); setFocusCollapsed(false); }}>◱ Focus (on)</button>
+      <button type="button" id="focus-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} title={pointingMode ? 'Cancel pointing (Esc in the app also cancels)' : 'Point at an element in the preview to add it and a cropped screenshot to your draft'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>
+    </div>}
+    {focusMode && focusCollapsed && !capturingPick && <button ref={focusEdgeTab} type="button" id="focus-edge-tab" aria-label={focusUnread ? `Reopen room panel (${focusUnread} new)` : 'Reopen room panel'} title={pointingMode ? 'Click to cancel pointing and reopen the room panel' : 'Click to reopen the room panel (Esc also reopens when focus is in the room)'} onClick={() => { if (pointingModeRef.current) cancelPreviewPoint(true); else setFocusCollapsed(false); }}>
+      <span className="focus-edge-ico" aria-hidden="true">💬</span>
+      {focusUnread > 0 && <span className="focus-edge-unread">{focusUnread} new</span>}
+      <span className="focus-edge-hint">Esc</span>
+    </button>}
     {capturing && outline && <div aria-hidden="true" className="capture-outline" style={{ left: outline.left, top: outline.top, width: outline.width, height: outline.height }} />}
     <header id="header">
     <RoomZones openHealth={() => { setHealthOpen(true); openService('providers'); }} folder={room?.folder ?? null} active={room?.active ?? null} replica={replica} replicaOff={replicaOff} viewing={remote?.line ?? null} newRoom={newRoom} readOnly={!!peek || !!viewLayout}
       post={(path, body) => post(path, body)} status={(text, error) => addStatus(text, error)} navigate={(url) => notesGuard(() => navigate(url))}
-      roomName={room?.folder?.replace(/[/]+$/, '').split('/').pop() || room?.folder || 'agent-room'} code={room?.code} gauges={quota.gauges} at={quota.at} monitor={monitor}
+      roomName={roomName} code={room?.code} gauges={quota.gauges} at={quota.at} monitor={monitor}
       ended={ended} restarting={restarting} command={(text) => void boardCommand(text)} shutdown={() => void shutdownServer()} serverChanged={serverChanged} serverSlot={serverSlot}>
     <div id="disc-zone" className="zone disc-zone" aria-label="Activity">
       <section id="system-messages" aria-label="System messages" role="log" aria-live="polite" aria-relevant="additions">
@@ -1255,6 +1622,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     {!!(room && input && !peek && !viewLayout && room.multi && !room.active && (room.brainstorm || room.workbench || room.research || (room.open?.length ?? 0) > 1)) && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}
     </div>
     <div ref={conversation} id="left" className="next-conversation">
+    {focusMode && <div id="focus-panel-bar">
+      <span className="focus-panel-title">Room</span>
+      <button type="button" id="focus-collapse" title="Collapse room panel to edge tab" onClick={collapseFocusPanel}>— Collapse</button>
+    </div>}
     <div id="tabs" role="tablist" aria-label="Conversation tabs">
       {!(peek ? peek.kind === 'workbench' : room?.workbench) && <button type="button" role="tab" id="tab-talk" className={'tab' + (tab === 'discussion' ? ' on' : '')} aria-selected={tab === 'discussion'} onClick={() => { tabRef.current = 'discussion'; setTab('discussion'); }}>Discussion</button>}
       {!(peek ? peek.kind === 'research' : room?.research) && <button type="button" role="tab" id="tab-work" className={'tab' + (tab === 'worker' ? ' on' : '') + (workerNews ? ' news' : '')} aria-label={workerNews ? 'Worker · new' : 'Worker'} aria-selected={tab === 'worker'} onClick={() => { tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); refreshWorker(); }}>Worker{working ? ' …' : ''}</button>}
@@ -1320,6 +1691,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         <input ref={fileInput} type="file" aria-label="Attach files" multiple hidden onChange={(event) => { const chosen = Array.from(event.target.files ?? []); setFiles((previous) => [...previous, ...chosen]); event.target.value = ''; }} />
         {files.map((file, index) => <span className="chip" key={index}>{file.name} · {sizeText(file.size)} <button type="button" title="Remove this attachment" aria-label={`Remove ${file.name}`} disabled={sending} onClick={() => setFiles((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
         {pointed.map((point, index) => <span className="chip" title={point.text} key={index}>{point.label} <button type="button" title="Stop pointing at this" aria-label={`Stop pointing at ${point.label}`} onClick={() => setPointed((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
+        {pointNotice && <span className="point-notice" role="status">{pointNotice} <button type="button" title="Dismiss" aria-label="Dismiss capture notice" onClick={() => setPointNotice(null)}>✕</button></span>}
         {sending && files.length > 0 && <span>Saving the attachments…</span>}
       </div>
     </>}
@@ -1338,7 +1710,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         resize((size || (stacked ? layoutRef.current.top : layoutRef.current.left) || 0) + (event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -24 : 24), stacked, true);
       }} />
     <div id="right" className="next-side" hidden={layout.sideClosed}>
-      <div id="subtabs"><button type="button" id="tab-explorer" className={'tab' + (subtab === 'explorer' ? ' on' : '') + (peek || filePeek || receivedPeek ? ' peeking' : '')} aria-label={peek || filePeek || receivedPeek ? 'Explorer tab' : undefined} data-peeking={peek || filePeek || receivedPeek ? 'true' : undefined} aria-pressed={subtab === 'explorer'} onClick={() => void reveal()}>Explorer</button><button type="button" id="tab-document" className={'tab' + (subtab === 'document' ? ' on' : '')} disabled={!doc} title={doc ? undefined : 'Choose a file in Explorer'} aria-pressed={subtab === 'document'} onClick={() => { openDocument(); setSubtab('document'); }}>Document</button>
+      <div id="subtabs"><button type="button" id="tab-explorer" className={'tab' + (subtab === 'explorer' ? ' on' : '') + (peek || filePeek || receivedPeek ? ' peeking' : '')} aria-label={peek || filePeek || receivedPeek ? 'Explorer tab' : undefined} data-peeking={peek || filePeek || receivedPeek ? 'true' : undefined} aria-pressed={subtab === 'explorer'} onClick={() => void reveal()}>Explorer</button><button type="button" id="tab-document" className={'tab' + (subtab === 'document' ? ' on' : '')} disabled={!doc} title={doc ? undefined : 'Choose a file in Explorer'} aria-pressed={subtab === 'document'} onClick={() => { openDocument(); setSubtab('document'); }}>Document</button><button type="button" id="tab-preview" className={'tab' + (subtab === 'preview' ? ' on' : '')} aria-pressed={subtab === 'preview'} onClick={() => { if (layoutRef.current.sideClosed) applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed'); setSubtab('preview'); }}>Preview</button>
         <span id="side-controls"><button type="button" className="pane-ctrl" title={layout.stacked ? 'Place conversation and side pane side by side' : 'Stack conversation above side pane'} onClick={() => applyLayout({ ...layoutRef.current, stacked: !layoutRef.current.stacked }, true, 'split-orient')}>{layout.stacked ? '⇆' : '⇅'}</button><button type="button" className="pane-ctrl" title="Close side pane" onClick={() => applyLayout({ ...layoutRef.current, sideClosed: true }, true, 'side-closed')}>✕</button></span></div>
       <div className="view" id="explorer" hidden={subtab !== 'explorer'}><div id="pane">
       <section ref={explorer} id="files" aria-label={peek || filePeek || received ? 'Peeked board files' : 'Explorer files'} hidden={subtab !== 'explorer'}>
@@ -1359,6 +1731,28 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           {transcriptDoc && <button type="button" id="feed" title="Ask the agents to read this transcript in full" onClick={() => { tabRef.current = 'discussion'; setTab('discussion'); const root = room!.folder.endsWith('/') ? room!.folder : room!.folder + '/'; void boardCommand('Please read this transcript of an earlier session in full, as background for our discussion: ' + root + doc); }}>Send to agents</button>}
           <label className="follow-label" id="follow-label" title="When an agent or the worker names a file in a new message, show it here at once (this browser only)"><input type="checkbox" checked={follow} onChange={(event) => { const checked = event.target.checked; setFollow(checked); try { localStorage.setItem('agent-room.followMentions', checked ? '1' : '0'); } catch {} }} /> Follow mentions</label>
         </div><div id="docpane"><iframe ref={frame} id="doc" title="Document viewer" src={doc.split('/').map(encodeURIComponent).join('/')} onLoad={() => postDocVisibility(docShownRef.current)} /></div></section>}
+      <section className="view next-preview" id="preview" aria-label="App preview" hidden={subtab !== 'preview' && !focusMode}>
+        <div id="preview-toolbar">
+          <form className="preview-form" onSubmit={(event) => { event.preventDefault(); loadPreview(); }}>
+            <input id="preview-url" type="text" aria-label="App address" placeholder="http://localhost:3000" value={previewInput} onChange={(event) => { setPreviewInput(event.target.value); if (previewError) setPreviewError(null); }} />
+            <button type="submit">Load</button>
+            <button type="button" id="preview-focus" aria-pressed={focusMode} disabled={!previewTarget && !previewInput.trim()} title={previewTarget || previewInput.trim() ? 'Fill the window with the app preview and float the room panel' : 'Enter an app address first'} onClick={enterFocus}>◱ Focus</button>
+            <button type="button" id="preview-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} disabled={!previewTarget} title={previewTarget ? (pointingMode ? 'Cancel pointing' : 'Point at an element in the preview') : 'Load an app address first'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>
+          </form>
+          {previewError && <p className="preview-error" role="alert">{previewError}</p>}
+          <div className="preview-script">
+            <span className="preview-script-label">Route script (paste into your dev app):</span>
+            <code id="preview-script-code">{scriptSnippet}</code>
+            <button type="button" className="preview-script-copy" onClick={() => void copyScriptSnippet()}>{scriptCopied ? 'Copied' : 'Copy'}</button>
+          </div>
+          {previewTarget && <div className="preview-route-line" aria-label="Preview route">{previewTarget.host} · {previewRoute ?? previewTarget.initialRoute}</div>}
+        </div>
+        <div id="preview-stage">
+          {previewTarget
+            ? <iframe ref={previewFrame} id="preview-frame" title="App preview frame" src={previewTarget.url} onLoad={() => { try { previewFrame.current?.contentWindow?.postMessage({ type: 'agent-room:preview-ping' }, previewTarget.origin); } catch {} }} />
+            : <p className="preview-empty">Enter a local app address above (for example <code>http://localhost:3000</code>) and click Load to preview it here.</p>}
+        </div>
+      </section>
     </div>
     </div>
   </main>;

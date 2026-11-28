@@ -1,0 +1,338 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { App, computePreviewCrop } from './App';
+
+class Source {
+  static current: Source;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  constructor(_url: string) { Source.current = this; }
+  close() {}
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent)); }
+}
+
+const room = { folder: '/room/ScienceClick2', active: 'discussions/add-hint-button', started: true };
+const reset = (extra: object = {}) => Source.current.send({ type: 'reset', room, input: true, messages: [], doc: null, peek: null, ...extra });
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.stubGlobal('EventSource', Source);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () => url.includes('detail=1') ? { files: [], unviewable: [] } : [],
+    text: async () => '',
+  })));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it('keeps normal layout as default, validates preview URLs, and shows the exact script line', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  const main = document.querySelector('main.app') as HTMLElement;
+  expect(main.classList.contains('focus-mode')).toBe(false);
+  expect(document.querySelector('#preview')?.hasAttribute('hidden')).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(document.querySelector('#preview')?.hasAttribute('hidden')).toBe(false);
+  expect(document.querySelector('#preview-script-code')?.textContent).toBe(`<script src="${window.location.origin}/__preview-picker.js"></script>`);
+
+  const input = screen.getByLabelText('App address');
+  fireEvent.change(input, { target: { value: 'javascript:alert(1)' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  expect(screen.getByRole('alert').textContent).toMatch(/Only http:\/\/ and https:\/\//);
+  expect(document.querySelector('#preview-frame')).toBeNull();
+
+  fireEvent.change(input, { target: { value: 'localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  const frame = screen.getByTitle('App preview frame') as HTMLIFrameElement;
+  expect(frame.getAttribute('src')).toBe('http://localhost:3000/');
+  expect(localStorage.getItem('agent-room:preview-url:/room/ScienceClick2')).toBe('http://localhost:3000/');
+});
+
+it('switches Focus mode on/off without remounting the iframe and collapses/reopens the panel', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000/scenes' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  const frameBefore = screen.getByTitle('App preview frame');
+
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+  const main = document.querySelector('main.app') as HTMLElement;
+  expect(main.classList.contains('focus-mode')).toBe(true);
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+  expect(screen.getByTitle('App preview frame')).toBe(frameBefore);
+  expect(document.querySelector('#focus-route')?.textContent).toBe('localhost:3000 · /scenes');
+
+  // Collapse floating panel to edge tab; incoming agent messages count as unread.
+  fireEvent.click(screen.getByTitle('Collapse room panel to edge tab'));
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+  const tab = screen.getByRole('button', { name: /Reopen room panel/ });
+  Source.current.send({ type: 'message', message: { speaker: 'Claude', html: '<p>Hi</p>' } });
+  expect(tab.textContent).toContain('1 new');
+
+  // Click edge tab to reopen; unread count resets.
+  fireEvent.click(tab);
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+
+  // Collapse again and reopen via Escape while focus is in the room window.
+  fireEvent.click(screen.getByTitle('Collapse room panel to edge tab'));
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+
+  // Exit Focus mode returns to normal layout keeping the same iframe instance.
+  fireEvent.click(screen.getByRole('button', { name: /Focus \(on\)/ }));
+  expect(main.classList.contains('focus-mode')).toBe(false);
+  expect(screen.getByTitle('App preview frame')).toBe(frameBefore);
+});
+
+it('accepts route updates only from the configured app origin and active preview frame', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+
+  const frame = screen.getByTitle('App preview frame') as HTMLIFrameElement;
+  const fakeOtherWindow = {} as Window;
+
+  // Wrong origin with matching source: ignored.
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://evil.example:3000',
+      source: frame.contentWindow,
+      data: { type: 'agent-room:preview-route', route: '/hijacked' },
+    }));
+  });
+  expect(document.querySelector('#focus-route')?.textContent).toBe('localhost:3000 · /');
+
+  // Matching origin with wrong source: ignored.
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://localhost:3000',
+      source: fakeOtherWindow,
+      data: { type: 'agent-room:preview-route', route: '/spoofed' },
+    }));
+  });
+  expect(document.querySelector('#focus-route')?.textContent).toBe('localhost:3000 · /');
+
+  // Matching origin and active preview frame: accepted.
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://localhost:3000',
+      source: frame.contentWindow,
+      data: { type: 'agent-room:preview-route', route: '/scenes/solar-system?mode=play' },
+    }));
+  });
+  expect(document.querySelector('#focus-route')?.textContent).toBe('localhost:3000 · /scenes/solar-system?mode=play');
+});
+
+it('computes aligned padded crops across browser zoom and viewport edges', () => {
+  // 125% zoom on 2x display: viewport 1000x600 CSS px -> 2500x1500 captured frame pixels (scale = 2.5)
+  const crop = computePreviewCrop({ x: 800, y: 120, width: 160, height: 100 }, { width: 1000, height: 600 }, 2500, 1500);
+  expect(crop.cropX).toBe(1700); // minW=800 shifts crop left when clamped at right edge 2500
+  expect(crop.cropY).toBe(100);
+  expect(crop.cropW).toBe(800);
+  expect(crop.cropH).toBe(650);
+  expect(crop.highlightX).toBe(300);
+  expect(crop.highlightY).toBe(200);
+  expect(crop.highlightW).toBe(400);
+  expect(crop.highlightH).toBe(250);
+});
+
+it('arms Point, verifies self-tab capture, reuses stream, attaches marked crop + pointing line, and sends on Send', async () => {
+  const fetchSpy = vi.fn(async (url: string, _init?: RequestInit) => ({
+    ok: true,
+    json: async () => url.includes('detail=1') ? { files: [], unviewable: [] } : [],
+    text: async () => '',
+  }));
+  vi.stubGlobal('fetch', fetchSpy);
+
+  const stopTrack = vi.fn();
+  const cropTo = vi.fn(async () => {});
+  const track = { readyState: 'live', stop: stopTrack, cropTo, addEventListener: vi.fn() };
+  const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
+  const getDisplayMedia = vi.fn(async () => stream);
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getDisplayMedia }, configurable: true });
+  vi.stubGlobal('CropTarget', { fromElement: vi.fn(async () => ({ id: 'target' })) });
+  let edgeTabDuringGrab: Element | null = document.body;
+  let collapsedDuringGrab = false;
+  const grabFrame = vi.fn(async () => {
+    edgeTabDuringGrab = document.querySelector('#focus-edge-tab');
+    collapsedDuringGrab = (document.querySelector('main.app') as HTMLElement).classList.contains('focus-collapsed');
+    return { width: 2400, height: 1400, close: vi.fn() };
+  });
+  vi.stubGlobal('ImageCapture', class { grabFrame = grabFrame; });
+
+  const drawImage = vi.fn();
+  const strokeRect = vi.fn();
+  const fillRect = vi.fn();
+  const origCreateElement = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+    const el = origCreateElement(tag);
+    if (tag === 'canvas') {
+      (el as HTMLCanvasElement).getContext = (() => ({ drawImage, strokeRect, fillRect, fillStyle: '', strokeStyle: '', lineWidth: 0 })) as unknown as HTMLCanvasElement['getContext'];
+      (el as HTMLCanvasElement).toBlob = (cb) => cb(new Blob(['png-bytes'], { type: 'image/png' }));
+    }
+    if (tag === 'video') {
+      (el as HTMLVideoElement).play = vi.fn(async () => {});
+    }
+    return el;
+  }) as typeof document.createElement);
+
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+
+  const frame = screen.getByTitle('App preview frame') as HTMLIFrameElement;
+  const postSpy = vi.spyOn(frame.contentWindow!, 'postMessage');
+  const main = document.querySelector('main.app') as HTMLElement;
+
+  const pointBtn = () => document.querySelector('#focus-point') as HTMLButtonElement;
+  await act(async () => { fireEvent.click(pointBtn()); });
+  expect(getDisplayMedia).toHaveBeenCalledTimes(1);
+  expect(cropTo).toHaveBeenCalledTimes(1);
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+  expect(document.querySelector('#focus-edge-tab')).not.toBeNull();
+  expect(postSpy).toHaveBeenCalledWith({ type: 'agent-room:preview-point-start' }, 'http://localhost:3000');
+
+  // Update route via preview-route first, then pick without a route field to verify previewRouteRef is used.
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://localhost:3000',
+      source: frame.contentWindow,
+      data: { type: 'agent-room:preview-route', route: '/scenes/solar-system' },
+    }));
+  });
+
+  // Simulate pick from the app frame: grabs crop while both panel and edge tab are hidden, attaches image + pointing chip, reopens panel.
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://localhost:3000',
+      source: frame.contentWindow,
+      data: {
+        type: 'agent-room:preview-picked',
+        selector: '#term-bank',
+        tag: 'div',
+        text: 'Term Bank',
+        rect: { x: 960, y: 140, width: 220, height: 200 },
+        viewport: { width: 1200, height: 700, dpr: 2 },
+      },
+    }));
+  });
+
+  await waitFor(() => expect(main.classList.contains('focus-collapsed')).toBe(false));
+  expect(grabFrame).toHaveBeenCalledTimes(1);
+  expect(collapsedDuringGrab).toBe(true);
+  expect(edgeTabDuringGrab).toBeNull();
+  expect(drawImage).toHaveBeenCalledTimes(1);
+  expect(strokeRect).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/preview-term-bank\.png/)).toBeTruthy();
+  expect(screen.getByTitle('element div "Term Bank" (#term-bank) at /scenes/solar-system')).toBeTruthy();
+  // Nothing was sent yet.
+  expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__say'))).toBe(false);
+
+  // Clicking Point a second time reuses the live verified stream without re-prompting.
+  await act(async () => { fireEvent.click(pointBtn()); });
+  expect(getDisplayMedia).toHaveBeenCalledTimes(1);
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+
+  // Clicking the collapsed edge tab while Point is armed cancels Point and reopens the Focus panel.
+  postSpy.mockClear();
+  await act(async () => { fireEvent.click(document.querySelector('#focus-edge-tab') as HTMLButtonElement); });
+  expect(postSpy).toHaveBeenCalledWith({ type: 'agent-room:preview-point-cancel' }, 'http://localhost:3000');
+  expect(pointBtn().getAttribute('aria-pressed')).toBe('false');
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+
+  // Pressing Enter in the message box sends the pointing line + attachment.
+  const box = screen.getByLabelText('Message to the agents');
+  fireEvent.change(box, { target: { value: 'Add a Hint button here.' } });
+  await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+  await waitFor(() => expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__say'))).toBe(true));
+  const sayCall = fetchSpy.mock.calls.find(([u]) => String(u).includes('__say'))!;
+  const body = JSON.parse((sayCall[1] as RequestInit).body as string);
+  expect(body.text).toBe('Add a Hint button here.\n[pointing at: element div "Term Bank" (#term-bank) at /scenes/solar-system]');
+  expect(body.files).toHaveLength(1);
+  expect(body.files[0].name).toBe('preview-term-bank.png');
+
+  vi.restoreAllMocks();
+});
+
+it('stops sharing and falls back to text-only with a notice when another tab is chosen', async () => {
+  const stopTrack = vi.fn();
+  const cropTo = vi.fn(async () => { throw new DOMException('Wrong tab', 'NotAllowedError'); });
+  const track = { readyState: 'live', stop: stopTrack, cropTo, addEventListener: vi.fn() };
+  const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getDisplayMedia: vi.fn(async () => stream) }, configurable: true });
+  vi.stubGlobal('CropTarget', { fromElement: vi.fn(async () => ({ id: 'target' })) });
+
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+
+  const frame = screen.getByTitle('App preview frame') as HTMLIFrameElement;
+  await act(async () => { fireEvent.click(document.querySelector('#focus-point') as HTMLButtonElement); });
+  expect(stopTrack).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://localhost:3000',
+      source: frame.contentWindow,
+      data: {
+        type: 'agent-room:preview-picked',
+        selector: '#term-bank',
+        tag: 'div',
+        text: 'Term Bank',
+        rect: { x: 10, y: 10, width: 100, height: 50 },
+        viewport: { width: 1200, height: 700, dpr: 1 },
+        route: '/scenes',
+      },
+    }));
+  });
+
+  await waitFor(() => expect(screen.getByTitle('element div "Term Bank" (#term-bank) at /scenes')).toBeTruthy());
+  expect(screen.queryByText(/preview-term-bank\.png/)).toBeNull();
+  expect(screen.getByRole('status').textContent).toMatch(/No image attached: Another tab or screen was selected/);
+});
+
+it('keeps Focus mode when Follow mentions is on and an agent names a file, until explicitly clicked', async () => {
+  const fetchSpy = vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () => url.includes('detail=1') ? { files: ['discussions/add-hint-button/notes.md'], unviewable: [] } : ['discussions/add-hint-button/notes.md'],
+    text: async () => '',
+  }));
+  vi.stubGlobal('fetch', fetchSpy);
+  localStorage.setItem('agent-room.followMentions', '1');
+
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+
+  const main = document.querySelector('main.app') as HTMLElement;
+  expect(main.classList.contains('focus-mode')).toBe(true);
+
+  await act(async () => {
+    Source.current.send({ type: 'message', message: { speaker: 'Claude', html: '<p>See notes.md for details.</p>' } });
+  });
+
+  // Still in Focus mode; offer button is shown instead of jumping to Document.
+  await waitFor(() => expect(screen.getByRole('button', { name: /Show notes\.md/ })).toBeTruthy());
+  expect(main.classList.contains('focus-mode')).toBe(true);
+  expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__show'))).toBe(false);
+
+  // Explicit click on the offer button exits Focus mode and requests __show.
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Show notes\.md/ })); });
+  expect(main.classList.contains('focus-mode')).toBe(false);
+  expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__show'))).toBe(true);
+});

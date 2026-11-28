@@ -79,6 +79,12 @@ function readJson(req, limit = 100_000) {
 // for any other path.
 function handleScreen(req, res, url, dir, screen) {
   const send = (status, type, body) => { res.writeHead(status, { 'content-type': type }); res.end(body); };
+  if (url.pathname === '/__preview-picker.js') {
+    if (req.method !== 'GET') { send(405, 'text/plain; charset=utf-8', 'Use GET.'); return true; }
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
+    res.end(PREVIEW_PICKER_JS);
+    return true;
+  }
   if (handleNext(req, res, url, screen)) return true;
   if (handleShell(req, res, url)) return true; // the terminal pane (host-shell.mjs)
   if (handleNotes(req, res, url, dir)) return true; // the Notes pane (notes.mjs)
@@ -303,6 +309,190 @@ function handleScreen(req, res, url, dir, screen) {
 // What the page can still send while viewing another node's line.
 const VIEW_COMMANDS = ['/usage', '/reload', '/restart', '/quit', '/shutdown'];
 
+// Small dev-only script an app can include via <script src="http://…/__preview-picker.js"></script>.
+// When framed inside agent-room, it reports the app's current route (including SPA navigation)
+// and supports Point mode (highlight + intercept one click) to the room's origin derived from
+// this script's own URL. Standalone tabs do nothing.
+const PREVIEW_PICKER_JS = `(() => {
+  if (typeof window === 'undefined' || window.parent === window) return;
+  if (window.__agentRoomPreviewPickerInstalled) return;
+  let roomOrigin = null;
+  try {
+    let src = document.currentScript && document.currentScript.src;
+    if (!src) {
+      const scripts = document.scripts || [];
+      for (let i = scripts.length - 1; i >= 0; i--) {
+        if (/__preview-picker\\.js(?:\\?|$)/.test(scripts[i].src || '')) { src = scripts[i].src; break; }
+      }
+    }
+    if (!src) return;
+    const parsed = new URL(src);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+    roomOrigin = parsed.origin;
+  } catch { return; }
+  window.__agentRoomPreviewPickerInstalled = true;
+  let lastRoute = null;
+  const currentRoute = () => (location.pathname || '/') + (location.search || '') + (location.hash || '');
+  const postToRoom = (payload) => { try { window.parent.postMessage(payload, roomOrigin); } catch {} };
+  const report = (force) => {
+    const route = currentRoute();
+    if (!force && route === lastRoute) return;
+    lastRoute = route;
+    postToRoom({ type: 'agent-room:preview-route', route });
+  };
+  const wrapHistory = (name) => {
+    const orig = history && history[name];
+    if (typeof orig !== 'function') return;
+    history[name] = function (...args) {
+      const result = orig.apply(this, args);
+      report(false);
+      return result;
+    };
+  };
+  wrapHistory('pushState');
+  wrapHistory('replaceState');
+  window.addEventListener('popstate', () => report(false));
+  window.addEventListener('hashchange', () => report(false));
 
-return { fromOwnPage, ATTACH_LIMIT, ATTACH_TOTAL, saveAttachments, handleScreen, ownHost };
+  const cssEsc = (s) => (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(s) : String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
+  const shortText = (el) => {
+    const raw = (el.innerText || el.textContent || (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
+    return String(raw).replace(/\\s+/g, ' ').trim().slice(0, 60);
+  };
+  const selectorFor = (el) => {
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && parts.length < 4) {
+      const tag = String(cur.tagName || 'div').toLowerCase();
+      if (tag === 'html') break;
+      if (cur.id) { parts.unshift('#' + cssEsc(cur.id)); break; }
+      const testId = cur.getAttribute && cur.getAttribute('data-testid');
+      if (testId) { parts.unshift(tag + '[data-testid="' + String(testId).replace(/"/g, '\\\\"') + '"]'); break; }
+      let seg = tag;
+      const cls = typeof cur.className === 'string' ? cur.className.trim().split(/\\s+/).filter((c) => c && c.length <= 32 && !/[\\[\\]:]/.test(c)).slice(0, 2) : [];
+      if (cls.length) seg += '.' + cls.map(cssEsc).join('.');
+      const parent = cur.parentElement;
+      if (parent && parent.children) {
+        const same = [];
+        for (let i = 0; i < parent.children.length; i++) if (parent.children[i].tagName === cur.tagName) same.push(parent.children[i]);
+        if (same.length > 1) seg += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(seg);
+      if (tag === 'body') break;
+      cur = parent;
+    }
+    return parts.join(' > ') || 'element';
+  };
+
+  let pointing = false;
+  let hovered = null;
+  let overlay = null;
+  let badge = null;
+
+  const ensureOverlay = () => {
+    if (overlay || !document.documentElement) return;
+    overlay = document.createElement('div');
+    overlay.setAttribute('data-agent-room-picker', '1');
+    overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #e8431f;background:rgba(232,67,31,0.12);box-sizing:border-box;display:none;';
+    badge = document.createElement('div');
+    badge.style.cssText = 'position:absolute;left:-2px;top:100%;margin-top:2px;padding:2px 6px;border-radius:3px;background:#e8431f;color:#fff;font:12px/1.3 -apple-system,system-ui,sans-serif;white-space:nowrap;max-width:280px;overflow:hidden;text-overflow:ellipsis;';
+    overlay.appendChild(badge);
+    document.documentElement.appendChild(overlay);
+  };
+  const updateOverlay = (el) => {
+    if (!overlay || !el || typeof el.getBoundingClientRect !== 'function') return;
+    const r = el.getBoundingClientRect();
+    if (!r || (r.width === 0 && r.height === 0)) { overlay.style.display = 'none'; return; }
+    overlay.style.display = 'block';
+    overlay.style.left = r.left + 'px';
+    overlay.style.top = r.top + 'px';
+    overlay.style.width = r.width + 'px';
+    overlay.style.height = r.height + 'px';
+    if (badge) {
+      const label = shortText(el) || String(el.tagName || '').toLowerCase();
+      badge.textContent = label + ' · click to pick';
+    }
+  };
+  const onMove = (e) => {
+    if (!pointing) return;
+    const target = (typeof document.elementFromPoint === 'function' ? document.elementFromPoint(e.clientX, e.clientY) : null) || e.target;
+    if (!target || target === overlay || target === badge) return;
+    hovered = target;
+    updateOverlay(target);
+  };
+  const suppressPointer = (e) => {
+    if (!pointing) return;
+    if (e.type === 'mousedown') e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+  };
+  const stopPoint = () => {
+    if (!pointing) return;
+    pointing = false;
+    hovered = null;
+    if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    overlay = null; badge = null;
+    window.removeEventListener('pointermove', onMove, true);
+    window.removeEventListener('mousemove', onMove, true);
+    window.removeEventListener('pointerdown', suppressPointer, true);
+    window.removeEventListener('mousedown', suppressPointer, true);
+    window.removeEventListener('pointerup', suppressPointer, true);
+    window.removeEventListener('mouseup', suppressPointer, true);
+    window.removeEventListener('click', onClick, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+  };
+  const onClick = (e) => {
+    if (!pointing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+    const target = (typeof document.elementFromPoint === 'function' && typeof e.clientX === 'number' ? document.elementFromPoint(e.clientX, e.clientY) : null) || e.target || hovered;
+    const rect = target && typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+    const payload = {
+      type: 'agent-room:preview-picked',
+      selector: target ? selectorFor(target) : 'element',
+      tag: target && target.tagName ? String(target.tagName).toLowerCase() : 'element',
+      text: target ? shortText(target) : '',
+      rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      viewport: { width: window.innerWidth || 1, height: window.innerHeight || 1, dpr: window.devicePixelRatio || 1 },
+      route: currentRoute(),
+    };
+    stopPoint();
+    postToRoom(payload);
+  };
+  const onKeyDown = (e) => {
+    if (!pointing || e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+    stopPoint();
+    postToRoom({ type: 'agent-room:preview-point-cancelled' });
+  };
+  const startPoint = () => {
+    if (pointing) return;
+    pointing = true;
+    ensureOverlay();
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('pointerdown', suppressPointer, true);
+    window.addEventListener('mousedown', suppressPointer, true);
+    window.addEventListener('pointerup', suppressPointer, true);
+    window.addEventListener('mouseup', suppressPointer, true);
+    window.addEventListener('click', onClick, true);
+    window.addEventListener('keydown', onKeyDown, true);
+  };
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== roomOrigin || event.source !== window.parent) return;
+    const type = event.data && event.data.type;
+    if (type === 'agent-room:preview-ping') report(true);
+    else if (type === 'agent-room:preview-point-start') startPoint();
+    else if (type === 'agent-room:preview-point-cancel') stopPoint();
+  });
+  report(true);
+})();
+`;
+
+
+return { fromOwnPage, ATTACH_LIMIT, ATTACH_TOTAL, saveAttachments, handleScreen, ownHost, PREVIEW_PICKER_JS };
 }

@@ -1303,7 +1303,7 @@ export function route(hub, req, res) {
     res.writeHead(302, { location: `${roomPath(rooms[0])}__room${url.search}` });
     return res.end();
   }
-  if (url.pathname.startsWith('/__next/')) {
+  if (url.pathname.startsWith('/__next/') || url.pathname === '/__preview-picker.js') {
     if (!rooms.length) return send(404, 'text/plain; charset=utf-8', 'This server has no room open.');
     return rooms[0].docs.handle(req, res, rooms[0].cwd, rooms[0].screen);
   }
