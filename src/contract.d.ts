@@ -134,8 +134,9 @@ export interface PermissionReport {
 }
 export interface CapabilityResult {
   provider: 'claude' | 'codex' | 'agy';
-  capability: 'browser' | 'computer';
-  outcome: 'passed' | 'failed' | 'not_given' | 'not_tested';
+  capability: 'browser' | 'computer' | 'network';
+  scope?: 'local' | 'public' | null;
+  outcome: 'passed' | 'failed' | 'could_not_verify' | 'not_given' | 'not_tested';
   error?: string | null;
   at?: string | null;
   durationMs?: number | null;

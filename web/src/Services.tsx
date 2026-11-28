@@ -111,7 +111,7 @@ export function InstructionsPanel({ open }: { open: boolean }) {
 type ProvidersPost = (path: '__settings' | '__provider-health' | '__prompt-test' | '__capability-test', body: SettingsSaveRequest | PromptTestRequest | Record<string, never>) => Promise<Response>;
 // Provider health · all rooms on this server: what the server knows of each provider's CLI, login,
 // model list, prompt tests, capabilities, operations, sessions, running and leftover programs and the quota meter.
-function Health({ open, post }: { open: boolean; post: ProvidersPost }) {
+function Health({ open, monitorTick, post }: { open: boolean; monitorTick: number; post: ProvidersPost }) {
   const [data, setData] = useState<ProviderHealthReply | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [models, setModels] = useState<Record<string, string>>({}), [tests, setTests] = useState<Record<string, string>>({}), [testing, setTesting] = useState<Record<string, boolean>>({});
   const [capTesting, setCapTesting] = useState(false), [capStatus, setCapStatus] = useState('');
@@ -121,7 +121,7 @@ function Health({ open, post }: { open: boolean; post: ProvidersPost }) {
     catch (err) { setError('Could not load provider health: ' + message(err)); }
     finally { setBusy(false); }
   };
-  useEffect(() => { if (open) void load(); }, [open]);
+  useEffect(() => { if (open) void load(); }, [open, monitorTick]);
   const when = (t: string | null | undefined) => t ? longDate(t) : 'not yet';
   const err = (e: { at?: string; message?: string } | null | undefined) => e && e.message ? ' · latest error ' + when(e.at) + ': ' + e.message : '';
   const lines: ReactNode[] = [];
@@ -192,12 +192,13 @@ function Health({ open, post }: { open: boolean; post: ProvidersPost }) {
       catch (e) { setCapStatus(' Could not run test: ' + message(e)); }
       finally { setCapTesting(false); }
     }}>Test capabilities (uses quota)</button><span>{capStatus}</span></p>);
-    const capLabel: Record<string, string> = { browser: 'Browser use', computer: 'Computer use (desktop control)' };
+    const capLabel: Record<string, string> = { browser: 'Browser use', computer: 'Computer use (desktop control)', network: 'Network from the shell' };
+    const outcomeLabel: Record<string, string> = { could_not_verify: "couldn't verify" };
     for (const r of caps?.results ?? []) {
-      const label = r.provider.toUpperCase() + ' · ' + (capLabel[r.capability] ?? r.capability);
+      const label = r.provider.toUpperCase() + ' · ' + (capLabel[r.capability] ?? r.capability) + (r.scope ? ' (' + r.scope + ')' : '');
       if (r.outcome === 'not_given') line(label + ': not given by agent-room');
       else if (r.outcome === 'not_tested') line(label + ': not tested yet');
-      else line(label + ': ' + r.outcome + (r.error ? ' (' + r.error + ')' : '') + ' · ' + when(r.at) + (typeof r.durationMs === 'number' ? ' · ' + (r.durationMs / 1000).toFixed(1) + ' s' : ''));
+      else line(label + ': ' + (outcomeLabel[r.outcome] ?? r.outcome) + (r.error ? ' (' + r.error + ')' : '') + ' · ' + when(r.at) + (typeof r.durationMs === 'number' ? ' · ' + (r.durationMs / 1000).toFixed(1) + ' s' : ''));
     }
     heading('Operations');
     line('Operations · provider and model used now');
@@ -237,7 +238,7 @@ function Health({ open, post }: { open: boolean; post: ProvidersPost }) {
 }
 // The Providers page: the defaults for new discussions, members and worker together, saved to the
 // shared defaults file (every room); before this discussion starts they apply to it too.
-export function ProvidersPanel({ open, healthOpen, setHealthOpen, warning, post, queue, done }: { open: boolean; healthOpen: boolean; setHealthOpen: (open: boolean) => void; warning: boolean; post: ProvidersPost; queue: MutableRefObject<Promise<unknown>>; done: () => void }) {
+export function ProvidersPanel({ open, healthOpen, setHealthOpen, warning, monitorTick = 0, post, queue, done }: { open: boolean; healthOpen: boolean; setHealthOpen: (open: boolean) => void; warning: boolean; monitorTick?: number; post: ProvidersPost; queue: MutableRefObject<Promise<unknown>>; done: () => void }) {
   const [panel, setPanel] = useState<{ models: SettingsReply['models']; agents: Row[]; worker: Row; plan: ReturnType<typeof memberPlan> | null; started: boolean } | null>(null);
   const [status, setStatus] = useState(''), [, bump] = useState(0);
   const health = useRef<HTMLDetailsElement>(null);
@@ -289,7 +290,7 @@ export function ProvidersPanel({ open, healthOpen, setHealthOpen, warning, post,
     </form>
     <details ref={health} id="health-details" className="providers-panel" onToggle={(e) => setHealthOpen(e.currentTarget.open)}>
       <summary>Provider health · all rooms on this server {warning && <span id="health-warning">⚠</span>}</summary>
-      <Health open={open && healthOpen} post={post} />
+      <Health open={open && healthOpen} monitorTick={monitorTick} post={post} />
     </details>
   </div>;
 }

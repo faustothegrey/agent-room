@@ -95,17 +95,29 @@ proves only that the model answered at that moment. Claude runs without tools or
 Codex uses a read-only sandbox, no web search and an ephemeral session; Agy uses its sandbox and does
 not bypass permissions. Claude's reply carries its quota reading, which updates the quota gauges of
 every open room at once. **Test capabilities (uses quota)** runs separately from Check now, the
-startup checks and the scheduled checks (one run at a time), showing one line per capability and
-provider: `passed`, `failed` (with its error), or `not given by agent-room` (derived from the launch
-configuration in `src/agents.mjs`: desktop computer use for Claude, Codex and Agy, and browser use
-for Codex and Agy). For Claude browser use, the server starts a fresh `claude -p` in an empty
-temporary folder with the CLI default model, `--chrome --strict-mcp-config`, only the Chrome tools
-and `ToolSearch` allowed (no Bash, WebFetch or file tools), and a 90-second timeout, asking it to
-open a one-off probe page served by this server with a random per-run code, click its button (which
-POSTs the code back), and close the tab. The probe passes only when the server receives that click
-with that run's code (the agent's reply is not evidence), stays active until Claude exits or times
-out, invalidates the code when the run finishes, and distinguishes "page opened, button not clicked"
-from "page never opened". Results are kept in memory only, with their time.
+startup checks and the scheduled checks (one run at a time, notifying every open room/tab when a
+run starts and finishes so other tabs stay in sync), showing one line per capability and provider:
+`passed`, `failed` (with its error), `couldn't verify` (with details), or `not given by agent-room`
+(derived from the launch configuration in `src/agents.mjs`: desktop computer use for Claude, Codex
+and Agy, and browser use for Codex and Agy). All probes run independently in parallel, each in an
+empty temporary folder with the CLI default model and a 90-second timeout, so one failure or timeout
+does not hide the others. For Claude browser use, the server starts a fresh `claude -p` with
+`--chrome --strict-mcp-config` and only the Chrome tools and `ToolSearch` allowed (no Bash,
+WebFetch or file tools), asking it to open a one-off probe page served by this server with a random
+per-run code, click its button (which POSTs the code back), and close the tab. The probe passes only
+when the server receives that click with that run's code (the agent's reply is not evidence), stays
+active until Claude exits or times out, invalidates the code when the run finishes, and
+distinguishes "page opened, button not clicked" from "page never opened". For Codex and Agy
+**Network from the shell**, each provider runs once with its room launch flags (`codex exec --json
+--skip-git-repo-check -c sandbox_mode="danger-full-access" --ephemeral`, `agy --output-format json
+--dangerously-skip-permissions`) and is asked to fetch both a per-provider local probe URL on this
+server and `https://api.ipify.org`, reporting `PUBLIC_IP:` or `PUBLIC_ERROR:`. Local passes only
+when the server receives a GET of that provider's code (invalidated when the run finishes; the reply
+is not evidence). Public compares the agent's `PUBLIC_IP` against agent-room's own simultaneous
+fetch of `https://api.ipify.org` (each run makes up to three requests to `api.ipify.org`:
+agent-room's reference fetch plus Codex and Agy): matching IPs pass, `PUBLIC_ERROR` fails, and an IP
+mismatch, failed server fetch, or runner error/missing reply reports `couldn't verify`. Results are
+kept in memory only, with their time.
 
 **Permission mode.** Check now and the startup checks also compare, per provider, agent-room's
 launch mode with what the CLI's own configuration says. Agent-room launches Claude with an

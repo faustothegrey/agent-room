@@ -285,9 +285,38 @@ it('shows capability results and not-given rows, runs Test capabilities (uses qu
   capFail = true;
   await user.click(btn);
   expect(await within(report).findByText(/Could not run test: A capability test is already running\./)).toBeTruthy();
-  // Also shows failed capability outcome with its error.
+  // Also shows failed and couldn't verify outcomes including Network from the shell (local/public).
   currentCaps = { running: false, checked: '2026-11-28T18:12:00Z',
-    results: [{ provider: 'claude', capability: 'browser', outcome: 'failed', error: 'page opened, button not clicked', at: '2026-11-28T18:12:00Z', durationMs: 90000 }, ...notGiven] };
+    results: [
+      { provider: 'claude', capability: 'browser', outcome: 'failed', error: 'page opened, button not clicked', at: '2026-11-28T18:12:00Z', durationMs: 90000 },
+      { provider: 'codex', capability: 'network', scope: 'local', outcome: 'passed', at: '2026-11-28T18:12:00Z', durationMs: 3100 },
+      { provider: 'codex', capability: 'network', scope: 'public', outcome: 'could_not_verify', error: 'IP mismatch: agent saw 198.51.100.7, server saw 203.0.113.10', at: '2026-11-28T18:12:00Z', durationMs: 3100 },
+      { provider: 'agy', capability: 'network', scope: 'local', outcome: 'failed', error: 'local probe URL was never fetched', at: '2026-11-28T18:12:00Z', durationMs: 5000 },
+      { provider: 'agy', capability: 'network', scope: 'public', outcome: 'passed', at: '2026-11-28T18:12:00Z', durationMs: 5000 },
+      ...notGiven,
+    ] };
   await user.click(within(panel()).getByRole('button', { name: 'Check now' }));
   await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: failed (page opened, button not clicked) · '));
+  expect(report.textContent).toContain('CODEX · Network from the shell (local): passed · ');
+  expect(report.textContent).toContain("CODEX · Network from the shell (public): couldn't verify (IP mismatch: agent saw 198.51.100.7, server saw 203.0.113.10) · ");
+  expect(report.textContent).toContain('AGY · Network from the shell (local): failed (local probe URL was never fetched) · ');
+  expect(report.textContent).toContain('AGY · Network from the shell (public): passed · ');
+});
+
+it('refreshes capability state in a second tab when a monitor event signals a run finished', async () => {
+  let currentCaps: object = { running: true, checked: null, results: [{ provider: 'claude', capability: 'browser', outcome: 'not_tested' }] };
+  answer = (url) => url === '__provider-health' ? ok({ ...health, capabilities: currentCaps })
+    : url === '__settings' ? ok({ settings: { agents, worker }, started: false, models }) : ok([]);
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '⚙ Providers' }));
+  await user.click(within(panel()).getByText(/^Provider health · all rooms on this server/));
+  const report = await within(panel()).findByRole('status', { name: 'Provider health' });
+  const btn = await within(report).findByRole('button', { name: 'Test capabilities (uses quota)' }) as HTMLButtonElement;
+  await waitFor(() => expect(btn.disabled).toBe(true));
+  // Run finishes on the server and broadcasts a monitor event.
+  currentCaps = { running: false, checked: '2026-11-28T18:20:00Z',
+    results: [{ provider: 'claude', capability: 'browser', outcome: 'passed', at: '2026-11-28T18:20:00Z', durationMs: 2500 }] };
+  act(() => { Source.current.send({ type: 'monitor', monitor: {} }); });
+  await waitFor(() => expect(btn.disabled).toBe(false));
+  expect(report.textContent).toContain('CLAUDE · Browser use: passed · ');
 });

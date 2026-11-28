@@ -347,6 +347,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [restarting, setRestarting] = useState(false);
   const [quota, setQuota] = useState<{ gauges: Gauge[] | null | undefined; at: QuotaAt | null | undefined }>({ gauges: undefined, at: null });
   const [monitor, setMonitor] = useState<Monitor>({});
+  const [monitorTick, setMonitorTick] = useState(0);
   const workChatMemory = useRef<ChatMemory | null>(null);
   // Settings saves from both panels run one after another; Retry with… waits for them.
   const settingsQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -897,7 +898,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       } else if (event.type === 'quota') {
         setQuota({ gauges: event.gauges, at: event.at });
       } else if (event.type === 'monitor') {
-        setMonitor(event.monitor ?? {});
+        setMonitor(event.monitor ?? {}); setMonitorTick((n) => n + 1);
       } else if (event.type === 'workerinfo') {
         setWorkerInfo(event.info);
       } else if (event.type === 'doc') {
@@ -1185,7 +1186,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </nav>
     <section id="services-panel" aria-label="Services panel" hidden={!service}>
       <div id="services-bar"><span id="services-title">{service ? SERVICES[service] : ''}</span><button type="button" className="pane-ctrl" title="Close services panel" aria-label="Close services panel" onClick={() => openService(null)}>✕</button></div>
-      {service === 'providers' && <div className="view" id="providers"><ProvidersPanel open healthOpen={healthOpen} setHealthOpen={setHealthOpen} warning={Object.keys(monitor).some((p) => providerHealth(monitor, p)?.level)} post={(path, body) => post(path, body)} queue={settingsQueue} done={() => openService(null)} /></div>}
+      {service === 'providers' && <div className="view" id="providers"><ProvidersPanel open healthOpen={healthOpen} setHealthOpen={setHealthOpen} warning={Object.keys(monitor).some((p) => providerHealth(monitor, p)?.level)} monitorTick={monitorTick} post={(path, body) => post(path, body)} queue={settingsQueue} done={() => openService(null)} /></div>}
       <div className="view" id="instructions" hidden={service !== 'instructions'}><InstructionsPanel open={service === 'instructions'} /></div>
       <div className="view" id="schedule" hidden={service !== 'schedule'}><SchedulePanel open={service === 'schedule'} reload={scheduleReload} post={(path, body) => post(path, body)} /></div>
       <div className="view" id="notes" hidden={service !== 'notes'}><Notes open={service === 'notes'} show={() => openService('notes')} api={notesApi} kept={notesKept} brainstorm={(value) => createBoard('/brainstorm', value)} brainstormDisabled={canAddBoards ? '' : ended ? 'This room has ended.' : peek ? 'Leave the peek to create a brainstorm.' : viewLayout ? 'This view is read-only.' : 'A brainstorm cannot be created here.'} armed={!!armedCreation['/brainstorm']} post={(path, body) => post(path, body)} /></div>

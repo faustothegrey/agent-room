@@ -300,7 +300,7 @@ export async function load(ctx, v) {
   const researchingInstructions = readRulebooks('researching');
   const instructions = isResearch ? researchingInstructions : discussingInstructions;
   const workerInstructions = readRulebooks('worker');
-  const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, CHROME_TOOLS, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
+  const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, CHROME_TOOLS, CODEX_ROOM_ARGS, AGY_ROOM_ARGS, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
   const { createRoom, closingStatement, formattedTurn } = await import(`./room.mjs${v}`);
   const docs = await import(`./docs.mjs${v}`);
   const lanes = await import(`./lanes.mjs${v}`);
@@ -370,7 +370,7 @@ export async function load(ctx, v) {
   const testPrompt = (room, provider, model, options) =>
     runPromptTest(room, provider, model, runner, { parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM }, options);
   const testCapabilities = (room, options) =>
-    runCapabilityTest(room, runner, { parseClaudeStream, CLAUDE_STREAM, CHROME_TOOLS }, options);
+    runCapabilityTest(room, runner, { parseClaudeStream, parseCodexEvents, parseAgyOutput, CLAUDE_STREAM, CHROME_TOOLS, CODEX_ROOM_ARGS, AGY_ROOM_ARGS }, options);
   return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
     permissions: { read: readPermissionConfig, report: permissionReport },
     shop: roomShop,
