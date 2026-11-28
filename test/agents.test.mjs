@@ -1,9 +1,10 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, parseAgyOutput, parseClaudeStream, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
+import { claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, createHermesAgent, parseAgyOutput, parseClaudeStream, parseHermesOutput, prepareHermesHome, stripHermesFallback, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
+import { validateSettings } from '../src/ui.mjs';
 
 // A fake runner that records each call and returns scripted stdout.
 function fakeRunner(outputs) {
@@ -455,4 +456,104 @@ test('permission check: launch modes against each CLI\'s config, problems only w
   for (const mode of ['default', 'accept-edits', 'auto']) assert.deepEqual(verdict('agy', JSON.stringify({ permissions: { defaultMode: mode } })), ['ok', []]);
   assert.deepEqual(verdict('agy', JSON.stringify({ permissions: { defaultMode: 'plan' } })), ['problem', ['permission mode plan: plans wait for review']]);
   assert.deepEqual(verdict('agy', JSON.stringify({ permissions: { defaultMode: 'strange' } })), ['unknown', ['permission mode strange not recognised']]);
+});
+
+test('hermes: parses stdout + stderr session_id, builds args, resumes, and isolates HERMES_HOME', async () => {
+  assert.deepEqual(parseHermesOutput('  hello world \n', '↻ Resumed session old\n\nsession_id: 20261128_221552_200870\n'),
+    { sessionId: '20261128_221552_200870', text: 'hello world', usage: null });
+  assert.throws(() => parseHermesOutput('hello', ''), /hermes: missing session ID/);
+  assert.throws(() => parseHermesOutput('   ', '\nsession_id: s1\n'), /hermes: empty response/);
+  assert.throws(() => parseHermesOutput('', 'Error: HTTP 404 model not found\n\nsession_id: s1\n'), /hermes: HTTP 404 model not found/);
+
+  const calls = [];
+  const outputs = [
+    { stdout: 'first reply\n', stderr: '\nsession_id: s-one\n' },
+    { stdout: 'second reply\n', stderr: '↻ Resumed session s-one\n\nsession_id: s-one\n' },
+    { stdout: 'third reply\n', stderr: '\nsession_id: s-two\n' },
+    { stdout: 'fourth reply\n', stderr: '\nsession_id: s-two\n' },
+    { stdout: 'fifth reply\n', stderr: '\nsession_id: s-three\n' },
+  ];
+  const runner = async (command, args, opts) => { calls.push({ command, args, opts }); return outputs[calls.length - 1]; };
+  let session = {};
+  let agent = createHermesAgent({ name: 'Worker', model: 'deepseek/deepseek-v4-pro', cwd: () => '/tmp/wt', instructions: 'rules one', session, runner, hermesHome: '/tmp/hhome' });
+  assert.equal(await agent.turn('first'), 'first reply');
+  assert.equal(agent.lastUsage, null);
+  await agent.turn('second');
+  session = JSON.parse(JSON.stringify(session)); // checkpoint round trip
+  agent = createHermesAgent({ name: 'Worker', model: 'deepseek/deepseek-v4-pro', cwd: '/tmp/wt', instructions: 'rules one', session, runner, hermesHome: '/tmp/hhome' });
+  await agent.turn('third');
+  agent = createHermesAgent({ name: 'Worker', cwd: '/tmp/wt', instructions: 'rules two', session, runner, hermesHome: '/tmp/hhome' });
+  await agent.turn('fourth');
+  agent.reset();
+  await agent.turn('fifth');
+
+  assert.deepEqual(calls[0].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '-q', 'rules one\n\nfirst', '-Q']);
+  assert.deepEqual(calls[1].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '--resume', 's-one', '-q', 'second', '-Q']);
+  assert.deepEqual(calls[2].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '--resume', 's-one', '-q', 'third', '-Q']);
+  assert.deepEqual(calls[3].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '--resume', 's-two', '-q', 'rules two\n\nfourth', '-Q']);
+  assert.deepEqual(calls[4].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-q', 'rules two\n\nfifth', '-Q']);
+  for (const c of calls) {
+    assert.equal(c.command, 'hermes');
+    assert.ok(!c.args.includes('--worktree'));
+    assert.ok(!c.args.includes('--provider'));
+    assert.equal(c.opts.env.HERMES_HOME, '/tmp/hhome');
+    assert.equal(c.opts.captureStderr, true);
+  }
+});
+
+test('hermes: failed turns reject with useful error and do not record session or rules', async () => {
+  const session = { sessionId: 'old', receivedInstructions: 'old' };
+  let n = 0;
+  const runner = async () => {
+    n++;
+    if (n === 1) throw Object.assign(new Error('hermes exited with code 1: session_id: x'), { code: 1, stdout: 'HTTP 404: Model not found\n', stderr: '\nsession_id: x\n' });
+    if (n === 2) return { stdout: 'ok', stderr: '' };
+    return { stdout: 'good', stderr: '\nsession_id: new-id\n' };
+  };
+  const agent = createHermesAgent({ name: 'Worker', cwd: '/tmp/wt', instructions: 'new', session, runner, hermesHome: '/tmp/hhome' });
+  await assert.rejects(agent.turn('one'), /hermes exited with code 1: HTTP 404: Model not found/);
+  await assert.rejects(agent.turn('two'), /hermes: missing session ID/);
+  assert.equal(session.sessionId, 'old');
+  assert.equal(session.receivedInstructions, 'old');
+  assert.equal(await agent.turn('three'), 'good');
+  assert.equal(session.sessionId, 'new-id');
+  assert.equal(session.receivedInstructions, 'new');
+});
+
+test('hermes: stripHermesFallback and prepareHermesHome disable fallback and link credentials', () => {
+  const cleaned = stripHermesFallback('model:\n  default: deepseek/deepseek-v4-pro\n  provider: nous\nfallback_providers:\n  - provider: anthropic\n    model: claude\nfallback_model:\n  provider: openai\n  model: gpt-5\nmemory:\n  memory_enabled: true\n');
+  assert.match(cleaned, /provider: nous/);
+  assert.match(cleaned, /memory_enabled: true/);
+  assert.match(cleaned, /^fallback_providers: \[\]$/m);
+  assert.doesNotMatch(cleaned, /provider: anthropic|provider: openai|fallback_model/);
+
+  const base = mkdtempSync(join(tmpdir(), 'hermes-home-test-'));
+  try {
+    const src = join(base, 'src'), dst = join(base, 'dst');
+    mkdirSync(join(src, 'shared'), { recursive: true });
+    writeFileSync(join(src, '.env'), 'KEY=1\n');
+    writeFileSync(join(src, 'auth.json'), '{}\n');
+    writeFileSync(join(src, 'config.yaml'), 'model:\n  provider: nous\nfallback_providers:\n  - provider: openai\n    model: gpt-5\n');
+    prepareHermesHome({ sourceHome: src, workerHome: dst });
+    assert.ok(lstatSync(join(dst, '.env')).isSymbolicLink());
+    assert.ok(lstatSync(join(dst, 'auth.json')).isSymbolicLink());
+    assert.ok(lstatSync(join(dst, 'shared')).isSymbolicLink());
+    const written = readFileSync(join(dst, 'config.yaml'), 'utf8');
+    assert.match(written, /provider: nous/);
+    assert.match(written, /^fallback_providers: \[\]$/m);
+    assert.doesNotMatch(written, /gpt-5/);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('validateSettings allows hermes for worker only and allows slash in model IDs', () => {
+  const valid = validateSettings({
+    agents: [{ provider: 'claude', name: 'Claude', model: '' }],
+    worker: { provider: 'hermes', name: 'Worker', model: 'deepseek/deepseek-v4-pro' },
+  });
+  assert.equal(valid.worker.provider, 'hermes');
+  assert.equal(valid.worker.model, 'deepseek/deepseek-v4-pro');
+  assert.throws(() => validateSettings({
+    agents: [{ provider: 'hermes', name: 'Hermes', model: '' }],
+    worker: { provider: 'claude', name: 'Worker', model: '' },
+  }), /Choose Claude, Codex or Agy\./);
 });

@@ -131,3 +131,17 @@ it('offers Disable for a failed agent and Enable for a disabled one', async () =
   await waitFor(() => expect(bodies('__agent-enabled')).toEqual([{ name: 'Claude', enabled: false }, { name: 'Codex', enabled: true }]));
   expect(await within(screen.getByRole('log', { name: 'System messages' })).findByText('No such agent.')).toBeTruthy();
 });
+
+it('offers Hermes in the Worker panel only, never in Discussion members', async () => {
+  answer = (url, body) => url === '__settings' ? (body ? ok({ applied: true, workerApplied: true }) : ok(settings())) : ok([]);
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  const talkForm = await openPanel(user, /^Discussion members/);
+  const talkSelect = await within(talkForm).findByLabelText('Agent 1 provider') as HTMLSelectElement;
+  expect(Array.from(talkSelect.options).map((o) => o.value)).toEqual(['claude', 'codex', 'agy']);
+  await user.click(screen.getByRole('tab', { name: /Worker/ }));
+  const workForm = await openPanel(user, /^Worker ·/);
+  const workSelect = await within(workForm).findByLabelText('Worker provider') as HTMLSelectElement;
+  expect(Array.from(workSelect.options).map((o) => o.value)).toEqual(['claude', 'codex', 'agy', 'hermes']);
+  await user.selectOptions(workSelect, 'hermes');
+  await waitFor(() => expect(bodies('__settings')).toEqual([{ agents, worker: { ...worker, provider: 'hermes', model: '' }, autoDev: 5, scope: 'work' }]));
+});

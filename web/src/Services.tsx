@@ -291,7 +291,7 @@ export function ProvidersPanel({ open, healthOpen, setHealthOpen, warning, monit
       {panel?.agents.map((row, i) => <AgentRow key={i} row={row} models={panel.models} title={'Agent ' + (i + 1)} member={!!panel.plan} locked={!!panel.plan?.locked(i)} disabled={false} change={change(row, i)} commit={save} />)}
       {panel?.plan && panel.agents.some((_, i) => panel.plan!.locked(i)) && <p className="settings-hint member-note">At least two members. To swap one, tick the new row first, then untick the old one.</p>}
       <h3 className="providers-heading">Worker</h3>
-      {panel && <AgentRow row={panel.worker} models={panel.models} title="Worker" member={false} locked={false} disabled={false} change={change(panel.worker, null)} commit={save} />}
+      {panel && <AgentRow row={panel.worker} models={panel.models} title="Worker" member={false} worker={true} locked={false} disabled={false} change={change(panel.worker, null)} commit={save} />}
       <p className="settings-hint">CLI default uses the provider’s settings. Custom model IDs require account access. Changes save automatically.</p>
       <p className="settings-status" role="status">{status}</p>
       <button type="button" onClick={done}>Go to the discussion</button>

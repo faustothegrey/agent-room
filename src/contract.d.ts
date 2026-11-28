@@ -212,14 +212,14 @@ export interface EventsReply extends HttpReply { write(data: string): unknown }
 
 // JSON sent by the conversation composer to POST /__say (with same-page headers).
 export interface SayAttachment { name: string; data: string }
-export interface AgentSettings { name: string; provider: 'claude' | 'codex' | 'agy'; model: string }
+export interface AgentSettings { name: string; provider: 'claude' | 'codex' | 'agy' | 'hermes'; model: string }
 export interface RoomSettings { agents: AgentSettings[]; worker: AgentSettings; [key: string]: unknown }
 // POST __settings: the settings to save, for the Discussion ('talk') or Worker ('work') panel.
 export type SettingsSaveRequest = RoomSettings & { scope: 'talk' | 'work' } | { agents: AgentSettings[]; worker: AgentSettings; scope: 'defaults' };
 export interface SettingsSaveReply { applied: boolean; workerApplied?: boolean; settings?: RoomSettings }
 // POST __agent-enabled: an agent of this discussion left out (or back) from its next round; member: from the members panel.
 export interface AgentEnabledRequest { name: string; enabled: boolean; member?: boolean }
-export interface SettingsReply { settings: RoomSettings; defaults?: RoomSettings; launchDefaults?: RoomSettings; started: boolean; models: Record<AgentSettings['provider'], { id: string; label: string }[]> }
+export interface SettingsReply { settings: RoomSettings; defaults?: RoomSettings; launchDefaults?: RoomSettings; started: boolean; models: Partial<Record<AgentSettings['provider'], { id: string; label: string }[]>> }
 export interface RetryRequest { id: string; settings?: RoomSettings & { scope: 'work' } }
 export interface WorkRequest { text: string }
 // `researchKind`: sent with a new research board's first message; ignored once the board exists.
