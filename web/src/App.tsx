@@ -318,6 +318,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [focusUnread, setFocusUnread] = useState(0);
   const [scriptCopied, setScriptCopied] = useState(false);
   const [pointingMode, setPointingMode] = useState(false);
+  const [capturingPick, setCapturingPick] = useState(false);
   const [pointNotice, setPointNotice] = useState<string | null>(null);
   const previewFrame = useRef<HTMLIFrameElement>(null);
   const focusEdgeTab = useRef<HTMLButtonElement>(null);
@@ -326,6 +327,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const focusModeRef = useRef(focusMode); focusModeRef.current = focusMode;
   const focusCollapsedRef = useRef(focusCollapsed); focusCollapsedRef.current = focusCollapsed;
   const previewTargetRef = useRef(previewTarget); previewTargetRef.current = previewTarget;
+  const previewRouteRef = useRef<string | null>(previewRoute); previewRouteRef.current = previewRoute;
   const pointingModeRef = useRef(pointingMode); pointingModeRef.current = pointingMode;
   const scriptSnippet = `<script src="${window.location.origin}/__preview-picker.js"></script>`;
   const [explorerMode, setExplorerMode] = useState<'board' | 'root'>('board');
@@ -551,7 +553,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data.type !== 'string') return;
       if (data.type === 'agent-room:preview-route' && typeof data.route === 'string') {
-        setPreviewRoute(data.route.slice(0, 500));
+        const nextRoute = data.route.slice(0, 500);
+        previewRouteRef.current = nextRoute;
+        setPreviewRoute(nextRoute);
         return;
       }
       if (data.type === 'agent-room:preview-point-cancelled') {
@@ -561,10 +565,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       if (data.type === 'agent-room:preview-picked' && pointingModeRef.current) {
         pointingModeRef.current = false;
         setPointingMode(false);
+        setCapturingPick(true);
         const tag = typeof data.tag === 'string' && data.tag.trim() ? data.tag.trim().toLowerCase().slice(0, 40) : 'element';
         const cleanText = typeof data.text === 'string' ? data.text.replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 60) : '';
         const selector = typeof data.selector === 'string' && data.selector.trim() ? data.selector.trim().slice(0, 160) : tag;
-        const route = typeof data.route === 'string' && data.route.trim() ? data.route.trim().slice(0, 500) : (previewRoute ?? target.initialRoute);
+        const route = typeof data.route === 'string' && data.route.trim() ? data.route.trim().slice(0, 500) : (previewRouteRef.current ?? target.initialRoute);
+        previewRouteRef.current = route;
         setPreviewRoute(route);
         const rawRect = (data.rect && typeof data.rect === 'object' ? data.rect : {}) as Record<string, unknown>;
         const rawViewport = (data.viewport && typeof data.viewport === 'object' ? data.viewport : {}) as Record<string, unknown>;
@@ -582,19 +588,23 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         const pointText = `element ${tag}${cleanText ? ` "${cleanText}"` : ''} (${selector}) at ${route}`;
         const pointLabel = `◎ ${cleanText || tag}`;
         void (async () => {
-          const cropped = await capturePreviewCrop(rect, viewport, `preview-${slug}.png`);
-          if (cropped) {
-            setFiles((previous) => [...previous, cropped]);
-            setPointNotice(null);
-          } else {
-            const reason = previewCaptureNoteRef.current || 'Tab capture is not active.';
-            const notice = `No image attached: ${reason}`;
-            setPointNotice(notice);
-            addStatus(notice);
+          try {
+            const cropped = await capturePreviewCrop(rect, viewport, `preview-${slug}.png`);
+            if (cropped) {
+              setFiles((previous) => [...previous, cropped]);
+              setPointNotice(null);
+            } else {
+              const reason = previewCaptureNoteRef.current || 'Tab capture is not active.';
+              const notice = `No image attached: ${reason}`;
+              setPointNotice(notice);
+              addStatus(notice);
+            }
+            setPointed((previous) => [...previous, { label: pointLabel, text: pointText }]);
+            if (tabRef.current === 'worker' && !roomRef.current?.workbench) { tabRef.current = 'discussion'; setTab('discussion'); }
+          } finally {
+            setCapturingPick(false);
+            if (focusModeRef.current) setFocusCollapsed(false);
           }
-          setPointed((previous) => [...previous, { label: pointLabel, text: pointText }]);
-          if (tabRef.current === 'worker' && !roomRef.current?.workbench) { tabRef.current = 'discussion'; setTab('discussion'); }
-          if (focusModeRef.current) setFocusCollapsed(false);
         })();
       }
     };
@@ -622,7 +632,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if (pointingModeRef.current) cancelPreviewPoint(true);
     setPreviewError(null);
     setPreviewInput(parsed.url);
-    if (previewTargetRef.current?.url !== parsed.url) setPreviewRoute(null);
+    if (previewTargetRef.current?.url !== parsed.url) { previewRouteRef.current = null; setPreviewRoute(null); }
     setPreviewTarget(parsed);
     if (room?.folder) { try { localStorage.setItem(previewUrlKey(room.folder), parsed.url); } catch {} }
     return parsed;
@@ -1501,7 +1511,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <button type="button" id="focus-toggle" aria-pressed="true" title="Return to normal layout" onClick={() => { if (pointingModeRef.current) cancelPreviewPoint(true); setFocusMode(false); setFocusCollapsed(false); }}>◱ Focus (on)</button>
       <button type="button" id="focus-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} title={pointingMode ? 'Cancel pointing (Esc in the app also cancels)' : 'Point at an element in the preview to add it and a cropped screenshot to your draft'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>
     </div>}
-    {focusMode && focusCollapsed && <button ref={focusEdgeTab} type="button" id="focus-edge-tab" aria-label={focusUnread ? `Reopen room panel (${focusUnread} new)` : 'Reopen room panel'} title="Click to reopen the room panel (Esc also reopens when focus is in the room)" onClick={() => setFocusCollapsed(false)}>
+    {focusMode && focusCollapsed && !capturingPick && <button ref={focusEdgeTab} type="button" id="focus-edge-tab" aria-label={focusUnread ? `Reopen room panel (${focusUnread} new)` : 'Reopen room panel'} title={pointingMode ? 'Click to cancel pointing and reopen the room panel' : 'Click to reopen the room panel (Esc also reopens when focus is in the room)'} onClick={() => { if (pointingModeRef.current) cancelPreviewPoint(true); else setFocusCollapsed(false); }}>
       <span className="focus-edge-ico" aria-hidden="true">💬</span>
       {focusUnread > 0 && <span className="focus-edge-unread">{focusUnread} new</span>}
       <span className="focus-edge-hint">Esc</span>

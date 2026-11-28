@@ -157,7 +157,13 @@ it('arms Point, verifies self-tab capture, reuses stream, attaches marked crop +
   const getDisplayMedia = vi.fn(async () => stream);
   Object.defineProperty(navigator, 'mediaDevices', { value: { getDisplayMedia }, configurable: true });
   vi.stubGlobal('CropTarget', { fromElement: vi.fn(async () => ({ id: 'target' })) });
-  const grabFrame = vi.fn(async () => ({ width: 2400, height: 1400, close: vi.fn() }));
+  let edgeTabDuringGrab: Element | null = document.body;
+  let collapsedDuringGrab = false;
+  const grabFrame = vi.fn(async () => {
+    edgeTabDuringGrab = document.querySelector('#focus-edge-tab');
+    collapsedDuringGrab = (document.querySelector('main.app') as HTMLElement).classList.contains('focus-collapsed');
+    return { width: 2400, height: 1400, close: vi.fn() };
+  });
   vi.stubGlobal('ImageCapture', class { grabFrame = grabFrame; });
 
   const drawImage = vi.fn();
@@ -192,9 +198,19 @@ it('arms Point, verifies self-tab capture, reuses stream, attaches marked crop +
   expect(getDisplayMedia).toHaveBeenCalledTimes(1);
   expect(cropTo).toHaveBeenCalledTimes(1);
   expect(main.classList.contains('focus-collapsed')).toBe(true);
+  expect(document.querySelector('#focus-edge-tab')).not.toBeNull();
   expect(postSpy).toHaveBeenCalledWith({ type: 'agent-room:preview-point-start' }, 'http://localhost:3000');
 
-  // Simulate pick from the app frame: grabs crop while collapsed, attaches image + pointing chip, reopens panel.
+  // Update route via preview-route first, then pick without a route field to verify previewRouteRef is used.
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://localhost:3000',
+      source: frame.contentWindow,
+      data: { type: 'agent-room:preview-route', route: '/scenes/solar-system' },
+    }));
+  });
+
+  // Simulate pick from the app frame: grabs crop while both panel and edge tab are hidden, attaches image + pointing chip, reopens panel.
   await act(async () => {
     window.dispatchEvent(new MessageEvent('message', {
       origin: 'http://localhost:3000',
@@ -206,13 +222,14 @@ it('arms Point, verifies self-tab capture, reuses stream, attaches marked crop +
         text: 'Term Bank',
         rect: { x: 960, y: 140, width: 220, height: 200 },
         viewport: { width: 1200, height: 700, dpr: 2 },
-        route: '/scenes/solar-system',
       },
     }));
   });
 
   await waitFor(() => expect(main.classList.contains('focus-collapsed')).toBe(false));
   expect(grabFrame).toHaveBeenCalledTimes(1);
+  expect(collapsedDuringGrab).toBe(true);
+  expect(edgeTabDuringGrab).toBeNull();
   expect(drawImage).toHaveBeenCalledTimes(1);
   expect(strokeRect).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/preview-term-bank\.png/)).toBeTruthy();
@@ -225,9 +242,11 @@ it('arms Point, verifies self-tab capture, reuses stream, attaches marked crop +
   expect(getDisplayMedia).toHaveBeenCalledTimes(1);
   expect(main.classList.contains('focus-collapsed')).toBe(true);
 
-  // Clicking Point again cancels and reopens the Focus panel.
-  await act(async () => { fireEvent.click(pointBtn()); });
+  // Clicking the collapsed edge tab while Point is armed cancels Point and reopens the Focus panel.
+  postSpy.mockClear();
+  await act(async () => { fireEvent.click(document.querySelector('#focus-edge-tab') as HTMLButtonElement); });
   expect(postSpy).toHaveBeenCalledWith({ type: 'agent-room:preview-point-cancel' }, 'http://localhost:3000');
+  expect(pointBtn().getAttribute('aria-pressed')).toBe('false');
   expect(main.classList.contains('focus-collapsed')).toBe(false);
 
   // Pressing Enter in the message box sends the pointing line + attachment.
