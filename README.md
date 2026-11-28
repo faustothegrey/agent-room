@@ -618,9 +618,11 @@ discussion, and does not change other discussions or future-room defaults.
 - **Provider:** Claude, Codex or Agy for discussion agents; Claude, Codex, Agy or Hermes for the
   worker (worker-only: selectable in **Worker · provider & model**, **Providers**, **Retry with…**,
   or `--worker hermes[:name[:model]]`). Hermes requires `hermes` on `PATH`, already configured with
-  a provider. Worker runs use an isolated `HERMES_HOME` under `~/.local/state/agent-room/hermes`
-  (linking credentials from `~/.hermes` while keeping sessions and memory separate and disabling
-  Hermes's automatic provider fallback) and show no quota gauges or turn usage.
+  a provider. Worker runs pass `--in <worktree> --yolo --source tool` (so Hermes reads the
+  worktree's `AGENTS.md`) and use an isolated `0700` `HERMES_HOME` under
+  `~/.local/state/agent-room/hermes` (linking credentials from `~/.hermes` and writing a `0600`
+  `config.yaml` with automatic provider fallback and Hermes memory disabled, leaving `~/.hermes`'s
+  sessions, `SOUL.md` and personal memory untouched). Hermes shows no quota gauges or turn usage.
 - **Model:** Claude offers Opus, Sonnet and Haiku aliases. Codex reads the visible entries in
   its local `models_cache.json` under `CODEX_HOME` or `~/.codex`. There is no live account-model
   lookup for Codex. Agy reads its available models from `agy models`. Hermes has no model catalog

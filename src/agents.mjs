@@ -7,7 +7,7 @@
 // Access settings apply on every turn for discussion agents and the worker.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as defaultInstructions from './instructions.mjs';
@@ -25,7 +25,7 @@ const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'W
 const CLAUDE_CHROME = CHROME_TOOLS.length > 0 && CHROME_TOOLS.every((t) => CLAUDE_ALLOWED.includes(t));
 export const CODEX_ROOM_ARGS = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="danger-full-access"'];
 export const AGY_ROOM_ARGS = ['--output-format', 'json', '--dangerously-skip-permissions'];
-export const HERMES_ROOM_ARGS = ['chat', '--yolo', '--source', 'tool', '--ignore-rules'];
+export const HERMES_ROOM_ARGS = ['chat', '--yolo', '--source', 'tool'];
 // Capabilities agent-room grants each provider via its launch flags (one source of truth for
 // Providers' capability tests). Claude in Chrome's `computer` tool acts inside the browser tab,
 // not desktop control; no provider is launched with desktop computer-use tools. Claude isn't
@@ -419,11 +419,11 @@ export function createAgyAgent({ name, model, cwd, timeoutMs, instructions, runn
   return agent;
 }
 
-// Dedicated HERMES_HOME for agent-room worker runs: keeps sessions (state.db) and any memory
-// writes out of the user's personal ~/.hermes, links existing credentials (.env, auth.json,
-// shared/), and copies config.yaml with automatic provider fallback disabled.
+// Dedicated HERMES_HOME for agent-room worker runs: keeps sessions (state.db) and SOUL.md
+// separate from the user's personal ~/.hermes, links existing credentials (.env, auth.json,
+// shared/), and copies config.yaml with automatic provider fallback and memory disabled.
 export const hermesWorkerHome = (home = homedir()) => join(home, '.local', 'state', 'agent-room', 'hermes');
-export function stripHermesFallback(yamlText) {
+export function prepareHermesConfig(yamlText) {
   const kept = [];
   let skipping = false;
   for (const line of String(yamlText ?? '').split('\n')) {
@@ -431,14 +431,15 @@ export function stripHermesFallback(yamlText) {
       if (/^\s*$/.test(line) || /^\s/.test(line)) continue;
       skipping = false;
     }
-    if (/^(?:fallback_providers|fallback_model)\s*:/.test(line)) { skipping = true; continue; }
+    if (/^(?:fallback_providers|fallback_model|memory)\s*:/.test(line)) { skipping = true; continue; }
     kept.push(line);
   }
   const body = kept.join('\n').replace(/\s+$/, '');
-  return (body ? `${body}\n` : '') + 'fallback_providers: []\n';
+  return (body ? `${body}\n` : '') + 'fallback_providers: []\nmemory:\n  memory_enabled: false\n  user_profile_enabled: false\n  provider: ""\n';
 }
 export function prepareHermesHome({ sourceHome = process.env.HERMES_HOME || join(homedir(), '.hermes'), workerHome = hermesWorkerHome() } = {}) {
-  mkdirSync(workerHome, { recursive: true });
+  mkdirSync(workerHome, { recursive: true, mode: 0o700 });
+  chmodSync(workerHome, 0o700);
   const same = resolve(sourceHome) === resolve(workerHome);
   if (!same) {
     for (const item of ['.env', 'auth.json', 'shared']) {
@@ -452,9 +453,10 @@ export function prepareHermesHome({ sourceHome = process.env.HERMES_HOME || join
   }
   let rawConfig = '';
   try { rawConfig = readFileSync(join(sourceHome, 'config.yaml'), 'utf8'); } catch {}
-  const temp = join(workerHome, `config.yaml.${process.pid}.tmp`);
+  const temp = join(workerHome, `config.yaml.${randomUUID()}.tmp`);
   try {
-    writeFileSync(temp, stripHermesFallback(rawConfig));
+    writeFileSync(temp, prepareHermesConfig(rawConfig), { mode: 0o600 });
+    chmodSync(temp, 0o600);
     renameSync(temp, join(workerHome, 'config.yaml'));
   } catch (err) {
     try { unlinkSync(temp); } catch {}

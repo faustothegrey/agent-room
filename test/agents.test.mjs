@@ -1,9 +1,9 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, createHermesAgent, parseAgyOutput, parseClaudeStream, parseHermesOutput, prepareHermesHome, stripHermesFallback, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
+import { claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, createHermesAgent, parseAgyOutput, parseClaudeStream, parseHermesOutput, prepareHermesConfig, prepareHermesHome, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
 import { validateSettings } from '../src/ui.mjs';
 
 // A fake runner that records each call and returns scripted stdout.
@@ -487,15 +487,16 @@ test('hermes: parses stdout + stderr session_id, builds args, resumes, and isola
   agent.reset();
   await agent.turn('fifth');
 
-  assert.deepEqual(calls[0].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '-q', 'rules one\n\nfirst', '-Q']);
-  assert.deepEqual(calls[1].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '--resume', 's-one', '-q', 'second', '-Q']);
-  assert.deepEqual(calls[2].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '--resume', 's-one', '-q', 'third', '-Q']);
-  assert.deepEqual(calls[3].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '--resume', 's-two', '-q', 'rules two\n\nfourth', '-Q']);
-  assert.deepEqual(calls[4].args, ['chat', '--yolo', '--source', 'tool', '--ignore-rules', '--in', '/tmp/wt', '-q', 'rules two\n\nfifth', '-Q']);
+  assert.deepEqual(calls[0].args, ['chat', '--yolo', '--source', 'tool', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '-q', 'rules one\n\nfirst', '-Q']);
+  assert.deepEqual(calls[1].args, ['chat', '--yolo', '--source', 'tool', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '--resume', 's-one', '-q', 'second', '-Q']);
+  assert.deepEqual(calls[2].args, ['chat', '--yolo', '--source', 'tool', '--in', '/tmp/wt', '-m', 'deepseek/deepseek-v4-pro', '--resume', 's-one', '-q', 'third', '-Q']);
+  assert.deepEqual(calls[3].args, ['chat', '--yolo', '--source', 'tool', '--in', '/tmp/wt', '--resume', 's-two', '-q', 'rules two\n\nfourth', '-Q']);
+  assert.deepEqual(calls[4].args, ['chat', '--yolo', '--source', 'tool', '--in', '/tmp/wt', '-q', 'rules two\n\nfifth', '-Q']);
   for (const c of calls) {
     assert.equal(c.command, 'hermes');
     assert.ok(!c.args.includes('--worktree'));
     assert.ok(!c.args.includes('--provider'));
+    assert.ok(!c.args.includes('--ignore-rules'));
     assert.equal(c.opts.env.HERMES_HOME, '/tmp/hhome');
     assert.equal(c.opts.captureStderr, true);
   }
@@ -520,12 +521,12 @@ test('hermes: failed turns reject with useful error and do not record session or
   assert.equal(session.receivedInstructions, 'new');
 });
 
-test('hermes: stripHermesFallback and prepareHermesHome disable fallback and link credentials', () => {
-  const cleaned = stripHermesFallback('model:\n  default: deepseek/deepseek-v4-pro\n  provider: nous\nfallback_providers:\n  - provider: anthropic\n    model: claude\nfallback_model:\n  provider: openai\n  model: gpt-5\nmemory:\n  memory_enabled: true\n');
+test('hermes: prepareHermesConfig and prepareHermesHome disable fallback and memory with tight permissions', () => {
+  const cleaned = prepareHermesConfig('model:\n  default: deepseek/deepseek-v4-pro\n  provider: nous\nfallback_providers:\n  - provider: anthropic\n    model: claude\nfallback_model:\n  provider: openai\n  model: gpt-5\nmemory:\n  memory_enabled: true\n  user_profile_enabled: true\n  provider: mem0\n');
   assert.match(cleaned, /provider: nous/);
-  assert.match(cleaned, /memory_enabled: true/);
   assert.match(cleaned, /^fallback_providers: \[\]$/m);
-  assert.doesNotMatch(cleaned, /provider: anthropic|provider: openai|fallback_model/);
+  assert.match(cleaned, /^memory:\n  memory_enabled: false\n  user_profile_enabled: false\n  provider: ""$/m);
+  assert.doesNotMatch(cleaned, /provider: anthropic|provider: openai|fallback_model|memory_enabled: true|mem0/);
 
   const base = mkdtempSync(join(tmpdir(), 'hermes-home-test-'));
   try {
@@ -533,15 +534,18 @@ test('hermes: stripHermesFallback and prepareHermesHome disable fallback and lin
     mkdirSync(join(src, 'shared'), { recursive: true });
     writeFileSync(join(src, '.env'), 'KEY=1\n');
     writeFileSync(join(src, 'auth.json'), '{}\n');
-    writeFileSync(join(src, 'config.yaml'), 'model:\n  provider: nous\nfallback_providers:\n  - provider: openai\n    model: gpt-5\n');
+    writeFileSync(join(src, 'config.yaml'), 'model:\n  provider: nous\nfallback_providers:\n  - provider: openai\n    model: gpt-5\nmemory:\n  memory_enabled: true\n');
     prepareHermesHome({ sourceHome: src, workerHome: dst });
+    assert.equal(statSync(dst).mode & 0o777, 0o700);
+    assert.equal(statSync(join(dst, 'config.yaml')).mode & 0o777, 0o600);
     assert.ok(lstatSync(join(dst, '.env')).isSymbolicLink());
     assert.ok(lstatSync(join(dst, 'auth.json')).isSymbolicLink());
     assert.ok(lstatSync(join(dst, 'shared')).isSymbolicLink());
     const written = readFileSync(join(dst, 'config.yaml'), 'utf8');
     assert.match(written, /provider: nous/);
     assert.match(written, /^fallback_providers: \[\]$/m);
-    assert.doesNotMatch(written, /gpt-5/);
+    assert.match(written, /memory_enabled: false/);
+    assert.doesNotMatch(written, /gpt-5|memory_enabled: true/);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
