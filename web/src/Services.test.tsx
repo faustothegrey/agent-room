@@ -320,3 +320,44 @@ it('refreshes capability state in a second tab when a monitor event signals a ru
   await waitFor(() => expect(btn.disabled).toBe(false));
   expect(report.textContent).toContain('CLAUDE · Browser use: passed · ');
 });
+
+it('ignores a superseded start-of-run health response that resolves after a finish-of-run response', async () => {
+  const initialCaps = { running: false, checked: null, results: [{ provider: 'claude', capability: 'browser', outcome: 'not_tested' }] };
+  const runningCaps = { running: true, checked: null, results: [{ provider: 'claude', capability: 'browser', outcome: 'not_tested' }] };
+  const finishedCaps = { running: false, checked: '2026-11-28T18:25:00Z',
+    results: [{ provider: 'claude', capability: 'browser', outcome: 'passed', at: '2026-11-28T18:25:00Z', durationMs: 1800 }] };
+  let healthCalls = 0;
+  let resolveStart!: (res: ReturnType<typeof ok>) => void;
+  let resolveFinish!: (res: ReturnType<typeof ok>) => void;
+  answer = (url) => {
+    if (url === '__provider-health') {
+      healthCalls++;
+      if (healthCalls === 1) return ok({ ...health, capabilities: initialCaps });
+      if (healthCalls === 2) return new Promise<ReturnType<typeof ok>>((resolve) => { resolveStart = resolve; });
+      return new Promise<ReturnType<typeof ok>>((resolve) => { resolveFinish = resolve; });
+    }
+    return url === '__settings' ? ok({ settings: { agents, worker }, started: false, models }) : ok([]);
+  };
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '⚙ Providers' }));
+  await user.click(within(panel()).getByText(/^Provider health · all rooms on this server/));
+  const report = await within(panel()).findByRole('status', { name: 'Provider health' });
+  const btn = await within(report).findByRole('button', { name: 'Test capabilities (uses quota)' }) as HTMLButtonElement;
+  await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: not tested yet'));
+
+  // Start-of-run monitor event starts request #2, then finish-of-run starts request #3.
+  act(() => { Source.current.send({ type: 'monitor', monitor: {} }); });
+  await waitFor(() => expect(healthCalls).toBe(2));
+  act(() => { Source.current.send({ type: 'monitor', monitor: {} }); });
+  await waitFor(() => expect(healthCalls).toBe(3));
+
+  // Finish-of-run response (#3) resolves first.
+  await act(async () => { resolveFinish(ok({ ...health, capabilities: finishedCaps })); });
+  await waitFor(() => expect(report.textContent).toContain('CLAUDE · Browser use: passed · '));
+  expect(btn.disabled).toBe(false);
+
+  // Superseded start-of-run response (#2) resolves later and must not overwrite state or disable the button.
+  await act(async () => { resolveStart(ok({ ...health, capabilities: runningCaps })); });
+  expect(btn.disabled).toBe(false);
+  expect(report.textContent).toContain('CLAUDE · Browser use: passed · ');
+});

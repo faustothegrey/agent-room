@@ -115,11 +115,19 @@ function Health({ open, monitorTick, post }: { open: boolean; monitorTick: numbe
   const [data, setData] = useState<ProviderHealthReply | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [models, setModels] = useState<Record<string, string>>({}), [tests, setTests] = useState<Record<string, string>>({}), [testing, setTesting] = useState<Record<string, boolean>>({});
   const [capTesting, setCapTesting] = useState(false), [capStatus, setCapStatus] = useState('');
+  const loadSeq = useRef(0);
   const load = async (check = false) => {
+    const seq = ++loadSeq.current;
     setBusy(true);
-    try { const res = check ? await post('__provider-health', {}) : await fetch('__provider-health'); if (!res.ok) throw new Error(await res.text()); setData(await res.json() as ProviderHealthReply); setError(''); setTesting({}); }
-    catch (err) { setError('Could not load provider health: ' + message(err)); }
-    finally { setBusy(false); }
+    try {
+      const res = check ? await post('__provider-health', {}) : await fetch('__provider-health');
+      if (!res.ok) throw new Error(await res.text());
+      const reply = await res.json() as ProviderHealthReply;
+      if (seq !== loadSeq.current) return;
+      setData(reply); setError(''); setTesting({});
+    }
+    catch (err) { if (seq === loadSeq.current) setError('Could not load provider health: ' + message(err)); }
+    finally { if (seq === loadSeq.current) setBusy(false); }
   };
   useEffect(() => { if (open) void load(); }, [open, monitorTick]);
   const when = (t: string | null | undefined) => t ? longDate(t) : 'not yet';
