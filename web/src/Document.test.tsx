@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
 
@@ -73,4 +73,50 @@ it('ignores an obsolete mtime response after changing documents', async () => {
   const reload = vi.fn(); Object.defineProperty(frame(), 'contentWindow', { value: { location: { reload } }, configurable: true });
   await act(async () => { resolve({ text: async () => '2' }); });
   expect(reload).not.toHaveBeenCalled();
+});
+
+it('posts document visibility on query, load, subtab switch, and side pane toggle', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset({ doc: 'discussions/live/notes.md' });
+  const iframe = frame();
+  const send = vi.spyOn(iframe.contentWindow!, 'postMessage');
+
+  // Wrong origin and wrong source queries are ignored.
+  act(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'agent-room:visibility?' }, origin: 'https://evil.example', source: iframe.contentWindow })));
+  act(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'agent-room:visibility?' }, origin: location.origin, source: window })));
+  expect(send).not.toHaveBeenCalled();
+
+  // Valid query and iframe load report shown: true.
+  act(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'agent-room:visibility?' }, origin: location.origin, source: iframe.contentWindow })));
+  fireEvent.load(iframe);
+  expect(send.mock.calls).toEqual([
+    [{ type: 'agent-room:visibility', shown: true }, location.origin],
+    [{ type: 'agent-room:visibility', shown: true }, location.origin],
+  ]);
+
+  // Switching to Explorer and back to Document posts false then true.
+  send.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Explorer' }));
+  expect(send.mock.calls).toEqual([[{ type: 'agent-room:visibility', shown: false }, location.origin]]);
+  act(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'agent-room:visibility?' }, origin: location.origin, source: iframe.contentWindow })));
+  expect(send.mock.calls).toEqual([
+    [{ type: 'agent-room:visibility', shown: false }, location.origin],
+    [{ type: 'agent-room:visibility', shown: false }, location.origin],
+  ]);
+  send.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Document' }));
+  expect(send.mock.calls).toEqual([[{ type: 'agent-room:visibility', shown: true }, location.origin]]);
+
+  // Closing and reopening the side pane posts false then true.
+  send.mockClear();
+  fireEvent.click(screen.getByTitle('Close side pane'));
+  expect(send.mock.calls).toEqual([[{ type: 'agent-room:visibility', shown: false }, location.origin]]);
+  fireEvent.load(iframe);
+  expect(send.mock.calls).toEqual([
+    [{ type: 'agent-room:visibility', shown: false }, location.origin],
+    [{ type: 'agent-room:visibility', shown: false }, location.origin],
+  ]);
+  send.mockClear();
+  fireEvent.click(screen.getByTitle('Open side pane'));
+  expect(send.mock.calls).toEqual([[{ type: 'agent-room:visibility', shown: true }, location.origin]]);
 });

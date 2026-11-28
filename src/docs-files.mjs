@@ -784,38 +784,72 @@ const loadScript = (name) => {
 };
 // Vega-Lite blocks: drawn here as SVG. views keeps each chart, for pointing and highlighting.
 const views = [];
-async function renderCharts() {
-  for (const v of views.splice(0)) { try { v.finalize(); } catch {} }
-  const boxes = [...document.querySelectorAll('.vl-box')].filter((b) => b.querySelector('.vl-src'));
-  if (!boxes.length) return;
-  if (!window.vegaEmbed) {
-    try {
-      await loadScript('vega.js');
-      await loadScript('vega-lite.js');
-      await loadScript('vega-embed.js');
-    } catch { return; }
+let frameShown = parent === window, drawStale = true, renderGen = 0, inFlight = 0;
+async function renderCharts(gen) {
+  for (let i = views.length - 1; i >= 0; i--) {
+    if (!views[i].box.isConnected) {
+      try { views[i].view.finalize(); } catch {}
+      views.splice(i, 1);
+    }
   }
-  if (!window.vegaEmbed) return;
-  for (const box of boxes) {
-    const src = box.querySelector('.vl-src'); if (!src) continue;
-    const badge = box.querySelector('.diff-chart-badge');
-    const fail = (err) => {
-      if (!box.isConnected) return;
-      const p = document.createElement('p'); p.className = 'mermaid-error'; p.textContent = 'This chart has an error: ' + ((err && err.message) || err);
-      box.append(p);
-    };
-    let spec;
-    try { spec = JSON.parse(src.textContent); } catch (err) { fail(err); continue; }
-    vegaEmbed(box, spec, { renderer: 'svg', actions: false, theme: 'dark' })
-      .then(({ view }) => {
-        if (!box.isConnected) { try { view.finalize(); } catch {} return; }
-        if (badge && !box.contains(badge)) box.prepend(badge);
-        views.push(view);
-        view.addEventListener('click', (e, item) => pointAtDatum(item));
-      }).catch(fail);
+  const boxes = [...document.querySelectorAll('.vl-box')].filter((b) => !b._vlDone);
+  if (!boxes.length) return;
+  inFlight++;
+  try {
+    if (!window.vegaEmbed) {
+      try {
+        await loadScript('vega.js');
+        await loadScript('vega-lite.js');
+        await loadScript('vega-embed.js');
+      } catch { return; }
+    }
+    if (gen !== renderGen || !window.vegaEmbed) return;
+    await Promise.all(boxes.map((box) => {
+      if (gen !== renderGen) return;
+      const src = box.querySelector('.vl-src');
+      const raw = src ? src.textContent : box._vlSrc;
+      if (raw == null) return;
+      box._vlSrc = raw;
+      if (box._vlMount) { box._vlMount.remove(); box._vlMount = null; }
+      const showError = (err) => {
+        const p = document.createElement('p'); p.className = 'mermaid-error'; p.textContent = 'This chart has an error: ' + ((err && err.message) || err);
+        box.append(p);
+      };
+      let spec;
+      try { spec = JSON.parse(raw); } catch (err) {
+        if (gen !== renderGen || !box.isConnected) return;
+        box._vlDone = true;
+        showError(err);
+        return;
+      }
+      const mount = document.createElement('div');
+      mount.className = 'vl-mount';
+      box.append(mount);
+      box._vlMount = mount;
+      return vegaEmbed(mount, spec, { renderer: 'svg', actions: false, theme: 'dark' })
+        .then(({ view }) => {
+          if (gen !== renderGen || !box.isConnected || box._vlMount !== mount) {
+            mount.remove();
+            try { view.finalize(); } catch {}
+            return;
+          }
+          box._vlDone = true;
+          const srcEl = box.querySelector('.vl-src');
+          if (srcEl) srcEl.remove();
+          views.push({ box, view });
+          view.addEventListener('click', (e, item) => pointAtDatum(item));
+        }).catch((err) => {
+          mount.remove();
+          if (gen !== renderGen || !box.isConnected || box._vlMount !== mount) return;
+          box._vlMount = null;
+          box._vlDone = true;
+          showError(err);
+        });
+    }));
+  } finally {
+    inFlight--;
   }
 }
-renderCharts();
 // A chart item's plain fields, as "day: 16 Nov, runs: 42": not Vega's own (_x, and the
 // runs_start/runs_end it adds for stacking).
 const ownField = (d, k) => !k.startsWith('_') && !(/^(.+)_(start|end)$/.test(k) && k.replace(/_(start|end)$/, '') in d);
@@ -831,31 +865,34 @@ function pointAtDatum(item) {
 function chartItems() {
   const out = [];
   const walk = (n) => { for (const c of (n && n.items) || []) { if (c.datum && c._svg && c.mark && c.mark.role === 'mark') out.push(c); walk(c); } };
-  for (const v of views) walk(v.scenegraph().root);
+  for (const { view } of views) walk(view.scenegraph().root);
   return out;
 }
 // Mermaid blocks: drawn here, with mermaid's strict security (no scripts or click handlers from
 // the source). A source with an error shows mermaid's message under it.
 let mermaidSeq = 0, mermaidInit = false;
-async function renderDiagrams() {
+async function renderDiagrams(gen) {
   const boxes = [...document.querySelectorAll('.mermaid-box')].filter((b) => b.querySelector('.mermaid-src'));
   if (!boxes.length) return;
-  if (!window.mermaid) {
-    try { await loadScript('mermaid.js'); } catch { return; }
-  }
-  if (!window.mermaid) return;
-  if (!mermaidInit) {
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'dark', flowchart: { htmlLabels: false } });
-    mermaidInit = true;
-  }
-  for (const box of boxes) {
-    const src = box.querySelector('.mermaid-src'); if (!src) continue;
-    const badge = box.querySelector('.diff-chart-badge');
-    const changedNodes = (() => { try { return new Set(JSON.parse(box.dataset.changedNodes || '[]')); } catch { return new Set(); } })();
-    const id = 'mermaid-' + (++mermaidSeq);
-    try {
-      const { svg } = await mermaid.render(id, src.textContent);
-      if (box.isConnected) {
+  inFlight++;
+  try {
+    if (!window.mermaid) {
+      try { await loadScript('mermaid.js'); } catch { return; }
+    }
+    if (gen !== renderGen || !window.mermaid) return;
+    if (!mermaidInit) {
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'dark', flowchart: { htmlLabels: false } });
+      mermaidInit = true;
+    }
+    for (const box of boxes) {
+      if (gen !== renderGen) return;
+      const src = box.querySelector('.mermaid-src'); if (!src) continue;
+      const badge = box.querySelector('.diff-chart-badge');
+      const changedNodes = (() => { try { return new Set(JSON.parse(box.dataset.changedNodes || '[]')); } catch { return new Set(); } })();
+      const id = 'mermaid-' + (++mermaidSeq);
+      try {
+        const { svg } = await mermaid.render(id, src.textContent);
+        if (gen !== renderGen || !box.isConnected) continue;
         box.innerHTML = svg;
         if (badge) box.prepend(badge);
         if (changedNodes.size) {
@@ -863,19 +900,43 @@ async function renderDiagrams() {
             if (changedNodes.has(nodeName(g))) g.classList.add('diff-changed');
           }
         }
-      }
-    } catch (err) {
-      const stray = document.getElementById('d' + id); if (stray) stray.remove(); // mermaid's own error drawing, left at the end of the page
-      if (box.isConnected) {
+      } catch (err) {
+        const stray = document.getElementById('d' + id); if (stray) stray.remove(); // mermaid's own error drawing, left at the end of the page
+        if (gen !== renderGen || !box.isConnected) continue;
         const p = document.createElement('p'); p.className = 'mermaid-error'; p.textContent = 'This diagram has an error: ' + ((err && err.message) || err);
         box.append(p);
       }
     }
+  } finally {
+    inFlight--;
   }
 }
-renderDiagrams();
 // A diagram box's name: its id in the source (Worker in "Worker[The worker]").
 const nodeName = (g) => g.dataset.id || (/flowchart-(.+)-\\d+$/.exec(g.id) || [])[1] || null;
+function drawFigures() {
+  const gen = ++renderGen;
+  if (!frameShown) { drawStale = true; return; }
+  drawStale = false;
+  renderDiagrams(gen);
+  renderCharts(gen);
+}
+if (parent !== window) {
+  addEventListener('message', (e) => {
+    const d = e.data;
+    if (e.origin !== location.origin || e.source !== parent || !d || d.type !== 'agent-room:visibility') return;
+    const shown = !!d.shown;
+    if (shown === frameShown) return;
+    frameShown = shown;
+    if (!frameShown) {
+      if (inFlight > 0) { renderGen++; drawStale = true; }
+      return;
+    }
+    if (drawStale) drawFigures();
+  });
+  parent.postMessage({ type: 'agent-room:visibility?' }, location.origin);
+} else {
+  drawFigures();
+}
 let shownHash = ${JSON.stringify(docHash)};
 let last = shownHash, updating = false;
 async function refreshDoc(preserveNotice = null) {
@@ -905,8 +966,7 @@ async function refreshDoc(preserveNotice = null) {
     }
   }
   window.scrollTo(sx, sy);
-  renderDiagrams();
-  renderCharts();
+  drawFigures();
   return nextHash || true;
 }
 async function pollMtime() {
