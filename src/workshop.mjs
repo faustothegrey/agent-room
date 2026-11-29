@@ -631,16 +631,30 @@ async function retryWork(ctx, id, settings = null) {
 }
 
 const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
-async function sendWorkbenchInstruction(ctx, text) {
-  if (ctx.stopped) return note(ctx, 'This room is ending: the instruction was not sent.', true);
-  if (ctx.board && shopOf(ctx).closing?.has(ctx.board.name)) return note(ctx, '✗ This workbench is closing; the instruction was not sent.', true);
-  if (ctx.screen.workerInfo?.disabled) return note(ctx, `✗ ${ctx.screen.workerInfo.lines[0]} The instruction was not sent.`, true);
+async function sendWorkbenchInstruction(ctx, text, staged) {
+  const blocked = () => ctx.stopped ? 'This room is ending'
+    : ctx.board && shopOf(ctx).closing?.has(ctx.board.name) ? 'This workbench is closing'
+    : ctx.screen.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0] : null;
+  const refuse = (reason) => staged ? reason : note(ctx, `✗ ${reason} The instruction was not sent.`, true);
+  const reason = blocked();
+  if (reason) return refuse(reason);
+  let moved = false;
   if (!ctx.logPath) {
     if (!ctx.openingWorkbench) {
-      ctx.openingWorkbench = openBoard(ctx, text).finally(() => { ctx.openingWorkbench = null; });
+      moved = !!staged && !ctx.board;
+      ctx.openingWorkbench = openBoard(ctx, text, moved ? staged.folder : undefined).finally(() => { ctx.openingWorkbench = null; });
     }
     const ok = await ctx.openingWorkbench;
-    if (!ok || !ctx.logPath) return;
+    if (!ok || !ctx.logPath) return staged ? "Couldn't create the workbench folder or transcript." : undefined;
+    const afterOpening = blocked();
+    if (afterOpening) {
+      if (moved) staged.removeFrom(join(ctx.board.dir, 'files'));
+      return refuse(afterOpening);
+    }
+  }
+  if (staged && !moved) {
+    try { text = staged.placeIn(join(ctx.board.dir, 'files')); }
+    catch (err) { return refuse(`Couldn't save the attachments: ${err.message}`); }
   }
   queueWork(ctx, text);
 }

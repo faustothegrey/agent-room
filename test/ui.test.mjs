@@ -6230,6 +6230,67 @@ test('workbench: /workbench creates discussions/<date>-<title>/ with .workbench 
   assert.equal(agentTurns, 0);
 });
 
+test('workbench: Worker uploads save the first image before queueing and append follow-up attachments', async () => {
+  const { createServer } = await import('node:http');
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { reloaded } = await import('../src/ui.mjs');
+  const cwd = await tmp('workbench-attachments-');
+  await gitRoom(cwd);
+  const ctx = { ...freshCtx(), cwd, workerSpec: 'claude:Worker', say: () => {} };
+  Object.assign(ctx, await load(ctx, ''));
+  await reloaded(ctx);
+
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPZkAAAAASUVORK5CYII=';
+  ctx.suggestTitle = async (line) => {
+    assert.equal(line, 'Attached: files/sketch.png');
+    return { title: 'Sketch' };
+  };
+  const prompts = [];
+  ctx.worker.turn = async (prompt) => {
+    prompts.push(prompt);
+    return 'Docs: none needed, because this only reads an image.';
+  };
+  const server = createServer((req, res) => ctx.docs.handle(req, res, cwd, ctx.screen));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const send = (text) => fetch(origin + '/__work', {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ text, files: [{ name: 'sketch.png', data: png }] }),
+  });
+  try {
+    const sprint = await send('');
+    assert.equal(sprint.status, 409);
+    assert.match(await sprint.text(), /only available on workbenches/);
+
+    await handleLine('/workbench', ctx);
+    const broadcast = ctx.docs.broadcast;
+    const filesAtQueue = [];
+    ctx.docs = { ...ctx.docs, broadcast(screen, event) {
+      if (event.type === 'room' && ctx.workPending && filesAtQueue.length === prompts.length) {
+        const name = filesAtQueue.length ? 'sketch-2.png' : 'sketch.png';
+        filesAtQueue.push(readFileSync(join(ctx.board.dir, 'files', name)).toString('base64'));
+      }
+      return broadcast(screen, event);
+    } };
+    const first = await send('');
+    assert.equal(first.status, 204, await first.text());
+    await ctx.workQueue;
+    assert.equal(ctx.board.title, 'Sketch');
+    assert.match(prompts[0], /Attached: files\/sketch\.png/);
+    assert.match(prompts[0], /relative to the sprint folder/);
+
+    const later = await send('Describe this image too');
+    assert.equal(later.status, 204, await later.text());
+    await ctx.workQueue;
+    assert.match(prompts[1], /Describe this image too\n\nAttached: files\/sketch-2\.png/);
+    assert.deepEqual(filesAtQueue, [png, png]);
+    assert.equal(readFileSync(join(ctx.board.dir, 'files', 'sketch-2.png')).toString('base64'), png);
+  } finally {
+    server.close();
+  }
+});
+
 test('workbench: Close skips closing-statement agent, waits for running worker task, keeps worktree with pending work, and Resume restores worker conversation without closing-statement.md', async () => {
   const { existsSync, writeFileSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');

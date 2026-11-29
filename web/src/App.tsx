@@ -140,6 +140,35 @@ const base64 = (file: File) => new Promise<string>((ok, fail) => {
   reader.readAsDataURL(file);
 });
 
+const encodeAttachments = (files: File[]) =>
+  Promise.all(files.map(async (file) => ({ name: file.name, data: await base64(file) })));
+
+function attachmentError(text: string, files: File[]) {
+  if (files.length && text.startsWith('/')) return 'Attachments go with a message, not a command.';
+  const tooBig = files.find((file) => file.size > ATTACH_LIMIT);
+  if (tooBig) return `${tooBig.name} is over 25 MB.`;
+  if (files.reduce((total, file) => total + file.size, 0) > ATTACH_TOTAL) return 'Over 250 MB at once: attach fewer files per message.';
+}
+
+function AttachmentPicker({ files, setFiles, sending, disabled }: {
+  files: File[];
+  setFiles: (update: (previous: File[]) => File[]) => void;
+  sending: boolean;
+  disabled: boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return <>
+    <button type="button" className="attach" title="Attach files to your next message: saved into the files/ folder when you send it (25 MB at most each)" disabled={sending || disabled} onClick={() => input.current?.click()}>📎 Attach</button>
+    <input ref={input} type="file" aria-label="Attach files" multiple hidden onChange={(event) => {
+      const chosen = Array.from(event.target.files ?? []);
+      setFiles((previous) => [...previous, ...chosen]);
+      event.target.value = '';
+    }} />
+    {files.map((file, index) => <span className="chip" key={index}>{file.name} · {sizeText(file.size)} <button type="button" title="Remove this attachment" aria-label={`Remove ${file.name}`} disabled={sending} onClick={() => setFiles((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
+    {sending && files.length > 0 && <span>Saving the attachments…</span>}
+  </>;
+}
+
 // Match the legacy page's file linking rules without modifying existing links or preformatted code.
 function linkFiles(html: string, files: string[], active: string | null) {
   const container = document.createElement('div'); container.innerHTML = html;
@@ -729,7 +758,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [researchKind, setResearchKind] = useState({ deep: false, theoretical: false });
   const [sending, setSending] = useState(false);
   const inFlight = useRef(new Set<string>());
-  const fileInput = useRef<HTMLInputElement>(null);
+  const [workFiles, setWorkFiles] = useState<File[]>([]);
+  const [sendingWorkFiles, setSendingWorkFiles] = useState(false);
   const client = useRef(globalThis.crypto.randomUUID?.() ?? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''));
   const busyState = useRef({ command: false, posting: 0, ended: 0, show: undefined as ReturnType<typeof setTimeout> | undefined, fail: undefined as ReturnType<typeof setTimeout> | undefined });
 
@@ -796,13 +826,32 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if (previousBoard.current !== shownBoard) { setCaptures([]); setCapturing(false); setResearchKind({ deep: false, theoretical: false }); previousBoard.current = shownBoard; }
   }, [shownBoard]);
   useEffect(() => { if (focusWorker.current) { document.getElementById('wbox')?.focus(); focusWorker.current = false; } });
-  const sendWork = async (value: string) => {
-    const message = value.trim();
+  const workerInputDisabled = ended || !!peek || !!viewLayout || !!room?.brainstorm || !!workerInfo?.disabled;
+  const sendWork = async () => {
+    const message = workText.trim();
+    const attachments = room?.workbench ? workFiles : [];
+    const hasFiles = attachments.length > 0;
+    if (workerInputDisabled || sendingWorkFiles || (!message && !hasFiles)) return;
+    const invalid = attachmentError(message, attachments);
+    if (invalid) { workerError(`✗ ${invalid} Nothing was sent.`); return; }
     const included = captures;
     const instruction = [...included.map((capture) => capture.clue), message].filter(Boolean).join('\n\n');
-    if (!message || ended || peek || viewLayout) return;
-    try { const response = await post('__work', { text: instruction }); if (!response.ok) workerError(await response.text()); else { const sent = new Set(included.map((capture) => capture.id)); setCaptures((previous) => previous.filter((capture) => !sent.has(capture.id))); } }
-    catch (error) { workerError(error); }
+    if (hasFiles) setSendingWorkFiles(true);
+    else setWorkText('');
+    try {
+      const body: WorkRequest = { text: instruction };
+      if (hasFiles) body.files = await encodeAttachments(attachments);
+      const response = await post('__work', body);
+      if (!response.ok) { workerError(await response.text()); return; }
+      if (hasFiles) {
+        setWorkText((current) => current === workText ? '' : current);
+        setWorkFiles([]);
+      }
+      const sent = new Set(included.map((capture) => capture.id));
+      setCaptures((previous) => previous.filter((capture) => !sent.has(capture.id)));
+    } catch (error) {
+      workerError(hasFiles ? `✗ Couldn't send the attachments: ${error instanceof Error ? error.message : String(error)}. Nothing was sent.` : error);
+    } finally { if (hasFiles) setSendingWorkFiles(false); }
   };
   const stopWorker = async (mode: 'after' | 'now') => {
     if (!stopArmed[mode]) {
@@ -994,15 +1043,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if ((plain ? inFlight.current.has(value) : sending) || ended || (!value && !files.length) || (peek && (!value.startsWith('/') || files.length > 0))) return;
     const fail = (reason: string) => addStatus(`✗ ${reason} Nothing was sent.`, true);
     if (value === '/docs' && !files.length) { setSubtab('explorer'); openDocument(); void loadDetails(); setText(''); return; }
-    if (files.length && value.startsWith('/')) return fail('Attachments go with a message, not a command.');
-    const tooBig = files.find((file) => file.size > ATTACH_LIMIT);
-    if (tooBig) return fail(`${tooBig.name} is over 25 MB.`);
-    if (files.reduce((total, file) => total + file.size, 0) > ATTACH_TOTAL) return fail('Over 250 MB at once: attach fewer files per message.');
+    const invalid = attachmentError(value, files);
+    if (invalid) return fail(invalid);
     if (plain) inFlight.current.add(value); else setSending(true);
     try {
       const body: SayRequest = { text: value };
       if (choosingKind && !value.startsWith('/')) body.researchKind = researchKind;
-      if (files.length) body.files = await Promise.all(files.map(async (file) => ({ name: file.name, data: await base64(file) })));
+      if (files.length) body.files = await encodeAttachments(files);
       let response = await post('__say', body);
       if (response.status === 409 && !files.length && (value === '/restart' || value === '/shutdown')) {
         if (!window.confirm(await response.text())) return;
@@ -1674,7 +1721,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       </div>}
       {workInput && room?.ownCheckout && !room.brainstorm && !room.research && !peek && !viewLayout && <div className="capture-tools"><button type="button" disabled={ended || !!workerInfo?.disabled} aria-pressed={capturing} onClick={() => setCapturing((active) => !active)}>{capturing ? 'Cancel capture' : 'Capture UI live'}</button>{capturing && <span> Point at an element and press Alt+P; Esc cancels.</span>}</div>}
       {captures.map((capture, index) => <div className="capture-chip" key={capture.id}><details><summary>Captured element {index + 1}</summary><pre>{capture.clue}</pre></details><button type="button" aria-label={`Remove captured element ${index + 1}`} onClick={() => setCaptures((previous) => previous.filter((item) => item.id !== capture.id))}>✕</button></div>)}
-      {workInput && <textarea className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={ended || !!peek || !!viewLayout || !!room?.brainstorm || !!workerInfo?.disabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? 'Turn this brainstorm into a sprint to send work.' : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); const value = workText; setWorkText(''); void sendWork(value); } }} />}
+      {workInput && <textarea className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? 'Turn this brainstorm into a sprint to send work.' : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />}
+      {workInput && room?.workbench && <div className="attach-row"><AttachmentPicker files={workFiles} setFiles={setWorkFiles} sending={sendingWorkFiles} disabled={workerInputDisabled} /></div>}
       </div>
     </section>}
     {retryDialog && <dialog ref={retryDialogElement} aria-label="Retry with…" onCancel={() => setRetryDialog(null)}><form onSubmit={(event) => { event.preventDefault(); void submitRetry(); }}>
@@ -1705,16 +1753,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     {tab === 'discussion' && offers.length > 0 && <div className="mention-offer" aria-label="File mentions">{offers.map((file) => <button type="button" key={file} title={`Show ${file} in Document`} onClick={() => void showFile(file)}>📄 Show {file.split('/').at(-1)}</button>)} <button type="button" title="Dismiss" aria-label="Dismiss file mentions" onClick={() => { offerEpoch.current++; setOffers([]); }}>✕</button></div>}
     {autoDev?.status === 'paused' && autoDev.offer?.text && <div id="autodev" className="paused" role="status"><p>Next agreed instruction:</p><p>{autoDev.offer.text}</p><p><button type="button" onClick={() => void boardCommand('/autodev')}>Restart auto dev ({autoDev.max} more)</button> Restarting grants another {autoDev.max} worker cycles.</p></div>}
     {autoDev?.status === 'paused' && autoDev.offer?.error && <div id="autodev" className="paused" role="status">The latest agreed instruction can’t be sent: {autoDev.offer.error}.</div>}
-    {input && <>
+    {input && !room?.workbench && <>
       {!remote && <textarea className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
         placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
         onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />}
-      <div id="attach-row" hidden={!!remote}>{choosingKind && <div className="research-kind" role="group" aria-label="Research kind" title="Chosen once, with the first message: neither on is a Feasibility check">{(['deep', 'theoretical'] as const).map((key) => <button type="button" key={key} aria-pressed={researchKind[key]} disabled={ended} title={key === 'deep' ? 'Deep: question the premises, search the web, up to 30 laps per message (otherwise 6)' : 'Theoretical: end with what was understood, instead of a feasibility scorecard and verdict'} onClick={() => setResearchKind((kind) => ({ ...kind, [key]: !kind[key] }))}>{key === 'deep' ? 'Deep' : 'Theoretical'}</button>)}</div>}<button type="button" id="attach" title="Attach files to your next message: saved into the files/ folder when you send it (25 MB at most each)" disabled={sending || ended || !!peek || !room || !!room.workbench} onClick={() => fileInput.current?.click()}>📎 Attach</button>
-        <input ref={fileInput} type="file" aria-label="Attach files" multiple hidden onChange={(event) => { const chosen = Array.from(event.target.files ?? []); setFiles((previous) => [...previous, ...chosen]); event.target.value = ''; }} />
-        {files.map((file, index) => <span className="chip" key={index}>{file.name} · {sizeText(file.size)} <button type="button" title="Remove this attachment" aria-label={`Remove ${file.name}`} disabled={sending} onClick={() => setFiles((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
+      <div className="attach-row" hidden={!!remote}>{choosingKind && <div className="research-kind" role="group" aria-label="Research kind" title="Chosen once, with the first message: neither on is a Feasibility check">{(['deep', 'theoretical'] as const).map((key) => <button type="button" key={key} aria-pressed={researchKind[key]} disabled={ended} title={key === 'deep' ? 'Deep: question the premises, search the web, up to 30 laps per message (otherwise 6)' : 'Theoretical: end with what was understood, instead of a feasibility scorecard and verdict'} onClick={() => setResearchKind((kind) => ({ ...kind, [key]: !kind[key] }))}>{key === 'deep' ? 'Deep' : 'Theoretical'}</button>)}</div>}<AttachmentPicker files={files} setFiles={setFiles} sending={sending} disabled={ended || !!peek || !room || !!room.workbench} />
         {pointed.map((point, index) => <span className="chip" title={point.text} key={index}>{point.label} <button type="button" title="Stop pointing at this" aria-label={`Stop pointing at ${point.label}`} onClick={() => setPointed((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
         {pointNotice && <span className="point-notice" role="status">{pointNotice} <button type="button" title="Dismiss" aria-label="Dismiss capture notice" onClick={() => setPointNotice(null)}>✕</button></span>}
-        {sending && files.length > 0 && <span>Saving the attachments…</span>}
       </div>
     </>}
     </div>
