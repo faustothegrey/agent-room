@@ -313,7 +313,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewRoute, setPreviewRoute] = useState<string | null>(null);
-  const [focusMode, setFocusMode] = useState(false);
+  const [focusTarget, setFocusTarget] = useState<'preview' | 'document' | null>(null);
+  const focusMode = focusTarget !== null;
   const [focusCollapsed, setFocusCollapsed] = useState(false);
   const [focusUnread, setFocusUnread] = useState(0);
   const [scriptCopied, setScriptCopied] = useState(false);
@@ -324,6 +325,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const focusEdgeTab = useRef<HTMLButtonElement>(null);
   const previewCaptureRef = useRef<{ stream: MediaStream; track: BrowserCaptureTrack; video: HTMLVideoElement; element: HTMLIFrameElement } | null>(null);
   const previewCaptureNoteRef = useRef<string | null>(null);
+  const focusTargetRef = useRef(focusTarget); focusTargetRef.current = focusTarget;
   const focusModeRef = useRef(focusMode); focusModeRef.current = focusMode;
   const focusCollapsedRef = useRef(focusCollapsed); focusCollapsedRef.current = focusCollapsed;
   const previewTargetRef = useRef(previewTarget); previewTargetRef.current = previewTarget;
@@ -351,7 +353,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [receivedFiles, setReceivedFiles] = useState<string[]>([]);
   const [layout, setLayout] = useState<Layout>(initialLayout);
   const layoutRef = useRef(layout); layoutRef.current = layout;
-  const docShown = subtab === 'document' && !layout.sideClosed;
+  const docShown = focusTarget === 'document' ? !!doc : focusTarget === 'preview' ? false : subtab === 'document' && !layout.sideClosed;
   const docShownRef = useRef(docShown); docShownRef.current = docShown;
   const postDocVisibility = (shown: boolean) => {
     const message: VisibilityMessage = { type: 'agent-room:visibility', shown };
@@ -394,7 +396,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     }
   }, [room?.folder, room?.active, peek, viewLayout]);
   const openDocument = () => {
-    if (focusModeRef.current) { setFocusMode(false); setFocusCollapsed(false); }
+    if (focusTargetRef.current === 'preview') { setFocusTarget(null); setFocusCollapsed(false); }
     if (layoutRef.current.sideClosed) applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed');
   };
   useEffect(() => {
@@ -408,6 +410,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   useEffect(() => {
     if (!focusMode || !focusCollapsed) setFocusUnread(0);
   }, [focusMode, focusCollapsed]);
+  useEffect(() => {
+    if (focusTarget === 'document' && !doc) { setFocusTarget(null); setFocusCollapsed(false); }
+  }, [focusTarget, doc]);
   const stopPreviewCapture = () => {
     const current = previewCaptureRef.current;
     previewCaptureRef.current = null;
@@ -645,7 +650,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if (!active) return;
     setSubtab('preview');
     setFocusCollapsed(false);
-    setFocusMode(true);
+    setFocusTarget('preview');
+  };
+  const enterDocFocus = () => {
+    if (!docRef.current) return;
+    setSubtab('document');
+    setFocusCollapsed(false);
+    setFocusTarget('document');
   };
   const collapseFocusPanel = () => {
     setFocusCollapsed(true);
@@ -1041,7 +1052,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   useEffect(() => { postDocVisibility(docShown); }, [docShown]);
 
   const showFile = async (file: string, explicit = true) => {
-    if (explicit && focusModeRef.current) { setFocusMode(false); setFocusCollapsed(false); }
+    if (explicit && focusTargetRef.current === 'preview') { setFocusTarget(null); setFocusCollapsed(false); }
     setOffers([]); offerEpoch.current++;
     try { await post('__show', { file }); } catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); }
   };
@@ -1271,7 +1282,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         setWorkerInfo(event.info);
       } else if (event.type === 'doc') {
         docRef.current = event.file; setDoc(event.file);
-        if (!focusModeRef.current) { setSubtab(event.file ? 'document' : 'explorer'); if (event.file) openDocument(); }
+        if (focusTargetRef.current === 'document') {
+          if (event.file) setSubtab('document');
+          else { setFocusTarget(null); setFocusCollapsed(false); setSubtab('explorer'); }
+        } else if (!focusTargetRef.current) {
+          setSubtab(event.file ? 'document' : 'explorer'); if (event.file) openDocument();
+        }
       } else if (event.type === 'room') {
         const changed = roomRef.current && roomRef.current.active !== event.room.active;
         const wasWorkbench = !!roomRef.current?.workbench;
@@ -1506,13 +1522,16 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     requestAnimationFrame(() => explorer.current?.querySelector<HTMLElement>('.shown')?.scrollIntoView?.({ block: 'center' }));
   };
   const roomName = room?.folder?.replace(/[/]+$/, '').split('/').pop() || room?.folder || 'agent-room';
-  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
-    {focusMode && previewTarget && <div id="focus-bar" role="region" aria-label="Focus room bar">
+  const focusDocPath = doc ? (doc.startsWith('__received/') ? doc.split('/').slice(4).join('/') : doc) : null;
+  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
+    {((focusTarget === 'preview' && previewTarget) || (focusTarget === 'document' && doc)) && <div id="focus-bar" role="region" aria-label="Focus room bar">
       <span className="focus-brand">agent-room</span>
       <span className="focus-room" title={room?.folder ?? undefined}>{roomName} · {title}</span>
-      <span id="focus-route" className="focus-route" title={previewRoute !== null ? `${previewTarget.origin}${previewRoute}` : `${previewTarget.url} (add the picker script to follow SPA route changes)`}>{previewTarget.host} · {previewRoute ?? previewTarget.initialRoute}</span>
-      <button type="button" id="focus-toggle" aria-pressed="true" title="Return to normal layout" onClick={() => { if (pointingModeRef.current) cancelPreviewPoint(true); setFocusMode(false); setFocusCollapsed(false); }}>◱ Focus (on)</button>
-      <button type="button" id="focus-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} title={pointingMode ? 'Cancel pointing (Esc in the app also cancels)' : 'Point at an element in the preview to add it and a cropped screenshot to your draft'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>
+      {focusTarget === 'preview' && previewTarget
+        ? <span id="focus-route" className="focus-route" title={previewRoute !== null ? `${previewTarget.origin}${previewRoute}` : `${previewTarget.url} (add the picker script to follow SPA route changes)`}>{previewTarget.host} · {previewRoute ?? previewTarget.initialRoute}</span>
+        : <span id="focus-route" className="focus-route" title={doc ?? undefined}>{focusDocPath}</span>}
+      <button type="button" id="focus-toggle" aria-pressed="true" title="Return to normal layout" onClick={() => { if (pointingModeRef.current) cancelPreviewPoint(true); setFocusTarget(null); setFocusCollapsed(false); }}>◱ Focus (on)</button>
+      {focusTarget === 'preview' && <button type="button" id="focus-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} title={pointingMode ? 'Cancel pointing (Esc in the app also cancels)' : 'Point at an element in the preview to add it and a cropped screenshot to your draft'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>}
     </div>}
     {focusMode && focusCollapsed && !capturingPick && <button ref={focusEdgeTab} type="button" id="focus-edge-tab" aria-label={focusUnread ? `Reopen room panel (${focusUnread} new)` : 'Reopen room panel'} title={pointingMode ? 'Click to cancel pointing and reopen the room panel' : 'Click to reopen the room panel (Esc also reopens when focus is in the room)'} onClick={() => { if (pointingModeRef.current) cancelPreviewPoint(true); else setFocusCollapsed(false); }}>
       <span className="focus-edge-ico" aria-hidden="true">💬</span>
@@ -1728,18 +1747,19 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         </> : <FileTree files={treeFiles} prefix={rootMode ? '' : base!} doc={doc} unviewable={fileDetails?.unviewable ?? []} expanded={expanded} toggle={(path, open) => setExpanded((previous) => { const next = new Set(previous); if (open) next.add(path); else next.delete(path); return next; })} choose={(file) => { if ((peek || filePeek?.readonly) && !rootMode) { docRef.current = file; setDoc(file); setSubtab('document'); openDocument(); } else void showFile(file); }} />}
       </section>
       </div></div>
-      {doc && <section className="view next-document" id="document" aria-label="Document" hidden={subtab !== 'document'}><div className="doc-bar" id="bar"><details className="menu doc-menu" id="doc-menu" onToggle={(e) => { if (e.currentTarget.open) void loadSiblings(); }}><summary title="Other files in this folder"><span className="doc-current" id="current" title={doc}>{docLabel(doc)}</span></summary>
+      {doc && <section className="view next-document" id="document" aria-label="Document" hidden={subtab !== 'document' && focusTarget !== 'document'}><div className="doc-bar" id="bar"><details className="menu doc-menu" id="doc-menu" onToggle={(e) => { if (e.currentTarget.open) void loadSiblings(); }}><summary title="Other files in this folder"><span className="doc-current" id="current" title={doc}>{docLabel(doc)}</span></summary>
           <div className="menu-items" id="siblings" aria-label="Other files in this folder">{siblings === null ? null : siblings.length ? siblings.map((f) => <button type="button" key={f.path} className={f.shown ? 'shown' : undefined} disabled={f.cantShow} title={f.cantShow ? "can't be shown here" : undefined}
             onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement).open = false; if (f.cantShow || f.shown) return; if (f.received) { docRef.current = f.path; setDoc(f.path); } else void showFile(f.path); }}>{f.label}</button>) : 'No other files here.'}</div></details>
           {transcriptDoc && <button type="button" id="feed" title="Ask the agents to read this transcript in full" onClick={() => { tabRef.current = 'discussion'; setTab('discussion'); const root = room!.folder.endsWith('/') ? room!.folder : room!.folder + '/'; void boardCommand('Please read this transcript of an earlier session in full, as background for our discussion: ' + root + doc); }}>Send to agents</button>}
           <label className="follow-label" id="follow-label" title="When an agent or the worker names a file in a new message, show it here at once (this browser only)"><input type="checkbox" checked={follow} onChange={(event) => { const checked = event.target.checked; setFollow(checked); try { localStorage.setItem('agent-room.followMentions', checked ? '1' : '0'); } catch {} }} /> Follow mentions</label>
+          <button type="button" id="doc-focus" aria-pressed={focusTarget === 'document'} disabled={!doc} title={doc ? 'Fill the window with the document and float the room panel' : 'Choose a file first'} onClick={enterDocFocus}>◱ Focus</button>
         </div><div id="docpane"><iframe ref={frame} id="doc" title="Document viewer" src={doc.split('/').map(encodeURIComponent).join('/')} onLoad={() => postDocVisibility(docShownRef.current)} /></div></section>}
-      <section className="view next-preview" id="preview" aria-label="App preview" hidden={subtab !== 'preview' && !focusMode}>
+      <section className="view next-preview" id="preview" aria-label="App preview" hidden={subtab !== 'preview' && focusTarget !== 'preview'}>
         <div id="preview-toolbar">
           <form className="preview-form" onSubmit={(event) => { event.preventDefault(); loadPreview(); }}>
             <input id="preview-url" type="text" aria-label="App address" placeholder="http://localhost:3000" value={previewInput} onChange={(event) => { setPreviewInput(event.target.value); if (previewError) setPreviewError(null); }} />
             <button type="submit">Load</button>
-            <button type="button" id="preview-focus" aria-pressed={focusMode} disabled={!previewTarget && !previewInput.trim()} title={previewTarget || previewInput.trim() ? 'Fill the window with the app preview and float the room panel' : 'Enter an app address first'} onClick={enterFocus}>◱ Focus</button>
+            <button type="button" id="preview-focus" aria-pressed={focusTarget === 'preview'} disabled={!previewTarget && !previewInput.trim()} title={previewTarget || previewInput.trim() ? 'Fill the window with the app preview and float the room panel' : 'Enter an app address first'} onClick={enterFocus}>◱ Focus</button>
             <button type="button" id="preview-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} disabled={!previewTarget} title={previewTarget ? (pointingMode ? 'Cancel pointing' : 'Point at an element in the preview') : 'Load an app address first'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>
           </form>
           {previewError && <p className="preview-error" role="alert">{previewError}</p>}

@@ -343,3 +343,137 @@ it('keeps Focus mode when Follow mentions is on and an agent names a file, until
   expect(main.classList.contains('focus-mode')).toBe(false);
   expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__show'))).toBe(true);
 });
+
+it('switches Document Focus on/off without remounting the document iframe, collapses/reopens, and leaves when no document is shown', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset({ doc: 'discussions/add-hint-button/notes.md' });
+  const frameBefore = screen.getByTitle('Document viewer');
+  const main = document.querySelector('main.app') as HTMLElement;
+
+  fireEvent.click(document.querySelector('#doc-focus') as HTMLButtonElement);
+  expect(main.classList.contains('focus-mode')).toBe(true);
+  expect(main.classList.contains('focus-document')).toBe(true);
+  expect(main.classList.contains('focus-preview')).toBe(false);
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+  expect(screen.getByTitle('Document viewer')).toBe(frameBefore);
+  expect(document.querySelector('#focus-route')?.textContent).toBe('discussions/add-hint-button/notes.md');
+  expect(document.querySelector('#focus-point')).toBeNull();
+
+  // Collapse floating panel to edge tab; incoming agent messages count as unread.
+  fireEvent.click(screen.getByTitle('Collapse room panel to edge tab'));
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+  const tab = screen.getByRole('button', { name: /Reopen room panel/ });
+  Source.current.send({ type: 'message', message: { speaker: 'Claude', html: '<p>Updated section 2.</p>' } });
+  expect(tab.textContent).toContain('1 new');
+
+  // Reopen via edge tab, collapse again, and reopen via Escape in the room window.
+  fireEvent.click(tab);
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+  fireEvent.click(screen.getByTitle('Collapse room panel to edge tab'));
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+
+  // Exit Document Focus returns to normal layout keeping the same document iframe instance.
+  fireEvent.click(screen.getByRole('button', { name: /Focus \(on\)/ }));
+  expect(main.classList.contains('focus-mode')).toBe(false);
+  expect(main.classList.contains('focus-document')).toBe(false);
+  expect(screen.getByTitle('Document viewer')).toBe(frameBefore);
+
+  // Switching to a board with no document shown leaves Document Focus.
+  fireEvent.click(document.querySelector('#doc-focus') as HTMLButtonElement);
+  expect(main.classList.contains('focus-mode')).toBe(true);
+  reset({ doc: null });
+  expect(main.classList.contains('focus-mode')).toBe(false);
+  expect(main.classList.contains('focus-document')).toBe(false);
+});
+
+it('keeps Document Focus on for chat references and file clicks while Follow mentions keeps offering', async () => {
+  const fetchSpy = vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () => url.includes('detail=1')
+      ? { files: ['discussions/add-hint-button/notes.md', 'discussions/add-hint-button/other.md'], unviewable: [] }
+      : ['discussions/add-hint-button/notes.md', 'discussions/add-hint-button/other.md'],
+    text: async () => '',
+  }));
+  vi.stubGlobal('fetch', fetchSpy);
+  localStorage.setItem('agent-room.followMentions', '1');
+
+  render(<App version="one" refresh={() => {}} />);
+  reset({
+    doc: 'discussions/add-hint-button/notes.md',
+    messages: [{ speaker: 'Ada', html: '<p>See <span class="ref" data-ref="runs!D4">runs!D4</span></p>' }],
+  });
+  const main = document.querySelector('main.app') as HTMLElement;
+  const frame = screen.getByTitle('Document viewer') as HTMLIFrameElement;
+  const postSpy = vi.spyOn(frame.contentWindow!, 'postMessage');
+
+  fireEvent.click(document.querySelector('#doc-focus') as HTMLButtonElement);
+  expect(main.classList.contains('focus-document')).toBe(true);
+
+  // Clicking a [[ref]] highlights the document and stays in Document Focus.
+  postSpy.mockClear();
+  fireEvent.click(screen.getByText('runs!D4'));
+  expect(postSpy).toHaveBeenCalledWith({ type: 'agent-room:highlight', ref: 'runs!D4', on: true }, location.origin);
+  expect(main.classList.contains('focus-mode')).toBe(true);
+  expect(main.classList.contains('focus-document')).toBe(true);
+
+  // With Follow mentions on, another file named by an agent is offered without switching.
+  await act(async () => {
+    Source.current.send({ type: 'message', message: { speaker: 'Claude', html: '<p>Check other.md too.</p>' } });
+  });
+  await waitFor(() => expect(screen.getByRole('button', { name: /Show other\.md/ })).toBeTruthy());
+  expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__show'))).toBe(false);
+
+  // Clicking the file offer switches the document and stays in Document Focus.
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Show other\.md/ })); });
+  expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__show'))).toBe(true);
+  expect(main.classList.contains('focus-mode')).toBe(true);
+  expect(main.classList.contains('focus-document')).toBe(true);
+
+  Source.current.send({ type: 'doc', file: 'discussions/add-hint-button/other.md' });
+  expect(main.classList.contains('focus-mode')).toBe(true);
+  expect(main.classList.contains('focus-document')).toBe(true);
+  expect(document.querySelector('#focus-route')?.textContent).toBe('discussions/add-hint-button/other.md');
+});
+
+it('keeps the panel collapsed when pointing in Document Focus and keeps the point in the draft on reopen', async () => {
+  const fetchSpy = vi.fn(async (url: string, _init?: RequestInit) => ({
+    ok: true,
+    json: async () => url.includes('detail=1') ? { files: [], unviewable: [] } : [],
+    text: async () => '',
+  }));
+  vi.stubGlobal('fetch', fetchSpy);
+
+  render(<App version="one" refresh={() => {}} />);
+  reset({ doc: 'discussions/add-hint-button/notes.md' });
+  const main = document.querySelector('main.app') as HTMLElement;
+  const frame = screen.getByTitle('Document viewer') as HTMLIFrameElement;
+
+  fireEvent.click(document.querySelector('#doc-focus') as HTMLButtonElement);
+  fireEvent.click(screen.getByTitle('Collapse room panel to edge tab'));
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+
+  // Point from the document iframe while collapsed: stays collapsed and records the point.
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: location.origin,
+      source: frame.contentWindow,
+      data: { type: 'agent-room:point', label: '↳ runs!D4', text: 'table cell runs!D4 = 5' },
+    }));
+  });
+  expect(main.classList.contains('focus-collapsed')).toBe(true);
+
+  // Reopen the panel: pointing chip is in the draft and sent on Enter.
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(main.classList.contains('focus-collapsed')).toBe(false);
+  expect(screen.getByTitle('table cell runs!D4 = 5')).toBeTruthy();
+
+  const box = screen.getByLabelText('Message to the agents');
+  fireEvent.change(box, { target: { value: 'Check this cell.' } });
+  await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+  await waitFor(() => expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('__say'))).toBe(true));
+  const sayCall = fetchSpy.mock.calls.find(([u]) => String(u).includes('__say'))!;
+  const body = JSON.parse((sayCall[1] as RequestInit).body as string);
+  expect(body.text).toBe('Check this cell.\n[pointing at: table cell runs!D4 = 5]');
+});
