@@ -217,7 +217,7 @@ body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
 .app.list-collapsed #list-split { display: none; }
 #left { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 #tabs, #subtabs { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
-#subtabs { --accent: #3b82f6; --tint: #3b82f618; }
+#subtabs { --accent: #3b82f6; --tint: #3b82f618; flex-wrap: wrap; }
 .tab:disabled { opacity: .45; cursor: default; }
 .tab[hidden] { display: none; }
 .tab { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: .45rem .85rem; font-size: .83rem; color: var(--dim); }
@@ -266,9 +266,17 @@ a.mention { text-decoration: underline dotted; cursor: pointer; }
 .hint { color: var(--dim); flex: 1; }
 button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 6px; border: 1px solid var(--line); background: #8882; cursor: pointer; }
 #right { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: #252526; }
-#bar { display: flex; gap: .6rem; align-items: center; padding: .4rem .6rem; border-bottom: 1px solid var(--line); font-size: .85rem; }
-#current { color: var(--dim); } #feed { margin-left: auto; }
-#siblings { max-height: 60vh; overflow-y: auto; } #siblings .shown { font-weight: 600; }
+#bar { grid-row: 1; display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; padding: .4rem .6rem; border-bottom: 1px solid var(--line); font-size: .85rem; }
+/* Flex chooses which items share a row before shrinking them. Budget a short filename label. */
+#doc-menu { position: static; flex: 1 1 4em; min-width: 0; max-width: max-content; }
+#doc-menu > summary { display: flex; align-items: center; gap: .25em; }
+#doc-menu > summary::after { flex: none; }
+#current { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#feed { margin-left: auto; }
+#bar > button { white-space: nowrap; }
+/* Anchor the popup to the document row so wrapping the toolbar leaves it room to scroll. */
+#siblings { grid-area: 2 / 1 / 3 / 2; top: .25rem; left: .3rem; min-width: min(13rem, calc(100% - .6rem)); max-width: calc(100% - .6rem); max-height: min(60vh, calc(100% - .5rem)); overflow-y: auto; overflow-wrap: anywhere; }
+#siblings .shown { font-weight: 600; }
 #pane, #docpane { flex: 1; min-height: 0; }
 /* The Terminal tab (host-shell.mjs): a shell on this computer, shown only in pages opened on this computer. */
 #terminal-bar { display: flex; align-items: center; gap: .5rem; padding: .3rem .6rem; border-bottom: 1px solid var(--line); font-size: .8rem; }
