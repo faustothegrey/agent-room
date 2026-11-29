@@ -63,6 +63,36 @@ function readLayout(folder: string, board: string): Layout | null {
     return { stacked: !!value.stacked, sideClosed: !!value.sideClosed, left: size(value.left), top: size(value.top) };
   } catch { return null; }
 }
+// Focus mode floating panel: position/size, moved by the header bar and resized by a corner
+// handle, kept inside the viewport and remembered in localStorage (focus mode only).
+const FOCUS_PANEL_KEY = 'agent-room:focus-panel';
+const FOCUS_PANEL_MIN_W = 260, FOCUS_PANEL_MIN_H = 180;
+const FOCUS_PANEL_DEFAULT_W = 440, FOCUS_PANEL_DEFAULT_H = 560;
+const FOCUS_PANEL_MARGIN = 16, FOCUS_PANEL_TOP = 50; // 34px focus bar + margin, so the panel sits below it
+type FocusPanel = { x: number; y: number; w: number; h: number };
+function clampFocusPanel(fp: FocusPanel): FocusPanel {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const maxW = Math.max(FOCUS_PANEL_MARGIN, vw - 2 * FOCUS_PANEL_MARGIN);
+  const maxH = Math.max(FOCUS_PANEL_MARGIN, vh - FOCUS_PANEL_TOP - FOCUS_PANEL_MARGIN);
+  const w = Math.round(Math.min(maxW, Math.max(Math.min(FOCUS_PANEL_MIN_W, maxW), fp.w)));
+  const h = Math.round(Math.min(maxH, Math.max(Math.min(FOCUS_PANEL_MIN_H, maxH), fp.h)));
+  const maxX = Math.max(FOCUS_PANEL_MARGIN, vw - w - FOCUS_PANEL_MARGIN), minX = Math.min(FOCUS_PANEL_MARGIN, maxX);
+  const maxY = Math.max(FOCUS_PANEL_TOP, vh - h - FOCUS_PANEL_MARGIN), minY = Math.min(FOCUS_PANEL_TOP, maxY);
+  return { x: Math.round(Math.min(Math.max(minX, fp.x), maxX)), y: Math.round(Math.min(Math.max(minY, fp.y), maxY)), w, h };
+}
+function focusPanelDefaults(): FocusPanel {
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+  return clampFocusPanel({ x: FOCUS_PANEL_MARGIN, y: vh - FOCUS_PANEL_DEFAULT_H - FOCUS_PANEL_MARGIN, w: FOCUS_PANEL_DEFAULT_W, h: FOCUS_PANEL_DEFAULT_H });
+}
+function readFocusPanel(): FocusPanel {
+  try {
+    const v = JSON.parse(localStorage.getItem(FOCUS_PANEL_KEY) || 'null') as Record<string, unknown> | null;
+    if (v && typeof v === 'object' && [v.x, v.y, v.w, v.h].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+      return clampFocusPanel({ x: v.x as number, y: v.y as number, w: v.w as number, h: v.h as number });
+    }
+  } catch {}
+  return focusPanelDefaults();
+}
 const ATTACH_LIMIT = 25 * 1024 * 1024, ATTACH_TOTAL = 250 * 1024 * 1024;
 type PreviewTarget = { url: string; origin: string; host: string; initialRoute: string };
 type BrowserCaptureTrack = MediaStreamTrack & { cropTo?: (target: unknown) => Promise<void> };
@@ -356,6 +386,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const focusTargetRef = useRef(focusTarget); focusTargetRef.current = focusTarget;
   const focusModeRef = useRef(focusMode); focusModeRef.current = focusMode;
   const focusCollapsedRef = useRef(focusCollapsed); focusCollapsedRef.current = focusCollapsed;
+  const [focusPanel, setFocusPanelState] = useState<FocusPanel>(() => readFocusPanel());
+  const focusPanelRef = useRef(focusPanel); focusPanelRef.current = focusPanel;
+  const focusDragRef = useRef<{ kind: 'move' | 'resize'; id: number; startX: number; startY: number; start: FocusPanel } | null>(null);
+  const [panelDragging, setPanelDragging] = useState(false);
   const previewTargetRef = useRef(previewTarget); previewTargetRef.current = previewTarget;
   const previewRouteRef = useRef<string | null>(previewRoute); previewRouteRef.current = previewRoute;
   const pointingModeRef = useRef(pointingMode); pointingModeRef.current = pointingMode;
@@ -689,6 +723,39 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const collapseFocusPanel = () => {
     setFocusCollapsed(true);
     requestAnimationFrame(() => focusEdgeTab.current?.focus());
+  };
+  const applyFocusPanel = (fp: FocusPanel) => {
+    focusPanelRef.current = fp;
+    setFocusPanelState(fp);
+    try { localStorage.setItem(FOCUS_PANEL_KEY, JSON.stringify(fp)); } catch {}
+  };
+  useEffect(() => {
+    if (!focusMode) return;
+    const onResize = () => applyFocusPanel(clampFocusPanel(focusPanelRef.current));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [focusMode]);
+  const startFocusDrag = (kind: 'move' | 'resize', event: React.PointerEvent<HTMLElement>) => {
+    event.preventDefault();
+    focusDragRef.current = { kind, id: event.pointerId, startX: event.clientX, startY: event.clientY, start: focusPanelRef.current };
+    try { conversation.current?.setPointerCapture(event.pointerId); } catch {}
+    setPanelDragging(true);
+  };
+  const moveFocusDrag = (event: React.PointerEvent<HTMLElement>) => {
+    const drag = focusDragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
+    const next = drag.kind === 'move'
+      ? { ...drag.start, x: drag.start.x + dx, y: drag.start.y + dy }
+      : { ...drag.start, w: drag.start.w + dx, y: drag.start.y + dy, h: drag.start.h - dy };
+    applyFocusPanel(clampFocusPanel(next));
+  };
+  const endFocusDrag = (event: React.PointerEvent<HTMLElement>) => {
+    const drag = focusDragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    focusDragRef.current = null;
+    setPanelDragging(false);
+    try { if (conversation.current?.hasPointerCapture(event.pointerId)) conversation.current.releasePointerCapture(event.pointerId); } catch {}
   };
   const copyScriptSnippet = async () => {
     try {
@@ -1570,7 +1637,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   };
   const roomName = room?.folder?.replace(/[/]+$/, '').split('/').pop() || room?.folder || 'agent-room';
   const focusDocPath = doc ? (doc.startsWith('__received/') ? doc.split('/').slice(4).join('/') : doc) : null;
-  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
+  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '') + (panelDragging ? ' panel-dragging' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
     {((focusTarget === 'preview' && previewTarget) || (focusTarget === 'document' && doc)) && <div id="focus-bar" role="region" aria-label="Focus room bar">
       <span className="focus-brand">agent-room</span>
       <span className="focus-room" title={room?.folder ?? undefined}>{roomName} · {title}</span>
@@ -1690,11 +1757,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </div>
     {!!(room && input && !peek && !viewLayout && room.multi && !room.active && (room.brainstorm || room.workbench || room.research || (room.open?.length ?? 0) > 1)) && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}
     </div>
-    <div ref={conversation} id="left" className="next-conversation">
-    {focusMode && <div id="focus-panel-bar">
+    <div ref={conversation} id="left" className="next-conversation" style={focusMode ? { left: focusPanel.x, top: focusPanel.y, width: focusPanel.w, height: focusPanel.h, bottom: 'auto' } : undefined} onPointerMove={moveFocusDrag} onPointerUp={endFocusDrag} onPointerCancel={endFocusDrag}>
+    {focusMode && <div id="focus-panel-bar" onPointerDown={(event) => { if ((event.target as Element).closest('button')) return; startFocusDrag('move', event); }}>
       <span className="focus-panel-title">Room</span>
       <button type="button" id="focus-collapse" title="Collapse room panel to edge tab" onClick={collapseFocusPanel}>— Collapse</button>
     </div>}
+    {focusMode && <div id="focus-panel-resize" title="Drag to resize" onPointerDown={(event) => startFocusDrag('resize', event)} />}
     <div id="tabs" role="tablist" aria-label="Conversation tabs">
       {!(peek ? peek.kind === 'workbench' : room?.workbench) && <button type="button" role="tab" id="tab-talk" className={'tab' + (tab === 'discussion' ? ' on' : '')} aria-selected={tab === 'discussion'} onClick={() => { tabRef.current = 'discussion'; setTab('discussion'); }}>Discussion</button>}
       {!(peek ? peek.kind === 'research' : room?.research) && <button type="button" role="tab" id="tab-work" className={'tab' + (tab === 'worker' ? ' on' : '') + (workerNews ? ' news' : '')} aria-label={workerNews ? 'Worker · new' : 'Worker'} aria-selected={tab === 'worker'} onClick={() => { tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); refreshWorker(); }}>Worker{working ? ' …' : ''}</button>}

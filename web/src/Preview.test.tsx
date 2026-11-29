@@ -94,6 +94,100 @@ it('switches Focus mode on/off without remounting the iframe and collapses/reope
   expect(screen.getByTitle('App preview frame')).toBe(frameBefore);
 });
 
+it('moves and resizes the floating panel, clamps it to the viewport, and persists it', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+
+  const left = document.querySelector('#left') as HTMLElement;
+  Object.assign(left, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
+  const bar = document.querySelector('#focus-panel-bar') as HTMLElement;
+  const handle = document.querySelector('#focus-panel-resize') as HTMLElement;
+  const geom = () => ({ x: parseInt(left.style.left, 10), y: parseInt(left.style.top, 10), w: parseInt(left.style.width, 10), h: parseInt(left.style.height, 10) });
+  const saved = () => JSON.parse(localStorage.getItem('agent-room:focus-panel')!);
+  const pointer = (type: string, el: HTMLElement, x: number, y: number) => {
+    const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    fireEvent(el, event);
+  };
+
+  // Default geometry sits below the 34px focus bar and left/bottom by the 16px margin.
+  const initial = geom();
+  expect(initial.x).toBe(16);
+  expect(initial.w).toBe(440);
+  expect(initial.h).toBe(560);
+  expect(initial.y).toBeGreaterThanOrEqual(50);
+
+  // Collapsing must not move the panel (the Collapse button is not a drag start).
+  const before = geom();
+  fireEvent.click(screen.getByTitle('Collapse room panel to edge tab'));
+  fireEvent.click(screen.getByRole('button', { name: /Reopen room panel/ }));
+  expect(geom()).toEqual(before);
+
+  // Dragging by the header bar moves the panel and shields the iframe.
+  pointer('pointerdown', bar, 200, 120);
+  expect(document.querySelector('main.app')?.classList.contains('panel-dragging')).toBe(true);
+  pointer('pointermove', left, 260, 100);
+  pointer('pointerup', left, 260, 100);
+  expect(document.querySelector('main.app')?.classList.contains('panel-dragging')).toBe(false);
+  const moved = geom();
+  expect(moved.x).toBe(initial.x + 60);
+  expect(moved.y).toBe(initial.y - 20);
+  expect(saved()).toEqual(moved);
+
+  // Resizing by the corner handle grows the panel (the handle sits top-right, anchored bottom-left).
+  pointer('pointerdown', handle, 500, 500);
+  pointer('pointermove', left, 560, 420);
+  pointer('pointerup', left, 560, 420);
+  const resized = geom();
+  expect(resized.w).toBe(moved.w + 60);
+  expect(resized.h).toBe(moved.h + 80);
+  expect(saved()).toEqual(resized);
+
+  // A viewport smaller than the minimum size takes precedence, keeping the header reachable.
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 200 });
+  act(() => window.dispatchEvent(new Event('resize')));
+  const tiny = geom();
+  expect(tiny.w).toBeLessThan(260);
+  expect(tiny.w).toBe(200 - 32);
+  expect(tiny.x).toBe(16);
+  expect(tiny.y).toBeGreaterThanOrEqual(50);
+  expect(saved()).toEqual(tiny);
+
+  // Restore the viewport so later tests see the default 1024×768.
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+});
+
+it('drags the floating panel in Document focus mode too', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset({ doc: 'notes.md' });
+  fireEvent.click(screen.getByRole('button', { name: 'Document' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+  expect(document.querySelector('main.app')?.classList.contains('focus-document')).toBe(true);
+
+  const left = document.querySelector('#left') as HTMLElement;
+  Object.assign(left, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
+  const bar = document.querySelector('#focus-panel-bar') as HTMLElement;
+  const geom = () => ({ x: parseInt(left.style.left, 10), y: parseInt(left.style.top, 10) });
+  const before = geom();
+  const dispatch = (type: string, el: HTMLElement, x: number, y: number) => {
+    const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    fireEvent(el, event);
+  };
+  dispatch('pointerdown', bar, 100, 100);
+  dispatch('pointermove', left, 140, 70);
+  dispatch('pointerup', left, 140, 70);
+  const after = geom();
+  expect(after.x).toBe(before.x + 40);
+  expect(after.y).toBe(before.y - 30);
+});
+
 it('accepts route updates only from the configured app origin and active preview frame', () => {
   render(<App version="one" refresh={() => {}} />);
   reset();
