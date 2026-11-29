@@ -40,8 +40,8 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
 #tab-explorer.peeking::after { content: ' ●'; color: #f59e0b; }
 #files > section, #files { min-width: 0; }
 #files details > summary { cursor: pointer; }
-#document { min-height: 0; }
-#docpane { display: flex; flex-direction: column; }
+#document { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+#docpane { grid-row: 2; display: flex; flex-direction: column; }
 #docpane iframe { flex: 1; min-height: 0; }
 #siblings button.shown { font-weight: 600; }
 /* Services. */
