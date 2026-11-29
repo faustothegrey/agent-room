@@ -47,6 +47,13 @@ it('keeps normal layout as default, validates preview URLs, and shows the exact 
   const frame = screen.getByTitle('App preview frame') as HTMLIFrameElement;
   expect(frame.getAttribute('src')).toBe('http://localhost:3000/');
   expect(localStorage.getItem('agent-room:preview-url:/room/ScienceClick2')).toBe('http://localhost:3000/');
+
+  // Clicking Load again on the same URL forces the iframe to reload (e.g. after the dev server starts).
+  const srcSpy = vi.spyOn(frame, 'src', 'set');
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  expect(srcSpy).toHaveBeenCalledWith('http://localhost:3000/');
+  expect(screen.getByTitle('App preview frame')).toBe(frame);
+  srcSpy.mockRestore();
 });
 
 it('switches Focus mode on/off without remounting the iframe and collapses/reopens the panel', () => {

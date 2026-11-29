@@ -632,8 +632,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if (pointingModeRef.current) cancelPreviewPoint(true);
     setPreviewError(null);
     setPreviewInput(parsed.url);
-    if (previewTargetRef.current?.url !== parsed.url) { previewRouteRef.current = null; setPreviewRoute(null); }
+    const sameUrl = previewTargetRef.current?.url === parsed.url;
+    previewRouteRef.current = null;
+    setPreviewRoute(null);
     setPreviewTarget(parsed);
+    if (sameUrl && previewFrame.current) previewFrame.current.src = parsed.url;
     if (room?.folder) { try { localStorage.setItem(previewUrlKey(room.folder), parsed.url); } catch {} }
     return parsed;
   };
