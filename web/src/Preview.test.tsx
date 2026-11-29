@@ -13,6 +13,29 @@ class Source {
 const room = { folder: '/room/ScienceClick2', active: 'discussions/add-hint-button', started: true };
 const reset = (extra: object = {}) => Source.current.send({ type: 'reset', room, input: true, messages: [], doc: null, peek: null, ...extra });
 
+const pointerDown = (el: HTMLElement, x: number, y: number) => { const e = new MouseEvent('pointerdown', { bubbles: true, clientX: x, clientY: y }); Object.defineProperty(e, 'pointerId', { value: 1 }); fireEvent(el, e); };
+const pointerDrag = (target: HTMLElement, x: number, y: number) => { const e = new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y }); Object.defineProperty(e, 'pointerId', { value: 1 }); fireEvent(target, e); };
+const pointerUp = (target: HTMLElement, x: number, y: number) => { const e = new MouseEvent('pointerup', { bubbles: true, clientX: x, clientY: y }); Object.defineProperty(e, 'pointerId', { value: 1 }); fireEvent(target, e); };
+// Render into preview Focus mode with an optional seeded panel geometry, and return the panel,
+// its resize handle, and a geometry reader.
+function enterPreviewFocus(seed?: { x: number; y: number; w: number; h: number }) {
+  if (seed) localStorage.setItem('agent-room:focus-panel', JSON.stringify(seed));
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+  const left = document.querySelector('#left') as HTMLElement;
+  Object.assign(left, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
+  const handle = document.querySelector('#focus-panel-resize') as HTMLElement;
+  const geom = () => ({
+    x: parseInt(left.style.left, 10), y: parseInt(left.style.top, 10),
+    w: parseInt(left.style.width, 10), h: parseInt(left.style.height, 10),
+  });
+  return { left, handle, geom };
+}
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -186,6 +209,65 @@ it('drags the floating panel in Document focus mode too', () => {
   const after = geom();
   expect(after.x).toBe(before.x + 40);
   expect(after.y).toBe(before.y - 30);
+});
+
+it('keeps the bottom-left anchor when resizing below the minimum height', () => {
+  const { left, handle, geom } = enterPreviewFocus({ x: 16, y: 100, w: 300, h: 300 });
+  const bottom = 100 + 300; // left edge stays 16; bottom edge stays 400
+  pointerDown(handle, 0, 0);
+  pointerDrag(left, 0, 900); // drag the handle far down: shrink height well below the minimum
+  pointerUp(left, 0, 900);
+  const g = geom();
+  expect(g.x).toBe(16);               // left anchored
+  expect(g.h).toBe(180);              // clamped to the minimum height
+  expect(g.y + g.h).toBe(bottom);     // bottom anchored (not slid down)
+});
+
+it('keeps the bottom-left anchor when growing past the top edge', () => {
+  const { left, handle, geom } = enterPreviewFocus({ x: 16, y: 100, w: 300, h: 300 });
+  const bottom = 100 + 300;
+  pointerDown(handle, 0, 0);
+  pointerDrag(left, 0, -10000); // drag the handle far up: grow height past the top edge
+  pointerUp(left, 0, -10000);
+  const g = geom();
+  expect(g.x).toBe(16);
+  expect(g.y).toBe(50);               // top clamped to FOCUS_PANEL_TOP
+  expect(g.y + g.h).toBe(bottom);     // bottom anchored (not pushed down)
+});
+
+it('keeps the bottom-left anchor when growing past the right edge', () => {
+  const { left, handle, geom } = enterPreviewFocus({ x: 16, y: 100, w: 300, h: 300 });
+  const bottom = 100 + 300;
+  pointerDown(handle, 0, 0);
+  pointerDrag(left, 10000, 0); // drag the handle far right: grow width past the right edge
+  pointerUp(left, 10000, 0);
+  const g = geom();
+  expect(g.x).toBe(16);                       // left anchored (not slid left)
+  expect(g.x + g.w).toBe(1024 - 16);          // right edge clamped to viewport minus margin
+  expect(g.y + g.h).toBe(bottom);             // bottom anchored
+});
+
+it('re-clamps the panel when entering Focus mode after the window shrank outside Focus', () => {
+  localStorage.setItem('agent-room:focus-panel', JSON.stringify({ x: 16, y: 100, w: 900, h: 600 }));
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  // The window shrinks while Focus mode is off (no resize listener), leaving a stale off-screen geometry.
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 500 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 400 });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+  const left = document.querySelector('#left') as HTMLElement;
+  const g = { x: parseInt(left.style.left, 10), y: parseInt(left.style.top, 10), w: parseInt(left.style.width, 10), h: parseInt(left.style.height, 10) };
+  expect(g.x).toBe(16);
+  expect(g.y).toBe(50);
+  expect(g.w).toBe(500 - 32);
+  expect(g.h).toBe(400 - 50 - 16);
+  expect(g.x + g.w).toBeLessThanOrEqual(500);
+  expect(g.y + g.h).toBeLessThanOrEqual(400);
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
 });
 
 it('accepts route updates only from the configured app origin and active preview frame', () => {

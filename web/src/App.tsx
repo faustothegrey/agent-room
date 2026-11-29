@@ -80,6 +80,17 @@ function clampFocusPanel(fp: FocusPanel): FocusPanel {
   const maxY = Math.max(FOCUS_PANEL_TOP, vh - h - FOCUS_PANEL_MARGIN), minY = Math.min(FOCUS_PANEL_TOP, maxY);
   return { x: Math.round(Math.min(Math.max(minX, fp.x), maxX)), y: Math.round(Math.min(Math.max(minY, fp.y), maxY)), w, h };
 }
+// Resize from the top-right handle: keep the bottom-left corner (left, bottom) fixed while the
+// right/top edges follow the pointer, and clamp the size so the anchored corner never moves.
+function clampFocusResize(start: FocusPanel, dx: number, dy: number): FocusPanel {
+  const vw = window.innerWidth;
+  const left = start.x, bottom = start.y + start.h;
+  const maxW = vw - FOCUS_PANEL_MARGIN - left, minW = Math.min(FOCUS_PANEL_MIN_W, maxW);
+  const w = Math.round(Math.min(maxW, Math.max(minW, start.w + dx)));
+  const maxH = bottom - FOCUS_PANEL_TOP, minH = Math.min(FOCUS_PANEL_MIN_H, maxH);
+  const h = Math.round(Math.min(maxH, Math.max(minH, start.h - dy)));
+  return { x: left, y: bottom - h, w, h };
+}
 function focusPanelDefaults(): FocusPanel {
   const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
   return clampFocusPanel({ x: FOCUS_PANEL_MARGIN, y: vh - FOCUS_PANEL_DEFAULT_H - FOCUS_PANEL_MARGIN, w: FOCUS_PANEL_DEFAULT_W, h: FOCUS_PANEL_DEFAULT_H });
@@ -731,6 +742,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   };
   useEffect(() => {
     if (!focusMode) return;
+    applyFocusPanel(clampFocusPanel(focusPanelRef.current));
     const onResize = () => applyFocusPanel(clampFocusPanel(focusPanelRef.current));
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -745,10 +757,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const drag = focusDragRef.current;
     if (!drag || drag.id !== event.pointerId) return;
     const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
-    const next = drag.kind === 'move'
-      ? { ...drag.start, x: drag.start.x + dx, y: drag.start.y + dy }
-      : { ...drag.start, w: drag.start.w + dx, y: drag.start.y + dy, h: drag.start.h - dy };
-    applyFocusPanel(clampFocusPanel(next));
+    applyFocusPanel(drag.kind === 'move'
+      ? clampFocusPanel({ ...drag.start, x: drag.start.x + dx, y: drag.start.y + dy })
+      : clampFocusResize(drag.start, dx, dy));
   };
   const endFocusDrag = (event: React.PointerEvent<HTMLElement>) => {
     const drag = focusDragRef.current;
