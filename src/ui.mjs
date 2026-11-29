@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -443,11 +443,14 @@ function wire(ctx) {
     return queueWork(ctx, text);
   };
   // `researchKind`: the Deep / Theoretical choice sent with a new research board's first message.
-  ctx.screen.say = (line, confirmed, researchKind) => {
-    if (!line.trim().startsWith('/')) { autoDevInput(ctx, 'you sent a message'); chooseResearchKind(ctx, researchKind); }
+  ctx.screen.say = (line, confirmed, researchKind, staged) => {
+    if (!line.trim().startsWith('/')) {
+      autoDevInput(ctx, 'you sent a message');
+      if (!staged) chooseResearchKind(ctx, researchKind);
+    }
     // Quit room closes every discussion open in this folder.
     if (line.trim() === '/quit') for (const c of siblings(ctx)) if (c !== ctx) c.say?.('/quit');
-    return ctx.say(line, confirmed);
+    return ctx.say(line, confirmed, staged && { ...staged, researchKind });
   };
   ctx.screen.newRoom = (body) => newRoom(ctx, body);
   ctx.screen.listRooms = async () => listRooms(ctx);
@@ -949,7 +952,11 @@ function removedHint(command, name) {
   return `/${command} is now /resume ${n} (it continues where the sprint stopped, or starts from its handoff if it was never saved), or /fresh ${n} to start new sessions from its handoff.`;
 }
 
-export async function handleLine(line, ctx) {
+export async function handleLine(line, ctx, staged) {
+  if (staged) {
+    try { return await handleMessage(line, ctx, staged); }
+    finally { rmSync(staged.folder, { recursive: true, force: true }); }
+  }
   if (!line) return;
   if (line === '/docs') return showDocs(ctx);
   // Commands that were removed: a hint, rather than a message to the agents.
@@ -1006,13 +1013,26 @@ export async function handleLine(line, ctx) {
     return note(ctx, `${ctx.usage.usageReport({ totals: ctx.totals, agents: [...ctx.room.agents, ctx.worker], quota })}\n`);
   }
   if (ctx.state.workbench) return sendWorkbenchInstruction(ctx, line);
+  return handleMessage(line, ctx);
+}
+
+async function handleMessage(line, ctx, staged) {
+  if (staged && ctx.state.workbench) return note(ctx, `✗ Attachments are unavailable on workbenches. Your message was not sent:\n\n${line}\n`, true);
   autoDevInput(ctx, 'you sent a message');
   // The session's first message opens its discussion, unless it names an unknown agent (runRound
   // then refuses it, and nothing is created).
   const to = /^@(\w[\w-]*)/.exec(line)?.[1].toLowerCase();
   const known = !to || ctx.room.agents.some((a) => a.name.toLowerCase() === to);
-  if (known) ctx.agentsStarted = true;
-  if (known && !ctx.logPath && !(await openBoard(ctx, line))) return;
+  if (known) {
+    ctx.agentsStarted = true;
+    if (staged) chooseResearchKind(ctx, staged.researchKind);
+    const newBoard = !ctx.board;
+    if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) return;
+    if (staged && !newBoard) {
+      try { line = staged.placeIn(join(ctx.board.dir, 'files')); }
+      catch (err) { return note(ctx, `✗ Couldn't save the attachments: ${err.message}\nYour message was not sent. Here it is, to send again:\n\n${line}\n`, true); }
+    }
+  }
   return runRound(line, ctx);
 }
 

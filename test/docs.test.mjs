@@ -629,8 +629,8 @@ test('if any attachment fails to save, or the message is not taken, nothing is s
     const res = await postFrom(r, '/__say', { text: 'hi', files: [{ name: 'x.txt', data: b64('x') }] });
     assert.equal(res.status, 409);
     assert.deepEqual(readdirSync(refused.files), []);
-    // A brainstorm, a discussion not started yet, or a command: refused before anything is saved.
-    for (const [room, text] of [[{ active: null, brainstorm: true }, 'hi'], [{ active: null, brainstorm: false }, 'hi'], [refused.screen.room, '/summary']]) {
+    // Workbenches and commands are refused before the attachment is offered.
+    for (const [room, text] of [[{ active: null, workbench: true }, 'hi'], [refused.screen.room, '/summary']]) {
       refused.screen.room = room;
       assert.notEqual((await postFrom(r, '/__say', { text, files: [{ name: 'y.txt', data: b64('y') }] })).status, 204);
     }
@@ -655,11 +655,6 @@ test('a brainstorm message with attachments saves into brainstorms/<name>/files/
     assert.deepEqual(said, ['look\n\nAttached: files/sketch.png, files/sketch-2.png']);
     assert.equal(readFileSync(join(files, 'sketch.png'), 'utf8'), 'img1');
     assert.equal(readFileSync(join(files, 'sketch-2.png'), 'utf8'), 'img2');
-    // Without a started folder, attachments are still refused.
-    screen.room = { active: null, brainstorm: true };
-    const refused = await postFrom(s, '/__say', { text: 'early', files: [{ name: 'a.txt', data: b64('A') }] });
-    assert.equal(refused.status, 409);
-    assert.match(await refused.text(), /started sprint or brainstorm.*Nothing was sent/);
   } finally {
     s.close();
   }

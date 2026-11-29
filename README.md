@@ -202,14 +202,16 @@ worker's, as their panels list them ("<provider> default" for CLI default).
   sprint, 20 in a brainstorm, and on a research board 30 when it is Deep and 6 otherwise; one lap
   is each selected agent speaking once).
   Passes are hidden in the chat and retained in the transcript. Replies appear when complete.
-  **📎 Attach** (under the message box, in sprints and brainstorms; a new one
-  allows it after its first message) adds files of any type to your next message; each waits
-  there, removable with ✕. Sending saves them into the sprint's or brainstorm's `files/` folder (created if
+  **📎 Attach** (under the message box in sprints, brainstorms, and research boards) adds files
+  of any type to your next message, including the first. Each file waits there, removable with ✕.
+  You can send files alone. For a first message with only files, the title is based on their names.
+  Sending saves them into the board's `files/` folder (created if
   missing; a taken name becomes `name-2.ext`, `name-3.ext`, …, never overwritten) and appends
   their paths to the message, e.g. `Attached: files/sketch.png`, for the agents and the
-  transcript. Each file can be at most 25 MB, and 250 MB together per message. If any file can't
-  be saved, nothing is sent and nothing stays saved: the text and attachments stay in the box,
-  with the error. Attaching alone never starts a turn; there is no drag-and-drop or paste.
+  transcript. Each file can be at most 25 MB, and 250 MB together per message. Upload and
+  validation errors leave the text and attachments in the box. If the board folder or transcript
+  can't be created after upload, the room discards the files and names them in the retry note.
+  Attaching alone never starts a turn. Use the file picker to add files.
 - **Worker:** send implementation instructions to a separate agent. It receives only the
   instructions in this tab and remembers its earlier worker turns; it does not receive the
   Discussion chat. Supply the relevant file paths and decisions yourself. Once a sprint is

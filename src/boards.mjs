@@ -372,7 +372,9 @@ function createSessionFile(dir, text, now = new Date()) {
 // The first message of the session, before the agents see it: for a new discussion, a title from
 // Claude (no tools) and the folder named after it; then the transcript, holding everything said
 // so far. Returns false (the message is not sent) if the folder or transcript can't be created.
-async function openBoard(ctx, line) {
+async function openBoard(ctx, line, stagedFolder) {
+  const researchKind = ctx.state.researchKind;
+  let movedFiles;
   const now = new Date();
   const brainstorm = !!ctx.state.brainstorm, workbench = !!ctx.state.workbench, research = !!ctx.state.research;
   const kind = brainstorm ? 'brainstorm' : workbench ? 'workbench' : research ? 'research board' : 'sprint';
@@ -402,8 +404,13 @@ async function openBoard(ctx, line) {
         const parent = join(ctx.cwd, brainstorm ? BRAINSTORMS : 'discussions');
         const name = createBoardFolder(parent, title, now, takenElsewhere(ctx.cwd, brainstorm));
         const dir = join(parent, name);
+        if (stagedFolder) {
+          const files = join(dir, 'files');
+          renameSync(stagedFolder, files);
+          movedFiles = files;
+        }
         if (workbench) writeFileSync(join(dir, WORKBENCH_MARKER), 'workbench\n');
-        if (research) writeFileSync(join(dir, RESEARCH_MARKER), researchMarker(ctx.state.researchKind));
+        if (research) writeFileSync(join(dir, RESEARCH_MARKER), researchMarker(researchKind));
         ctx.board = { name, dir, title: title ?? `${kindCap} — ${when(now)}`, continued: false };
         log(ctx, how);
       }
@@ -413,7 +420,9 @@ async function openBoard(ctx, line) {
       ctx.pendingLog = '';
       ctx.previous = null; // the "← back to …" link lasts until this discussion starts
     } catch (err) {
-      note(ctx, `✗ Couldn't create the ${kind}'s folder or transcript: ${err.message}\nYour message was not sent${workbench ? ' to the worker' : ' to the agents'}. Here it is, to send again:\n\n${line}\n`, true);
+      if (movedFiles) rmSync(movedFiles, { recursive: true, force: true });
+      const dropped = stagedFolder ? ' The files listed below were dropped.' : '';
+      note(ctx, `✗ Couldn't create the ${kind}'s folder or transcript: ${err.message}\nYour message was not sent${workbench ? ' to the worker' : ' to the agents'}.${dropped} Here it is, to send again:\n\n${line}\n`, true);
       return false;
     }
     ctx.state.briefing = workbench ? null : briefing(ctx);
