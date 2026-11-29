@@ -1,5 +1,5 @@
 // Screen HTTP routes. The facade supplies the current page and reloadable helpers.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { extname, join } from 'node:path';
 import { handleShell, ownHost } from './host-shell.mjs';
@@ -45,14 +45,19 @@ function saveAttachments(folder, files) {
     if (data.length > ATTACH_LIMIT) throw new Error(`${name} is over 25 MB.`);
     return { name, data };
   });
+  return writeAttachments(folder, blobs, ({ data }, path) => writeFileSync(path, data, { flag: 'wx' }));
+}
+
+function writeAttachments(folder, files, write) {
   const saved = [];
   try {
     mkdirSync(folder, { recursive: true });
-    for (const { name, data } of blobs) {
+    for (const file of files) {
+      const { name } = file;
       const ext = extname(name), stem = name.slice(0, name.length - ext.length);
       for (let n = 1; ; n++) {
         const candidate = n === 1 ? name : `${stem}-${n}${ext}`;
-        try { writeFileSync(join(folder, candidate), data, { flag: 'wx' }); saved.push(candidate); break; } catch (err) {
+        try { write(file, join(folder, candidate)); saved.push(candidate); break; } catch (err) {
           if (err.code === 'EEXIST') continue;
           try { rmSync(join(folder, candidate), { force: true }); } catch {} // created by this call, partly written
           throw err;
@@ -65,6 +70,7 @@ function saveAttachments(folder, files) {
   }
   return saved;
 }
+const attachmentLine = (text, names) => (text ? text + '\n\n' : '') + 'Attached: ' + names.map((name) => 'files/' + name).join(', ');
 const removeAttachments = (folder, names) => { for (const f of names) rmSync(join(folder, f), { force: true }); };
 
 function readJson(req, limit = 100_000) {
@@ -274,27 +280,40 @@ function handleScreen(req, res, url, dir, screen) {
       if (screen.peek && (files || !body.text.trim().startsWith('/'))) return send(409, 'text/plain; charset=utf-8', 'Read-only: you are peeking at a closed board. Click Back to return to the active board first.');
       // While another node's line is open in View, it is read-only: only these commands pass.
       if (screen.isViewing?.(req.headers['x-view-client']) && !VIEW_COMMANDS.includes(body.text.trim())) return send(409, 'text/plain; charset=utf-8', `Read-only: you are viewing a received line. Go back to this node's line first.`);
-      if (files) return sayWithFiles(body.text.trim(), files, body.confirmed === true);
+      if (files) return sayWithFiles(body.text.trim(), files, body.confirmed === true, body.researchKind);
       const warning = screen.say(body.text.trim(), body.confirmed === true, body.researchKind);
       if (typeof warning === 'string') return send(409, 'text/plain; charset=utf-8', warning);
       send(204, 'text/plain', '');
     });
     return true;
   }
-  // A message with attachments: every file is saved into the discussion's or brainstorm's files/ first, and their
-  // paths are appended to the text; if any save fails, or the message isn't taken, nothing stays saved.
-  function sayWithFiles(text, files, confirmed) {
+  // The board may still need a title and folder. Give each queued send its own staging folder.
+  function sayWithFiles(text, files, confirmed, researchKind) {
     const fail = (status, message) => send(status, 'text/plain; charset=utf-8', message + ' Nothing was sent.');
-    const active = screen.room?.active;
-    if (!active) return fail(409, 'Attachments need a started sprint or brainstorm.');
+    if (screen.room?.workbench) return fail(409, 'Attachments are unavailable on workbenches.');
     if (text.startsWith('/')) return fail(400, 'Attachments go with a message, not a command.');
-    const folder = join(dir, active, 'files');
-    let saved;
-    try { saved = saveAttachments(folder, files); } catch (err) { return fail(/over 25 MB/.test(err.message) ? 413 : 400, `Couldn't save the attachments: ${err.message}`); }
-    const line = (text ? text + '\n\n' : '') + 'Attached: ' + saved.map((f) => 'files/' + f).join(', ');
+    const active = screen.room?.active;
+    let folder, saved;
+    try {
+      folder = active ? join(dir, active, 'files') : mkdtempSync(join(dir, '.agent-room-attachments-'));
+      saved = saveAttachments(folder, files);
+    } catch (err) {
+      if (folder && !active) rmSync(folder, { recursive: true, force: true });
+      return fail(/over 25 MB/.test(err.message) ? 413 : 400, `Couldn't save the attachments: ${err.message}`);
+    }
+    const staged = active ? undefined : {
+      folder,
+      // Another queued message may have created the board before this send runs.
+      placeIn: (destination) => attachmentLine(text, writeAttachments(destination, saved.map((name) => ({ name })),
+        ({ name }, path) => copyFileSync(join(folder, name), path, constants.COPYFILE_EXCL))),
+    };
     let warning;
-    try { warning = screen.say(line, confirmed); } catch (err) { warning = err.message; }
-    if (typeof warning === 'string') { removeAttachments(folder, saved); return fail(409, warning); }
+    try { warning = screen.say(attachmentLine(text, saved), confirmed, researchKind, staged); } catch (err) { warning = err.message; }
+    if (typeof warning === 'string') {
+      if (staged) rmSync(folder, { recursive: true, force: true });
+      else removeAttachments(folder, saved);
+      return fail(409, warning);
+    }
     send(204, 'text/plain', '');
   }
   if (url.pathname !== '/__events') return false;

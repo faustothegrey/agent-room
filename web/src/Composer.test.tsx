@@ -35,10 +35,12 @@ it('sends Enter, preserves Shift+Enter and passes @names and slash commands to t
   expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ text: '/usage' });
 });
 
-it('hides the composer in terminal mode and disables attachments until a board starts', () => {
+it('hides the composer in terminal mode and enables attachments before the first message', () => {
   setup(false); expect(screen.queryByRole('textbox', { name: 'Message to the agents' })).toBeNull();
-  Source.current.send({ type: 'reset', input: true, room: { ...room, active: null }, messages: [] });
-  expect((screen.getByRole('button', { name: '📎 Attach' }) as HTMLButtonElement).disabled).toBe(true);
+  for (const kind of [{}, { brainstorm: true }, { research: true }]) {
+    Source.current.send({ type: 'reset', input: true, room: { ...room, active: null, ...kind }, messages: [] });
+    expect((screen.getByRole('button', { name: '📎 Attach' }) as HTMLButtonElement).disabled).toBe(false);
+  }
   Source.current.send({ type: 'room', room });
   expect((screen.getByRole('button', { name: '📎 Attach' }) as HTMLButtonElement).disabled).toBe(false);
 });
@@ -164,6 +166,7 @@ it('sends brainstorm attachments using the same payload as discussion attachment
 it('does not send normal messages or attachments while peeking but permits commands', async () => {
   fetchMock.mockResolvedValue(reply(204)); setup(); const user = userEvent.setup();
   Source.current.send({ type: 'reset', input: true, room, messages: [], peek: { name: 'closed' } });
+  expect((screen.getByRole('button', { name: '📎 Attach' }) as HTMLButtonElement).disabled).toBe(true);
   const box = screen.getByRole('textbox', { name: 'Message to the agents' }) as HTMLTextAreaElement;
   await user.type(box, 'wrong board{Enter}'); expect(fetchMock.mock.calls.filter(([url]) => url === '__say')).toHaveLength(0);
   await user.clear(box); await user.type(box, '/peek{Enter}');

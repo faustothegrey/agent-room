@@ -201,6 +201,113 @@ test('the first message creates the discussion (titled by Claude) and its transc
   assert.match(ctx.logPath, new RegExp(`discussions/${name}/transcripts/session-.*\\.md$`));
 });
 
+// Send through the HTTP route and the screen's wiring, with an explicit queue so the test
+// can choose when each board's first message is handled.
+async function firstAttachmentSender(ctx) {
+  const { createServer } = await import('node:http');
+  const { reloaded } = await import('../src/ui.mjs');
+  const queued = [];
+  ctx.say = (line, _confirmed, staged) => { queued.push({ line, staged }); };
+  await reloaded(ctx);
+  return async (text, data, researchKind) => {
+    const server = createServer((req, res) => ctx.docs.handle(req, res, ctx.cwd, ctx.screen));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const response = await fetch(origin + '/__say', {
+        method: 'POST', headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ text, researchKind, files: [{ name: 'notes.txt', data: Buffer.from(data).toString('base64') }] }),
+      });
+      assert.equal(response.status, 204, await response.text());
+      const { line, staged } = queued.shift();
+      return { line, staged, run: () => handleLine(line, ctx, staged) };
+    } finally {
+      server.close();
+    }
+  };
+}
+
+test('a file-only first message titles a research board, keeps its kind, and delivers the file before the first turn', async () => {
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const { RESEARCH_MARKER } = await import('../src/ui.mjs');
+  const ctx = await freshSession([], async (line) => {
+    assert.equal(line, 'Attached: files/notes.txt');
+    return { title: 'Notes' };
+  });
+  ctx.state.research = true;
+  let sawFile = false;
+  ctx.room.agents[0].turn = async () => {
+    sawFile = readFileSync(join(ctx.board.dir, 'files', 'notes.txt'), 'utf8') === 'research notes';
+    return 'PASS';
+  };
+  const send = await firstAttachmentSender(ctx);
+  const message = await send('', 'research notes', { deep: true, theoretical: true });
+  assert.equal(dirname(message.staged.folder), ctx.cwd);
+  await message.run();
+  assert.equal(sawFile, true);
+  assert.equal(ctx.board.title, 'Notes');
+  assert.equal(readFileSync(join(ctx.board.dir, RESEARCH_MARKER), 'utf8'), 'research deep theoretical\n');
+  assert.match(readFileSync(ctx.logPath, 'utf8'), /Attached: files\/notes\.txt/);
+  assert.equal(existsSync(message.staged.folder), false);
+});
+
+test('a rejected first attachment send leaves no staged files after an unknown agent, folder failure, or transcript failure', async () => {
+  const { existsSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  for (const failure of ['unknown agent', 'folder', 'transcript']) {
+    const ctx = await freshSession([], async () => ({ title: 'Notes' }));
+    const events = [];
+    ctx.docs = { ...ctx.docs, broadcast: (_screen, event) => events.push(event) };
+    const send = await firstAttachmentSender(ctx);
+    if (failure === 'folder') {
+      ctx.state.brainstorm = true;
+      writeFileSync(join(ctx.cwd, 'brainstorms'), '');
+    }
+    // Force createSessionFile to fail after the new folder and its files have been placed.
+    if (failure === 'transcript') {
+      Object.defineProperty(ctx, 'board', {
+        get() { return undefined; },
+        set(board) {
+          writeFileSync(join(board.dir, 'transcripts'), '');
+          Object.defineProperty(this, 'board', { value: board, writable: true });
+        },
+        configurable: true,
+      });
+    }
+    const message = await send(failure === 'unknown agent' ? '@nobody hi' : 'hi', 'discarded');
+    await message.run();
+    assert.equal(existsSync(message.staged.folder), false, failure);
+    assert.equal(ctx.logPath, undefined, failure);
+    if (ctx.board) assert.equal(existsSync(join(ctx.board.dir, 'files')), false);
+    if (failure !== 'unknown agent') assert.ok(events.some((event) => event.error && event.text.includes('to send again') && event.text.includes('Attached: files/notes.txt')));
+  }
+});
+
+test('two new boards in the same checkout can start concurrently with different files of the same name', async () => {
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  let titles = 0, release;
+  const bothNaming = new Promise((resolve) => { release = resolve; });
+  const suggestTitle = async () => {
+    if (++titles === 2) release();
+    await bothNaming;
+    return { title: 'Notes' };
+  };
+  const [first, second] = await Promise.all([freshSession([], suggestTitle), freshSession([], suggestTitle)]);
+  second.cwd = first.cwd;
+  second.state.brainstorm = true;
+  const [sendFirst, sendSecond] = await Promise.all([firstAttachmentSender(first), firstAttachmentSender(second)]);
+  const [one, two] = await Promise.all([sendFirst('first', 'one'), sendSecond('second', 'two')]);
+  assert.notEqual(one.staged.folder, two.staged.folder);
+  await Promise.all([one.run(), two.run()]);
+  assert.notEqual(first.board.dir, second.board.dir);
+  assert.equal(readFileSync(join(first.board.dir, 'files', 'notes.txt'), 'utf8'), 'one');
+  assert.equal(readFileSync(join(second.board.dir, 'files', 'notes.txt'), 'utf8'), 'two');
+  assert.equal(existsSync(one.staged.folder), false);
+  assert.equal(existsSync(two.staged.folder), false);
+});
+
 test('if the title fails, the folder is named after the date and time; an unknown @name creates nothing', async () => {
   const { readdirSync } = await import('node:fs');
   const ctx = await freshSession([], async () => { throw new Error('timed out'); });
