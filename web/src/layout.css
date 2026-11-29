@@ -78,7 +78,11 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
 #focus-bar .focus-room { color: #9aa0aa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28%; }
 #focus-bar .focus-route { flex: 1; min-width: 0; color: #cfd3da; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #focus-toggle { border-color: #f5c542; }
-#focus-panel-bar { display: flex; align-items: center; justify-content: space-between; padding: .3rem .65rem; background: #262a33; border-bottom: 1px solid #3a3f4b; font-size: .78rem; color: #9aa0aa; }
+#focus-panel-bar { display: flex; align-items: center; justify-content: space-between; padding: .3rem 1.45rem .3rem .65rem; background: #262a33; border-bottom: 1px solid #3a3f4b; font-size: .78rem; color: #9aa0aa; cursor: grab; touch-action: none; user-select: none; }
+#focus-panel-bar:active { cursor: grabbing; }
+#focus-panel-bar button { cursor: pointer; }
+#focus-panel-resize { position: absolute; top: 0; right: 0; width: 20px; height: 20px; z-index: 6; cursor: nesw-resize; touch-action: none; }
+#focus-panel-resize::after { content: ''; position: absolute; right: 4px; top: 4px; width: 12px; height: 12px; background-image: repeating-linear-gradient(135deg, #8a909c 0 1.5px, transparent 1.5px 4px); }
 #focus-edge-tab { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .3rem; width: 48px; min-height: 96px; padding: .5rem .25rem; background: #20232b; color: #e6e6e6; border: 1px solid #f5c542; border-left: 0; border-radius: 0 8px 8px 0; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45); cursor: pointer; }
 #focus-edge-tab .focus-edge-ico { font-size: 1rem; line-height: 1; }
 #focus-edge-tab .focus-edge-unread { font-size: .7rem; color: #f5c542; font-weight: 600; }
@@ -99,5 +103,8 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
 .app.focus-mode.focus-document #preview { display: none !important; }
 .app.focus-mode #main-panel { grid-row: 2; grid-column: 1; display: block; position: relative; min-width: 0; min-height: 0; }
 .app.focus-mode #right { display: flex !important; width: 100%; height: 100%; }
-.app.focus-mode #left { position: fixed; left: 16px; bottom: 16px; width: min(440px, calc(100vw - 32px)); height: min(560px, calc(100vh - 66px)); z-index: 40; background: #1b1d23; border: 1px solid #3a3f4b; border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); overflow: hidden; }
+.app.focus-mode #left { position: fixed; z-index: 40; background: #1b1d23; border: 1px solid #3a3f4b; border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); overflow: hidden; }
+/* While the floating panel is dragged or resized, block the framed app/document so crossing an
+   iframe does not steal or freeze the pointer gesture. */
+.app.panel-dragging iframe { pointer-events: none; }
 .app.focus-mode.focus-collapsed #left { display: none; }
