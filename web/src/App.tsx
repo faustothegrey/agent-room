@@ -143,8 +143,7 @@ const base64 = (file: File) => new Promise<string>((ok, fail) => {
 const encodeAttachments = (files: File[]) =>
   Promise.all(files.map(async (file) => ({ name: file.name, data: await base64(file) })));
 
-function attachmentError(text: string, files: File[]) {
-  if (files.length && text.startsWith('/')) return 'Attachments go with a message, not a command.';
+function attachmentError(files: File[]) {
   const tooBig = files.find((file) => file.size > ATTACH_LIMIT);
   if (tooBig) return `${tooBig.name} is over 25 MB.`;
   if (files.reduce((total, file) => total + file.size, 0) > ATTACH_TOTAL) return 'Over 250 MB at once: attach fewer files per message.';
@@ -832,7 +831,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const attachments = room?.workbench ? workFiles : [];
     const hasFiles = attachments.length > 0;
     if (workerInputDisabled || sendingWorkFiles || (!message && !hasFiles)) return;
-    const invalid = attachmentError(message, attachments);
+    const invalid = attachmentError(attachments);
     if (invalid) { workerError(`✗ ${invalid} Nothing was sent.`); return; }
     const included = captures;
     const instruction = [...included.map((capture) => capture.clue), message].filter(Boolean).join('\n\n');
@@ -1043,7 +1042,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if ((plain ? inFlight.current.has(value) : sending) || ended || (!value && !files.length) || (peek && (!value.startsWith('/') || files.length > 0))) return;
     const fail = (reason: string) => addStatus(`✗ ${reason} Nothing was sent.`, true);
     if (value === '/docs' && !files.length) { setSubtab('explorer'); openDocument(); void loadDetails(); setText(''); return; }
-    const invalid = attachmentError(value, files);
+    if (files.length && value.startsWith('/')) return fail('Attachments go with a message, not a command.');
+    const invalid = attachmentError(files);
     if (invalid) return fail(invalid);
     if (plain) inFlight.current.add(value); else setSending(true);
     try {

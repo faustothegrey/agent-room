@@ -110,3 +110,4 @@ worktreeStatus and workerInfo report unquoted conflict paths and clear them once
 workReady: set on finishAutoDev, kept across catchUpWithBranch, cleared by new message or other worker task, never on workbench
 creating a board during a round switches the screen at once, routes new messages there, and finishes the old round and summary on the old board
 background agy probes run detached without a controlling terminal (/dev/tty)
+workbench: Worker uploads save the first image before queueing and append follow-up attachments

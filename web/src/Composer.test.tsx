@@ -75,6 +75,26 @@ it('sends workbench attachments, retaining the draft on failure and allowing a f
   ]);
 });
 
+it('sends a slash-prefixed path with a Worker attachment and rejects it in Discussion', async () => {
+  fetchMock.mockResolvedValue(reply(204));
+  setup();
+  const user = userEvent.setup();
+  const file = new File(['note'], 'note.txt');
+  await user.upload(screen.getByLabelText('Attach files'), file);
+  await user.type(screen.getByRole('textbox', { name: 'Message to the agents' }), '/api/x{Enter}');
+  expect(screen.getByText('✗ Attachments go with a message, not a command. Nothing was sent.')).toBeTruthy();
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  Source.current.send({ type: 'reset', input: true, workInput: true, room: { ...room, workbench: true }, messages: [] });
+  await user.upload(screen.getByLabelText('Attach files'), file);
+  await user.type(screen.getByRole('textbox', { name: 'Instruction to the worker' }), '/api/x{Enter}');
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+  expect(fetchMock.mock.calls[0][0]).toBe('__work');
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+    text: '/api/x', files: [{ name: 'note.txt', data: 'bm90ZQ==' }],
+  });
+});
+
 it('keeps text and attachments after rejection and clears them after success', async () => {
   fetchMock.mockResolvedValueOnce(reply(409, 'Nothing was sent.')).mockResolvedValueOnce(reply(204));
   setup(); const user = userEvent.setup();

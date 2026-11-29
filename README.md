@@ -213,7 +213,9 @@ worker's, as their panels list them ("<provider> default" for CLI default).
   validation errors leave the text and attachments in the box. If the board folder or transcript
   can't be created after upload, the room discards the uploaded copies and names them in the retry note.
   The workbench composer also keeps its draft and attachments for retry in this case.
-  Attaching alone never starts a turn. Use the file picker to add files.
+  Attaching alone never starts a turn. Use the file picker to add files. In Discussion,
+  messages beginning with `/` cannot carry attachments. Workbench instructions can start
+  with a path such as `/api/x` and include attachments.
 - **Worker:** send implementation instructions to a separate agent. It receives only the
   instructions in this tab and remembers its earlier worker turns; it does not receive the
   Discussion chat. Supply the relevant file paths and decisions yourself. Once a sprint is

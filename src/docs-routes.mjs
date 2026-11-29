@@ -296,7 +296,7 @@ function handleScreen(req, res, url, dir, screen) {
   // The board may still need a title and folder. Give each queued send its own staging folder.
   async function sayWithFiles(text, files, confirmed, researchKind, work) {
     const fail = (status, message) => send(status, 'text/plain; charset=utf-8', message + ' Nothing was sent.');
-    if (text.startsWith('/')) return fail(400, 'Attachments go with a message, not a command.');
+    if (!work && text.startsWith('/')) return fail(400, 'Attachments go with a message, not a command.');
     const active = work ? null : screen.room?.active;
     let folder, saved;
     try {

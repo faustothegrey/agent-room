@@ -6254,7 +6254,7 @@ test('workbench: Worker uploads save the first image before queueing and append 
   const server = createServer((req, res) => ctx.docs.handle(req, res, cwd, ctx.screen));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const send = (text) => fetch(origin + '/__work', {
+  const send = (text, route = '/__work') => fetch(origin + route, {
     method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ text, files: [{ name: 'sketch.png', data: png }] }),
   });
@@ -6262,6 +6262,9 @@ test('workbench: Worker uploads save the first image before queueing and append 
     const sprint = await send('');
     assert.equal(sprint.status, 409);
     assert.match(await sprint.text(), /only available on workbenches/);
+    const discussion = await send('/api/x', '/__say');
+    assert.equal(discussion.status, 400);
+    assert.match(await discussion.text(), /Attachments go with a message, not a command/);
 
     await handleLine('/workbench', ctx);
     const broadcast = ctx.docs.broadcast;
@@ -6280,10 +6283,10 @@ test('workbench: Worker uploads save the first image before queueing and append 
     assert.match(prompts[0], /Attached: files\/sketch\.png/);
     assert.match(prompts[0], /relative to the sprint folder/);
 
-    const later = await send('Describe this image too');
+    const later = await send('/api/x');
     assert.equal(later.status, 204, await later.text());
     await ctx.workQueue;
-    assert.match(prompts[1], /Describe this image too\n\nAttached: files\/sketch-2\.png/);
+    assert.ok(prompts[1].includes('/api/x\n\nAttached: files/sketch-2.png'));
     assert.deepEqual(filesAtQueue, [png, png]);
     assert.equal(readFileSync(join(ctx.board.dir, 'files', 'sketch-2.png')).toString('base64'), png);
   } finally {
