@@ -119,7 +119,7 @@ export function workerBrief(d, own, place) {
   if (!d && own.briefed && own.briefed !== 'brainstorm') return fill(WORKER_NO_SPRINT, { dir: own.briefed }) + '\n\n';
   return '';
 }
-export const WORKER_BRIEF = `The active sprint's folder is {dir}: create, read and write this sprint's documents there, including your implementation notes and plans. The work itself goes in your worktree, {cwd}.`;
+export const WORKER_BRIEF = `The active sprint's folder is {dir}: create, read and write this sprint's documents there, including your implementation notes and plans. The work itself goes in your worktree, {cwd}. Attached file paths (files/…) are relative to the sprint folder.`;
 
 export const WORKER_BRAINSTORM = `These instructions come from a brainstorm, which has no folder: keep your notes in your scratch folder only.`;
 export const WORKER_NO_SPRINT = `No sprint is active now: {dir} is no longer the active sprint's folder. You will be told the next one's folder once it exists.`;

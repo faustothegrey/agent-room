@@ -45,6 +45,56 @@ it('hides the composer in terminal mode and enables attachments before the first
   expect((screen.getByRole('button', { name: '📎 Attach' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+it('keeps the sprint Worker composer text-only', () => {
+  setup();
+  Source.current.send({ type: 'reset', input: true, workInput: true, room, messages: [] });
+  fireEvent.click(screen.getByRole('tab', { name: 'Worker' }));
+  expect(screen.getByRole('textbox', { name: 'Instruction to the worker' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '📎 Attach' })).toBeNull();
+});
+
+it('sends workbench attachments, retaining the draft on failure and allowing a file-only retry', async () => {
+  fetchMock.mockResolvedValueOnce(reply(409, "Couldn't save the attachments. Nothing was sent.")).mockResolvedValueOnce(reply(204));
+  setup();
+  Source.current.send({ type: 'reset', input: true, workInput: true, room: { ...room, active: null, workbench: true }, messages: [] });
+  const user = userEvent.setup();
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Instruction to the worker' });
+  expect(screen.getByRole('button', { name: '📎 Attach' })).toBeTruthy();
+  await user.upload(screen.getByLabelText('Attach files'), [new File(['image'], 'sketch.png'), new File(['extra'], 'extra.png')]);
+  await user.click(screen.getByRole('button', { name: 'Remove extra.png' }));
+  await user.type(box, 'describe it{Enter}');
+  await screen.findByText(/Couldn't save the attachments/);
+  expect(box.value).toBe('describe it');
+  expect(screen.getByRole('button', { name: 'Remove sketch.png' })).toBeTruthy();
+  await user.clear(box);
+  await user.type(box, '{Enter}');
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove sketch.png' })).toBeNull());
+  expect(fetchMock.mock.calls.map(([url, request]) => [url, JSON.parse(request.body)])).toEqual([
+    ['__work', { text: 'describe it', files: [{ name: 'sketch.png', data: 'aW1hZ2U=' }] }],
+    ['__work', { text: '', files: [{ name: 'sketch.png', data: 'aW1hZ2U=' }] }],
+  ]);
+});
+
+it('sends a slash-prefixed path with a Worker attachment and rejects it in Discussion', async () => {
+  fetchMock.mockResolvedValue(reply(204));
+  setup();
+  const user = userEvent.setup();
+  const file = new File(['note'], 'note.txt');
+  await user.upload(screen.getByLabelText('Attach files'), file);
+  await user.type(screen.getByRole('textbox', { name: 'Message to the agents' }), '/api/x{Enter}');
+  expect(screen.getByText('✗ Attachments go with a message, not a command. Nothing was sent.')).toBeTruthy();
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  Source.current.send({ type: 'reset', input: true, workInput: true, room: { ...room, workbench: true }, messages: [] });
+  await user.upload(screen.getByLabelText('Attach files'), file);
+  await user.type(screen.getByRole('textbox', { name: 'Instruction to the worker' }), '/api/x{Enter}');
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+  expect(fetchMock.mock.calls[0][0]).toBe('__work');
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+    text: '/api/x', files: [{ name: 'note.txt', data: 'bm90ZQ==' }],
+  });
+});
+
 it('keeps text and attachments after rejection and clears them after success', async () => {
   fetchMock.mockResolvedValueOnce(reply(409, 'Nothing was sent.')).mockResolvedValueOnce(reply(204));
   setup(); const user = userEvent.setup();

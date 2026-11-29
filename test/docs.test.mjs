@@ -606,6 +606,32 @@ test('attachments over 25 MB are refused, and nothing is saved or sent', async (
   }
 });
 
+test('slash-prefixed paths can carry Worker attachments on a workbench, while Discussion refuses them', async () => {
+  const { root, said, screen, files } = attachRoom();
+  const instructions = [];
+  screen.work = (line, staged) => {
+    instructions.push([line, staged.placeIn(files)]);
+  };
+  const server = await serve(root, screen);
+  const body = { text: '/api/x', files: [{ name: 'note.txt', data: b64('note') }] };
+  try {
+    const discussion = await postFrom(server, '/__say', body);
+    assert.equal(discussion.status, 400);
+    assert.match(await discussion.text(), /Attachments go with a message, not a command/);
+    assert.deepEqual(said, []);
+
+    screen.room.workbench = true;
+    const worker = await postFrom(server, '/__work', body);
+    assert.equal(worker.status, 204, await worker.text());
+    const expected = '/api/x\n\nAttached: files/note.txt';
+    assert.deepEqual(instructions, [[expected, expected]]);
+    assert.deepEqual(readdirSync(files), ['note.txt']);
+    assert.equal(readFileSync(join(files, 'note.txt'), 'utf8'), 'note');
+  } finally {
+    server.close();
+  }
+});
+
 test('if any attachment fails to save, or the message is not taken, nothing is sent and nothing stays saved', async () => {
   // A save that fails part way: the second file's name is too long to write.
   const { root, said, screen, files } = attachRoom();

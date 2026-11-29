@@ -437,7 +437,8 @@ function wire(ctx) {
   ctx.screen.refreshWorker = () => refreshWorker(ctx).catch(() => {}); // when the Worker tab is shown
   if (ctx.noScreen) return;
   // What the User types pauses a running auto dev (as it arrives, not when its turn comes).
-  ctx.screen.work = (text) => {
+  ctx.screen.work = (text, staged) => {
+    if (staged) return sendWorkbenchInstruction(ctx, text, staged);
     autoDevInput(ctx, 'you sent the Worker an instruction');
     if (ctx.state.workbench) return sendWorkbenchInstruction(ctx, text).catch((err) => note(ctx, `✗ ${err.message}`, true));
     return queueWork(ctx, text);
@@ -954,7 +955,11 @@ function removedHint(command, name) {
 
 export async function handleLine(line, ctx, staged) {
   if (staged) {
-    try { return await handleMessage(line, ctx, staged); }
+    try {
+      if (!ctx.state.workbench) return await handleMessage(line, ctx, staged);
+      const warning = await sendWorkbenchInstruction(ctx, line, staged);
+      if (warning) note(ctx, `✗ ${warning} Nothing was sent.\n\n${line}\n`, true);
+    }
     finally { rmSync(staged.folder, { recursive: true, force: true }); }
   }
   if (!line) return;
@@ -1017,7 +1022,6 @@ export async function handleLine(line, ctx, staged) {
 }
 
 async function handleMessage(line, ctx, staged) {
-  if (staged && ctx.state.workbench) return note(ctx, `✗ Attachments are unavailable on workbenches. Your message was not sent:\n\n${line}\n`, true);
   autoDevInput(ctx, 'you sent a message');
   // The session's first message opens its discussion, unless it names an unknown agent (runRound
   // then refuses it, and nothing is created).

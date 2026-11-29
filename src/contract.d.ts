@@ -221,7 +221,7 @@ export interface SettingsSaveReply { applied: boolean; workerApplied?: boolean; 
 export interface AgentEnabledRequest { name: string; enabled: boolean; member?: boolean }
 export interface SettingsReply { settings: RoomSettings; defaults?: RoomSettings; launchDefaults?: RoomSettings; started: boolean; models: Partial<Record<AgentSettings['provider'], { id: string; label: string }[]>> }
 export interface RetryRequest { id: string; settings?: RoomSettings & { scope: 'work' } }
-export interface WorkRequest { text: string }
+export interface WorkRequest { text: string; files?: SayAttachment[] }
 // `researchKind`: sent with a new research board's first message; ignored once the board exists.
 export interface SayRequest { text: string; files?: SayAttachment[]; confirmed?: boolean; researchKind?: ResearchKind }
 export type SayReplyStatus = 204 | 400 | 403 | 409 | 413;
