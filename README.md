@@ -40,6 +40,34 @@ address is printed without opening a browser unless `--open` is supplied.
 For terminal input instead, use `npm run terminal`. There is no worker input in terminal
 mode; `/docs` opens a document separately in the browser.
 
+## Chrome attention badge
+
+The optional **agent-room Attention** extension shows which boards and scheduled runs need your
+attention across one server. It requires Chrome 120 or later and runs directly from the
+[`extension/`](extension/) folder.
+
+1. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and
+   select the checkout's `extension/` folder. Pin **agent-room Attention** from Chrome's Extensions
+   menu to keep the badge in view.
+2. The default server is `http://127.0.0.1:5566`. If agent-room prints a different port or host,
+   open **Settings** from the popup and save that server address. Chrome asks for access when you
+   configure another host. The gray `!` badge means the extension cannot reach the attention endpoint.
+3. To see notification banners on macOS, open **System Settings → Notifications → Google Chrome**,
+   turn on **Allow notifications**, and choose a banner or alert style. If Chrome asks to send
+   notifications first, allow it. [Apple's Notifications settings guide](https://support.apple.com/guide/mac-help/mchl205da693/mac)
+4. After updating the checkout, open `chrome://extensions` and click **Reload** on the extension's
+   card to pick up the new files. Your settings and dismissals are saved in Chrome.
+
+The popup lists newest items first, with the start time for scheduled runs. Click an item to open
+its board, or **Dismiss** to hide that event. The default **Sticky** events are paused auto dev,
+worker failures and summaries waiting for input. The default **Clearable** events are round endings
+and all scheduled outcomes. Opening the popup clears those events from the badge while leaving
+them readable in that popup. **None** hides and silences a kind.
+
+Chrome polls every 30 seconds and when the popup opens. Each poll can send one notification for
+new visible events. Clicking it opens the newest new item's board. The first successful poll after
+startup, reload, or reconnection establishes the baseline for notifications.
+
 ## Use the screen
 
 The header has three zones. **Room** (blue): **`<folder name> ▾`** (the last part of the room's root

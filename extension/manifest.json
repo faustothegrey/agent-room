@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "agent-room Attention",
+  "description": "See which agent-room boards and scheduled runs need your attention.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "icons": { "128": "icon.png" },
+  "action": { "default_popup": "popup.html", "default_title": "agent-room Attention", "default_icon": "icon.png" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "permissions": ["alarms", "storage", "notifications"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"]
+}
