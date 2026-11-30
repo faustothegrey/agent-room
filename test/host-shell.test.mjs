@@ -1,8 +1,13 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import WebSocket from 'ws';
 import { handleShell, handleUpgrade } from '../src/host-shell.mjs';
+import { handleFinder } from '../src/docs-routes.mjs';
 
 // The Terminal pane's checks (host-shell.mjs). A test can't connect from a LAN address, so those
 // cases use fake requests: a socket with any remote address, and the headers a client may forge.
@@ -178,4 +183,84 @@ test('terminal: Quit room ends that room\'s shells; another room\'s shell keeps 
     await say(baseB, '/quit');
     await Promise.race([exited, new Promise((r) => setTimeout(r, 15000))]);
   } finally { cli.kill('SIGKILL'); }
+});
+
+// Open in Finder route (/__finder): tested with fake requests and a stub opener (never runs `open`).
+function finderRequest(dir, payload, { from = '127.0.0.1', host = '127.0.0.1:5566', origin = 'http://127.0.0.1:5566', method = 'POST', platform = 'darwin' } = {}) {
+  return new Promise((done) => {
+    const req = new EventEmitter();
+    req.url = '/__finder';
+    req.method = method;
+    req.headers = {};
+    if (host !== null) req.headers.host = host;
+    if (origin !== null) req.headers.origin = origin;
+    req.socket = { remoteAddress: from };
+    const opened = [];
+    let status;
+    const res = {
+      writeHead(s) { status = s; },
+      end(b) { done({ status, body: String(b ?? ''), opened }); },
+    };
+    assert.equal(handleFinder(req, res, new URL(req.url, 'http://x'), dir, {
+      platform,
+      open: (target) => { opened.push(target); },
+    }), true);
+    if (status === undefined) {
+      if (payload !== undefined) req.emit('data', typeof payload === 'string' ? payload : JSON.stringify(payload));
+      req.emit('end');
+    }
+  });
+}
+
+test('finder: refuses non-loopback, missing or mismatched Origin, non-macOS, outside paths, escaping symlinks, and files', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'finder-test-'));
+  const roomDir = join(base, 'room');
+  const outsideDir = join(base, 'outside');
+  mkdirSync(join(roomDir, 'discussions', '2026-11-20-live', 'drawings'), { recursive: true });
+  mkdirSync(join(outsideDir, 'sub'), { recursive: true });
+  writeFileSync(join(roomDir, 'README.md'), '# hi\n');
+  symlinkSync(outsideDir, join(roomDir, 'escape-link'));
+  symlinkSync(join(roomDir, 'discussions', '2026-11-20-live', 'drawings'), join(roomDir, 'inside-link'));
+  try {
+    // Non-loopback
+    for (const from of ['192.168.1.20', '10.0.0.5', '::ffff:192.168.1.20']) {
+      const r = await finderRequest(roomDir, { path: '' }, { from });
+      assert.equal(r.status, 403, from); assert.deepEqual(r.opened, []);
+    }
+    // Missing or mismatched Origin
+    for (const origin of [null, 'http://evil.example', 'http://localhost:5566', 'http://127.0.0.1:8080']) {
+      const r = await finderRequest(roomDir, { path: '' }, { origin });
+      assert.equal(r.status, 403, String(origin)); assert.deepEqual(r.opened, []);
+    }
+    // Non-macOS and wrong method
+    const linux = await finderRequest(roomDir, { path: '' }, { platform: 'linux' });
+    assert.equal(linux.status, 501); assert.deepEqual(linux.opened, []);
+    const get = await finderRequest(roomDir, { path: '' }, { method: 'GET' });
+    assert.equal(get.status, 405); assert.deepEqual(get.opened, []);
+    // Path outside root (relative traversal and absolute)
+    for (const path of ['../outside', 'discussions/../../outside', outsideDir]) {
+      const r = await finderRequest(roomDir, { path });
+      assert.equal(r.status, 403, path); assert.deepEqual(r.opened, []);
+    }
+    // Symlink leading outside root
+    for (const path of ['escape-link', 'escape-link/sub']) {
+      const r = await finderRequest(roomDir, { path });
+      assert.equal(r.status, 403, path); assert.deepEqual(r.opened, []);
+    }
+    // File rather than folder, and missing folder
+    const fileRes = await finderRequest(roomDir, { path: 'README.md' });
+    assert.equal(fileRes.status, 400); assert.deepEqual(fileRes.opened, []);
+    const missingRes = await finderRequest(roomDir, { path: 'no-such-folder' });
+    assert.equal(missingRes.status, 404); assert.deepEqual(missingRes.opened, []);
+    // Valid directories inside room root (root, nested folder, symlink inside root)
+    const rootReal = realpathSync(roomDir);
+    const rootRes = await finderRequest(roomDir, { path: '' });
+    assert.equal(rootRes.status, 204); assert.deepEqual(rootRes.opened, [rootReal]);
+    const nestedRes = await finderRequest(roomDir, { path: 'discussions/2026-11-20-live/drawings' });
+    assert.equal(nestedRes.status, 204); assert.deepEqual(nestedRes.opened, [join(rootReal, 'discussions', '2026-11-20-live', 'drawings')]);
+    const insideLinkRes = await finderRequest(roomDir, { path: 'inside-link' });
+    assert.equal(insideLinkRes.status, 204); assert.deepEqual(insideLinkRes.opened, [join(rootReal, 'discussions', '2026-11-20-live', 'drawings')]);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });

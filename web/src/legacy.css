@@ -356,16 +356,21 @@ button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 
 .explorer-bar button:last-child { border-right: 0; }
 .explorer-bar button.on { background: #3b82f622; color: #60a5fa; font-weight: 600; }
 .explorer-bar button:disabled { opacity: .45; cursor: default; }
-.explorer-sub { font-size: .75rem; color: var(--dim); font-family: ui-monospace, monospace; margin: 0 0 .6rem; overflow-wrap: anywhere; }
+.explorer-sub { display: flex; align-items: center; justify-content: space-between; gap: .5rem; font-size: .75rem; color: var(--dim); font-family: ui-monospace, monospace; margin: 0 0 .6rem; overflow-wrap: anywhere; }
+.explorer-finder { flex-shrink: 0; font-family: system-ui, sans-serif; font-size: .72rem; padding: .12rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--dim); cursor: pointer; }
+.explorer-finder:hover, .explorer-finder:focus-visible { color: CanvasText; background: #8882; }
 .section-group { margin: .3rem 0; }
 .section-group > summary { cursor: pointer; padding: .3rem .5rem; border-radius: 4px; font-size: .9rem; }
 .section-group > summary:hover { background: #8882; }
 .section-group > summary .tag { color: var(--dim); font-size: .8rem; margin-left: .5rem; }
 .inline-folder { position: relative; }
 .inline-folder[open]::before { content: ""; position: absolute; left: .75rem; top: 1.9rem; bottom: .2rem; border-left: 1px solid var(--line); pointer-events: none; }
-.inline-folder > summary { cursor: pointer; padding: .3rem .5rem; border-radius: 4px; font-size: .9rem; }
+.inline-folder > summary { position: relative; cursor: pointer; padding: .3rem 2rem .3rem .5rem; border-radius: 4px; font-size: .9rem; }
 .inline-folder > summary:hover { background: #8882; }
 .inline-folder > summary::before { content: '📁'; display: inline-block; width: 1.5em; }
+.folder-finder { position: absolute; right: .25rem; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; padding: .12rem .22rem; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--dim); opacity: .45; cursor: pointer; }
+.inline-folder > summary:hover .folder-finder, .folder-finder:hover, .folder-finder:focus-visible { opacity: 1; color: CanvasText; }
+.folder-finder:hover, .folder-finder:focus-visible { background: #8882; border-color: var(--line); }
 #files .inline-folder > :not(summary) { margin-left: 1.1rem; width: calc(100% - 1.1rem); }
 .file-columns { column-width: 14rem; column-gap: .6rem; }
 .local-label { color: var(--dim); font-size: .8rem; margin: .3rem 0; }

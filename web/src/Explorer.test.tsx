@@ -72,3 +72,61 @@ it('opens Peek tree files locally and returns without re-entering Peek', async (
   expect(screen.getByText('room/')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Room checkout' }).getAttribute('title')).toBeNull();
  });
+
+it('shows Open in Finder on the path line and folder rows (not file rows) without toggling folders', async () => {
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  await screen.findByRole('button', { name: 'notes.md' });
+  const explorer = screen.getByLabelText('Explorer files');
+  // Path line opens the active board folder
+  await user.click(within(explorer).getByRole('button', { name: 'Open in Finder' }));
+  expect(JSON.parse(fetchMock.mock.calls.filter(([url]) => url === '__finder').at(-1)![1].body)).toEqual({ path: 'discussions/2026-11-20-live' });
+  // Folder row button opens that folder without expanding the closed <details>
+  const drawingsDetails = screen.getByText('drawings/').parentElement as HTMLDetailsElement;
+  expect(drawingsDetails.open).toBe(false);
+  await user.click(within(explorer).getByRole('button', { name: 'Open drawings in Finder' }));
+  expect(JSON.parse(fetchMock.mock.calls.filter(([url]) => url === '__finder').at(-1)![1].body)).toEqual({ path: 'discussions/2026-11-20-live/drawings' });
+  expect(drawingsDetails.open).toBe(false);
+  // Expand the folder, click its Finder button again: stays expanded, and file rows have no Finder button
+  await user.click(screen.getByText('drawings/'));
+  expect(drawingsDetails.open).toBe(true);
+  await user.click(within(explorer).getByRole('button', { name: 'Open drawings in Finder' }));
+  expect(drawingsDetails.open).toBe(true);
+  expect(within(explorer).queryByRole('button', { name: /notes\.md.*Finder|Open notes\.md/i })).toBeNull();
+  expect(within(explorer).queryByRole('button', { name: /a\.svg.*Finder|Open a\.svg/i })).toBeNull();
+  // Switching to Room checkout opens the room root ("") from the path line and top-level folders from rows
+  await user.click(screen.getByRole('button', { name: 'Room checkout' }));
+  await user.click(within(explorer).getByRole('button', { name: 'Open in Finder' }));
+  expect(JSON.parse(fetchMock.mock.calls.filter(([url]) => url === '__finder').at(-1)![1].body)).toEqual({ path: '' });
+  await user.click(within(explorer).getByRole('button', { name: 'Open src in Finder' }));
+  expect(JSON.parse(fetchMock.mock.calls.filter(([url]) => url === '__finder').at(-1)![1].body)).toEqual({ path: 'src' });
+});
+
+it('hides Open in Finder on non-local pages and on received peer boards', async () => {
+  // Non-local page (LAN address)
+  vi.stubGlobal('location', new URL('http://192.168.1.5:8080/r/a/__room'));
+  render(<App version="one" refresh={() => {}} />); reset();
+  await screen.findByRole('button', { name: 'notes.md' });
+  expect(screen.queryByRole('button', { name: 'Open in Finder' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Open drawings in Finder' })).toBeNull();
+  cleanup();
+  // Local page viewing a received peer board: hidden on received tree, shown when switched to Room checkout
+  vi.unstubAllGlobals();
+  vi.stubGlobal('fetch', fetchMock); vi.stubGlobal('EventSource', Source);
+  fetchMock.mockImplementation(async (url: string) => url.startsWith('__rfiles')
+    ? { ok: true, json: async () => ['peer-dir/doc.md'] }
+    : url === '__files?detail=1'
+      ? { ok: true, json: async () => ({ files, unviewable: [], branch: 'main' }) }
+      : { ok: true, text: async () => '', json: async () => files });
+  const peerLine = { board: 'd1', node: 'mini', commit: 'c1', round: 3, name: '2026-11-20-shared', title: 'Shared', receivedAt: '2026-11-25T08:00:00Z', local: null };
+  const replica = { node: 'studio', addresses: ['192.168.1.5:8080'], roomId: 'r1', project: { commit: 'abc', dirty: false }, own: {}, received: [peerLine], peers: [] };
+  render(<App version="one" refresh={() => {}} />); reset({ replica }); const user = userEvent.setup();
+  await screen.findByRole('button', { name: 'notes.md' });
+  await user.click(screen.getByText('Received from peers (1)'));
+  await user.click(screen.getByRole('button', { name: 'Shared' }));
+  await screen.findByText('peer-dir/');
+  expect(screen.queryByRole('button', { name: 'Open in Finder' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Open peer-dir in Finder' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Room checkout' }));
+  expect(screen.getByRole('button', { name: 'Open in Finder' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Open src in Finder' })).toBeTruthy();
+});
