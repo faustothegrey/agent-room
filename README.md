@@ -40,6 +40,34 @@ address is printed without opening a browser unless `--open` is supplied.
 For terminal input instead, use `npm run terminal`. There is no worker input in terminal
 mode; `/docs` opens a document separately in the browser.
 
+## Chrome attention badge
+
+The optional **agent-room Attention** extension shows which boards and scheduled runs need your
+attention across one server. It requires Chrome 120 or later and runs directly from the
+[`extension/`](extension/) folder.
+
+1. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and
+   select the checkout's `extension/` folder. Pin **agent-room Attention** from Chrome's Extensions
+   menu to keep the badge in view.
+2. The default server is `http://127.0.0.1:5566`. If agent-room prints a different port or host,
+   open **Settings** from the popup and save that server address. Chrome asks for access when you
+   configure another host. The gray `!` badge means the extension cannot reach the attention endpoint.
+3. To see notification banners on macOS, open **System Settings → Notifications → Google Chrome**,
+   turn on **Allow notifications**, and choose a banner or alert style. If Chrome asks to send
+   notifications first, allow it. [Apple's Notifications settings guide](https://support.apple.com/guide/mac-help/mchl205da693/mac)
+4. After updating the checkout, open `chrome://extensions` and click **Reload** on the extension's
+   card to pick up the new files. Your settings and dismissals are saved in Chrome.
+
+The popup lists newest items first, with the start time for scheduled runs. Click an item to open
+its board, or **Dismiss** to hide that event. The default **Sticky** events are paused auto dev,
+worker failures and summaries waiting for input. The default **Clearable** events are round endings
+and all scheduled outcomes. Opening the popup clears those events from the badge while leaving
+them readable in that popup. **None** hides and silences a kind.
+
+Chrome polls every 30 seconds and when the popup opens. Each poll can send one notification for
+new visible events. Clicking it opens the newest new item's board. The first successful poll after
+startup, reload, or reconnection establishes the baseline for notifications.
+
 ## Use the screen
 
 The header has three zones. **Room** (blue): **`<folder name> ▾`** (the last part of the room's root
@@ -255,6 +283,10 @@ worker's, as their panels list them ("<provider> default" for CLI default).
   - The header’s **Activity** zone on every open room page shows one line when the first agent turn starts, naming the research board and adding the task title if it differs. A skipped or failed run before its first turn shows a red line with the same reason as **Last run**. These live notices cover starts and pre-start failures only.
   - Runs happen only while agent-room is running at the scheduled time; missed runs are not caught up. A missed one-shot remains in the panel without a missed status until edited or deleted.
   - **Last run:** each task displays when it last ran and its outcome — `ran`, `skipped` (with reason), `stopped by the quota guard` (with reason), or `failed` (with error).
+- **Attention API** for toolbar clients. `GET /__attention` returns `{ server: { pid, startedAt }, items }` for every room on the server. Each item has a stable `id`, `room` with a title and folder, `board` with a title, name and relative `__room` URL, `kind`, one-line `text` and ISO `at`. A board name can be null when no board has been created.
+  - Open boards report `auto-dev-paused`, `worker-failed` or `summary-waiting` while waiting for input. An idle sprint, brainstorm or research board reports `round-ended` after all agents pass or the lap cap is reached. A waiting item takes priority over the same board's round ending.
+  - Each scheduled task reports its latest result as `scheduled-done`, `scheduled-failed` (failed or stopped), or `scheduled-skipped`. Scheduled rounds use the scheduled result. A result links to the open board recorded on the run when available, or to the room page if that board is closed or unavailable.
+  - Board activity is held in memory, and scheduled results come from the saved schedule. The client controls visibility and dismissal. The endpoint is read-only and accepts cross-origin reads from Chrome extension origins.
 - **My notes** (Control bar → **My notes**; from this computer or the room's own LAN addresses, like the rest of the room, not from Tailscale MagicDNS names): your own free-text notes for this room's folder (separate from a discussion's `notes.md`). **New**, a list of notes (title and last-saved date), and an editor with **Save**, **Remove** and **💡 Brainstorm**; a note's first line is its title (or Untitled when it is a tag line). Add tags as the whole last non-empty line, using `#word` or `#[words with spaces]` separated by spaces. Tags are shown in lowercase, with repeated tags counted once; bracketed tags have their spaces trimmed and collapsed. Anything else on that line makes it ordinary text. After a web rebuild, a server started before tags were added must be restarted for tags to appear. Tags appear on note rows and in a filter above the list, with a consistent color automatically derived from each tag; click a filter tag to show matching notes, or click it again to clear it. A note is saved only by **Save**; **Remove** asks inside the panel first. **💡 Brainstorm** starts a brainstorm with the entire current editor text in its message box, ready to edit and send; it closes My notes and keeps unsaved edits without changing the saved note. It is unavailable for a blank note or when a board cannot be created, and asks for the same second click as the Brainstorms header when needed. Closing or switching services hides the panel without asking and keeps unsaved edits; unsaved changes are never dropped without asking: the panel opens and asks before switching notes, **New**, or switching board or room in this window; leaving or reloading the page gets the browser's leave-page warning, and the automatic refresh after a code change keeps them and reopens **My notes** in the Services panel. Notes are Markdown files on the agent-room computer, in `~/.local/share/agent-room/notes/<hash of the room folder>/`, one per note, named by time and random letters (never the title): never in the room's folder, never replicated, and the agents are not told about them.
 - **Terminal** (Control bar → **Terminal**, local pages only: `127.0.0.1` or `localhost`; see **Access and limits**): a shell on this computer, in the room's folder, shown with [ghostty-web](https://github.com/coder/ghostty-web). Opening it starts a fresh shell and fits it to the Services panel (and refits on window resize); switching to another service or closing the Services panel hides the terminal while keeping the shell running (shown by a green dot on the **Terminal** Control bar button). Click **End shell** inside the panel to stop it (reloading the page or stopping the server also ends it).
 - **Office** (Control bar → **Office**, available on every page): a playful pixel-art room showing the current board's discussion agents at their desks, a coffee spot, a door, and the worker's workbench (or just the worker at the workbench on an agent-less workbench board). Driven purely by the room's existing browser events: the speaking agent's screen lights up with a `typing…` bubble, agents that passed in the current round gather at the coffee spot with a steaming mug, waiting agents show `z z`, failed agents show `💥` with a grey screen, everyone faces the door when control returns to you, and the worker hammers with sparks while working. Uses the CC0 MetroCity character pack by JIK-A-4.

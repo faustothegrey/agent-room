@@ -640,12 +640,77 @@ function waitingState(ctx) {
   }
   return { waitingForInput: false, waitingReason: null, readyForAutoDev: false, workReady };
 }
+function openBoardTitle(ctx) {
+  return ctx.board?.title ?? (ctx.state.brainstorm ? 'New brainstorm (not started)' : ctx.state.workbench ? 'New workbench (not started)' : ctx.state.research ? 'New research board (not started)' : 'New sprint (not started)');
+}
+// Timestamp waiting transitions when the room publishes its state, or when first observed.
+function waitingAttention(ctx, waiting) {
+  if (!waiting.waitingForInput) {
+    delete ctx.waitingAttention;
+    return null;
+  }
+  const paused = ctx.autoDev?.status === 'paused';
+  const failure = !paused && ctx.retryFailure?.available;
+  const kind = paused ? 'auto-dev-paused' : failure ? 'worker-failed' : 'summary-waiting';
+  const source = paused ? ctx.autoDev : failure ? ctx.retryFailure : ctx.state.transcript.findLast((m) => m.outcome === 'agreed');
+  const reason = waiting.waitingReason;
+  const prior = ctx.waitingAttention;
+  if (prior?.kind === kind && prior.source === source && prior.reason === reason) return prior;
+  return ctx.waitingAttention = { kind, source, reason, at: new Date().toISOString() };
+}
 function openList(ctx) {
-  return siblings(ctx).filter((c) => c.state && c.id && !c.stopped).map((c) => ({ url: pageOf(c), current: c === ctx,
-    title: c.board?.title ?? (c.state.brainstorm ? 'New brainstorm (not started)' : c.state.workbench ? 'New workbench (not started)' : c.state.research ? 'New research board (not started)' : 'New sprint (not started)'),
-    active: folderOf(c), brainstorm: !!c.state.brainstorm, workbench: !!c.state.workbench, research: !!c.state.research, started: !!c.logPath, working: !!c.screen.working,
-    workerBusy: hasWorkerTask(c),
-    ongoing: isOngoing(c), ...waitingState(c) }));
+  return siblings(ctx).filter((c) => c.state && c.id && !c.stopped).map((c) => {
+    const waiting = waitingState(c);
+    waitingAttention(c, waiting);
+    return { url: pageOf(c), current: c === ctx, title: openBoardTitle(c),
+      active: folderOf(c), brainstorm: !!c.state.brainstorm, workbench: !!c.state.workbench, research: !!c.state.research, started: !!c.logPath, working: !!c.screen.working,
+      workerBusy: hasWorkerTask(c), ongoing: isOngoing(c), ...waiting };
+  });
+}
+function attentionItems(rooms) {
+  const groups = new Map();
+  for (const ctx of rooms) {
+    if (ctx.stopped || !ctx.state) continue;
+    const key = baseKey(ctx);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(ctx);
+  }
+  const items = [];
+  for (const [folder, contexts] of groups) {
+    const root = contexts.find((ctx) => !ctx.context) ?? contexts[0];
+    const room = { title: basename(root.cwd), folder: root.cwd };
+    const add = (identity, board, kind, text, at) => {
+      items.push({ id: JSON.stringify([folder, kind, ...identity, at]), room, board, kind, text: firstLine(text), at });
+    };
+    const liveBoard = (ctx) => ({ title: openBoardTitle(ctx), name: ctx.board?.name ?? null, url: pageOf(ctx) });
+    for (const ctx of contexts) {
+      const waiting = waitingAttention(ctx, waitingState(ctx));
+      if (waiting) {
+        add([ctx.id, ctx.board?.name ?? null], liveBoard(ctx), waiting.kind,
+          waiting.reason || 'Summary has a next step for your review', waiting.at);
+        continue;
+      }
+      const round = ctx.roundAttention;
+      if (round && ctx.board && !ctx.state.workbench && ctx.state.transcript[round.index] === round.opening && !isOngoing(ctx)) {
+        add([ctx.id, ctx.board.name, round.index], liveBoard(ctx), 'round-ended', round.text, round.at);
+      }
+    }
+    for (const task of readSchedule(root).tasks) {
+      const run = task.lastRun;
+      if (!run?.at) continue;
+      const kind = run.status === 'ran' ? 'scheduled-done' : run.status === 'skipped' ? 'scheduled-skipped'
+        : ['failed', 'stopped'].includes(run.status) ? 'scheduled-failed' : null;
+      if (!kind) continue;
+      const name = run.board || task.board || null;
+      const open = name && contexts.find((ctx) => isBoard(ctx, name));
+      const board = open ? liveBoard(open) : {
+        title: (name && readCheckpoint(root, name)?.discussion?.title) || task.title || name || firstLine(task.prompt || 'Scheduled research'),
+        name, url: pageOf(root),
+      };
+      add([task.id], board, kind, `Scheduled research ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
+    }
+  }
+  return items;
 }
 // One set of new-discussion defaults for this folder's open contexts, not the whole server.
 function roomDefaults(ctx, fallback) {
@@ -1142,6 +1207,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     ctx.busy = true;
     showHeader(ctx);
     workNotice(ctx);
+    const openingIndex = ctx.state.transcript.length;
     const roundRes = await ctx.room.round(line, { speaker, beforeLap,
       onLapStart(lap) { if (ctx.state.research && ctx.board) recordResearchLap(ctx, lap); },
       onTurnStart(agent) {
@@ -1151,6 +1217,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
         setScreenThinking(ctx, agent.name);
       },
       onMessage(m) {
+        if (m === ctx.state.transcript[openingIndex]) delete ctx.roundAttention;
         const tokens = m.usage ? ` · ${ctx.usage.formatUsage(m.usage)}` : '';
         const secs = m.speaker === speaker ? '' : ` (${((Date.now() - started) / 1000).toFixed(0)}s${tokens})`;
         log(ctx, `**${m.speaker}**${m.error ? ' — failed' : ''}${secs}\n\n${m.text}\n\n`);
@@ -1179,6 +1246,12 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
       stoppedReason = roundRes.reason;
       ending = 'stopped early';
       ctx.state.transcript.push({ speaker, text: stoppedReason });
+    }
+    // Scheduler rounds are represented by the task's lastRun, even if the task later runs again.
+    const opening = ctx.state.transcript[openingIndex];
+    if (speaker !== 'Scheduler' && opening && !stoppedReason && !failedError) {
+      ctx.roundAttention = { index: openingIndex, opening, at: new Date().toISOString(),
+        text: ending === 'all passed' ? 'Discussion round ended: everyone passed' : 'Discussion round ended: lap cap reached' };
     }
     const secs = Math.round((Date.now() - roundStart) / 1000);
     const providers = [...new Set(ctx.room.agents.map((a) => a.provider))];
@@ -1290,7 +1363,7 @@ async function viewerUrl(ctx) {
 
 // Every request goes to one room, named by its address: /r/<id>/… is served by that room alone,
 // from its own folder and state (docs.mjs keeps file access inside that folder). The few addresses
-// without a room are the server's: its heartbeat, Shutdown, /__room (the first room's page) and
+// without a room are the server's: its heartbeat, attention items, Shutdown, /__room (the first room's page) and
 // /replica/… (the launch room's peer endpoint, unchanged for peers).
 // A WebSocket upgrade for /r/<id>/…: that room's terminal pane, or nothing (the socket is closed).
 export function upgrade(hub, req, socket, head) {
@@ -1322,6 +1395,19 @@ export function route(hub, req, res) {
     return ctx.docs.handle(req, res, ctx.cwd, ctx.screen, roomPath(ctx));
   }
   if (monitorModule.handleCapabilityProbe(hub, req, res, url)) return;
+  if (url.pathname === '/__attention') {
+    if (req.method !== 'GET') {
+      res.writeHead(405, { allow: 'GET' });
+      return res.end();
+    }
+    const origin = req.headers.origin;
+    res.setHeader('vary', 'Origin');
+    res.setHeader('cache-control', 'no-store');
+    if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin ?? '')) res.setHeader('access-control-allow-origin', origin);
+    return send(200, 'application/json', JSON.stringify({
+      server: { pid: process.pid, startedAt: hub.startedAt ?? null }, items: attentionItems(rooms),
+    }));
+  }
   if (url.pathname === '/__health') {
     return send(200, 'application/json', JSON.stringify({ app: 'agent-room', pid: process.pid, startedAt: hub.startedAt ?? null,
       rooms: rooms.map((r) => ({ id: r.id, root: r.cwd, pages: r.screen.clients.size })) }));
