@@ -8390,3 +8390,135 @@ test('capability tests: not-given rows derived from launch config, Claude Chrome
     await new Promise((done) => server.close(done));
   }
 });
+
+async function attentionServer(t, hub) {
+  const { createServer } = await import('node:http');
+  const { route } = await import('../src/ui.mjs');
+  const server = createServer((req, res) => route(hub, req, res));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    request: (path, options) => fetch(base + path, options),
+    async read() {
+      const response = await fetch(base + '/__attention');
+      assert.equal(response.status, 200);
+      return response.json();
+    },
+  };
+}
+
+test('attention reports idle discussion rounds and current waiting causes across rooms', async (t) => {
+  const { hub, first, pageOf } = await multiRoom();
+  const { first: other } = await multiRoom();
+  other.hub = hub;
+  hub.rooms.set(other.key, other);
+  hub.startedAt = '2026-11-30T09:00:00.000Z';
+  const { request, read } = await attentionServer(t, hub);
+  await handleLine('First topic', first);
+  await handleLine('/research', other);
+  const research = [...hub.rooms.values()].find((ctx) => ctx.cwd === other.cwd && ctx.state.research);
+  research.room.agents[0].turn = async () => 'Another finding';
+  await handleLine('Second topic', research);
+  const initial = await read();
+  assert.deepEqual(initial.server, { pid: process.pid, startedAt: hub.startedAt });
+  assert.equal(initial.items.length, 2);
+  const [round, capped] = initial.items;
+  assert.equal(round.kind, 'round-ended');
+  assert.equal(round.text, 'Discussion round ended: everyone passed');
+  assert.equal(round.room.folder, first.cwd);
+  assert.deepEqual(round.board, { name: first.board.name, title: 'First topic', url: pageOf(first) });
+  assert.equal(new Date(round.at).toISOString(), round.at);
+  assert.equal(capped.room.folder, other.cwd);
+  assert.match(capped.text, /lap cap reached/);
+  assert.deepEqual(await read(), initial);
+  first.busy = true;
+  assert.equal((await read()).items.some((item) => item.id === round.id), false);
+  first.busy = false;
+  await handleLine('Another round', first);
+  assert.notEqual((await read()).items[0].id, round.id);
+
+  const checkWaiting = async (kind, text) => {
+    const { items } = await read();
+    const matches = items.filter((item) => item.room.folder === first.cwd);
+    assert.deepEqual(matches.map((item) => [item.kind, item.text]), [[kind, text]]);
+    assert.deepEqual((await read()).items, items);
+  };
+  first.state.transcript.push({ speaker: 'Summary', outcome: 'agreed', text: '**Agreed**\n- decided\n\n**Next step**\n- Answer: option A or B?' });
+  await checkWaiting('summary-waiting', 'Summary has a next step for your review');
+  first.state.transcript.push({ speaker: 'Summary', outcome: 'agreed', text: '**Agreed**\n- ready\n\n**Next step**\n- Send to the Worker: ""' });
+  await checkWaiting('summary-waiting', 'its quoted instruction is empty');
+  first.retryFailure = { available: true, error: 'failed\nfull details' };
+  await checkWaiting('worker-failed', 'Worker failed: failed');
+  first.autoDev = { status: 'paused', reason: 'Review the last report' };
+  await checkWaiting('auto-dev-paused', 'Review the last report');
+
+  const origin = 'chrome-extension://' + 'a'.repeat(32);
+  const extension = await request('/__attention', { headers: { origin } });
+  assert.equal(extension.headers.get('access-control-allow-origin'), origin);
+  assert.equal(extension.headers.get('cache-control'), 'no-store');
+  assert.equal((await request('/__health', { headers: { origin } })).headers.get('access-control-allow-origin'), null);
+  assert.equal((await request('/__attention', { headers: { origin: 'https://example.org' } })).headers.get('access-control-allow-origin'), null);
+  const post = await request('/__attention', { method: 'POST' });
+  assert.equal(post.status, 405);
+  assert.equal(post.headers.get('allow'), 'GET');
+});
+
+test('attention reports scheduled outcomes once and links to the room after the board closes', async (t) => {
+  const { saveSchedule, getSchedule, runScheduledTask } = await import('../src/ui.mjs');
+  const { hub, first, contexts, pageOf } = await multiRoom();
+  const { read } = await attentionServer(t, hub);
+  first.scheduleFile = `${first.cwd}/schedule.json`;
+  first.testPrompt = async () => ({ outcome: 'ok' });
+  first.usage.checkQuotaFloor = () => ({ ok: true });
+  const task = saveSchedule(first, { action: 'add', kind: 'research', title: 'Attention scan',
+    date: '2026-11-30', time: '09:00', prompt: 'Look for findings' }).tasks[0];
+  const run = (minute) => runScheduledTask(first, task.id, { now: new Date(Date.UTC(2026, 10, 30, 9, minute)) });
+  assert.equal((await run(0)).status, 'ran');
+  const board = contexts().find((ctx) => ctx.state.research);
+  assert.equal(getSchedule(first).tasks[0].lastRun.board, board.board.name);
+  const { items: done } = await read();
+  assert.deepEqual(done.map((item) => item.kind), ['scheduled-done']);
+  assert.equal(done[0].board.url, pageOf(board));
+  assert.equal(done[0].at, '2026-11-30T09:00:00.000Z');
+
+  await handleLine('Continue by hand', board);
+  assert.deepEqual((await read()).items.map((item) => item.kind), ['round-ended', 'scheduled-done']);
+  await handleLine('/close', board);
+  assert.ok(board.queued.includes('/quit'));
+  hub.rooms.delete(board.key); // the CLI removes the context when its queued quit finishes
+  const { items: closed } = await read();
+  assert.deepEqual(closed.map((item) => item.kind), ['scheduled-done']);
+  assert.equal(closed[0].board.url, pageOf(first));
+  assert.equal(closed[0].board.name, done[0].board.name);
+  assert.equal(closed[0].id, done[0].id);
+
+  first.testPrompt = async () => ({ outcome: 'error', error: 'provider offline' });
+  assert.equal((await run(1)).status, 'skipped');
+  const { items: skipped } = await read();
+  assert.deepEqual(skipped.map((item) => item.kind), ['scheduled-skipped']);
+  assert.match(skipped[0].text, /provider offline/);
+
+  first.testPrompt = async () => ({ outcome: 'ok' });
+  const addRoom = hub.addRoom;
+  let stopEarly = false;
+  hub.addRoom = async (...args) => {
+    const result = await addRoom(...args);
+    result.ctx.usage.checkQuotaFloor = () => ({ ok: false, reason: 'low quota' });
+    for (const agent of result.ctx.room.agents) agent.turn = async () => {
+      if (stopEarly) return 'Still looking';
+      throw new Error('agent failed');
+    };
+    return result;
+  };
+  assert.equal((await run(2)).status, 'failed');
+  const { items: failed } = await read();
+  assert.deepEqual(failed.map((item) => item.kind), ['scheduled-failed']);
+  assert.match(failed[0].text, /agent failed/);
+  stopEarly = true;
+  assert.equal((await run(3)).status, 'stopped');
+  const { items: stopped } = await read();
+  assert.deepEqual(stopped.map((item) => item.kind), ['scheduled-failed']);
+  assert.match(stopped[0].text, /quota guard/);
+  assert.notEqual(stopped[0].id, failed[0].id);
+});

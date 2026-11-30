@@ -153,11 +153,11 @@ function saveSchedule(ctx, body) {
   return getSchedule(ctx);
 }
 
-function recordTaskRun(ctx, taskId, status, reason, at, triggerKey = undefined) {
+function recordTaskRun(ctx, taskId, status, reason, at, triggerKey, board) {
   const data = readSchedule(ctx);
   const task = data.tasks.find((t) => t.id === taskId);
   if (!task || (triggerKey !== undefined && task.lastTriggerKey !== triggerKey)) return;
-  task.lastRun = { at, status, reason: reason ?? null };
+  task.lastRun = { at, status, reason: reason ?? null, ...(board && { board }) };
   writeSchedule(ctx, data);
   broadcastSchedule(ctx);
 }
@@ -179,7 +179,7 @@ async function runScheduledResearch(ctx, task, data, { now, loadRoom }) {
     for (const c of siblings(ctx)) if (!c.stopped && c.screen) toScreen(c, { type: 'note', text, error });
   };
   const finish = (status, reason) => {
-    recordTaskRun(ctx, task.id, status, reason, at, task.lastTriggerKey);
+    recordTaskRun(ctx, task.id, status, reason, at, task.lastTriggerKey, runCtx?.board?.name);
     if (!started && (status === 'skipped' || status === 'failed')) {
       const label = title || runCtx?.board?.title || (task.board && (
         siblings(ctx).find((c) => !c.stopped && isBoard(c, task.board))?.board?.title

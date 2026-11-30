@@ -94,7 +94,7 @@ export type NoteRequest = { text: string } | { id: string; text: string } | { id
 export interface NoteSaved { id: string; title?: string; savedAt: string }
 // GET/POST __schedule (Schedule service): the quota floor and the scheduled research tasks; a POST
 // { action, … } (floor, toggle, delete, add, edit) answers with the new schedule.
-export interface ScheduleRun { at?: string | null; status: 'ran' | 'skipped' | 'stopped' | 'failed' | string; reason?: string | null }
+export interface ScheduleRun { at?: string | null; status: 'ran' | 'skipped' | 'stopped' | 'failed' | string; reason?: string | null; board?: string }
 export interface ScheduleTask { id: string; kind: 'research' | 'recurring'; title?: string | null; board?: string | null; date?: string; time: string; prompt: string; enabled: boolean; researchKind?: ResearchKind; running?: boolean; lastRun?: ScheduleRun | null }
 export interface ScheduleData { quotaFloor?: number; tasks: ScheduleTask[] }
 export type ScheduleRequest = { action: 'floor'; quotaFloor: number } | { action: 'toggle'; id: string; enabled: boolean } | { action: 'delete'; id: string }
@@ -152,6 +152,18 @@ export interface PromptTestRequest { provider: string; model: string }
 export interface ShellTokenReply { token: string }
 // POST __finder (docs-routes.mjs, macOS + loopback + matching Origin only): opens a folder inside the room in Finder.
 export interface FinderRequest { path: string }
+// GET /__attention: current server-wide attention items.
+export interface AttentionItem {
+  id: string;
+  room: { title: string; folder: string };
+  board: { title: string; name: string | null; url: string };
+  kind: 'auto-dev-paused' | 'worker-failed' | 'summary-waiting' | 'round-ended'
+    | 'scheduled-done' | 'scheduled-failed' | 'scheduled-skipped';
+  text: string;
+  at: string;
+}
+export interface AttentionReply { server: { pid: number; startedAt: string | null }; items: AttentionItem[] }
+
 // GET __rooms: this server's rooms, for Switch room….
 export interface RoomEntry { id: string; path: string; root: string; board: string | null; pages: number | null; current: boolean }
 // POST __newroom: {} asks the server's folder chooser; { token } creates the room it asked about; { token, cancel: true } drops it.
