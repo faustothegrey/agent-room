@@ -150,6 +150,8 @@ export interface HealthProgram { pid: number; provider: string; agent: string; r
 export interface PromptTestRequest { provider: string; model: string }
 // GET __shell/token (host-shell.mjs, pages on this computer only): the WebSocket's token.
 export interface ShellTokenReply { token: string }
+// POST __finder (docs-routes.mjs, macOS + loopback + matching Origin only): opens a folder inside the room in Finder.
+export interface FinderRequest { path: string }
 // GET __rooms: this server's rooms, for Switch room….
 export interface RoomEntry { id: string; path: string; root: string; board: string | null; pages: number | null; current: boolean }
 // POST __newroom: {} asks the server's folder chooser; { token } creates the room it asked about; { token, cancel: true } drops it.

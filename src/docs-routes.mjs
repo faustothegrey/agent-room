@@ -1,9 +1,52 @@
 // Screen HTTP routes. The facade supplies the current page and reloadable helpers.
-import { copyFileSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { copyFileSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
-import { extname, join } from 'node:path';
-import { handleShell, ownHost } from './host-shell.mjs';
+import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { handleShell, ownHost, refusal } from './host-shell.mjs';
 import { handleNotes } from './notes.mjs';
+
+const openInFinder = (target) => new Promise((done, fail) => execFile('open', [target], (err) => err ? fail(err) : done()));
+
+// POST /__finder: opens an existing directory inside the room root in macOS Finder.
+// Refused unless from this computer with a matching Origin (refusal in host-shell.mjs) and on macOS.
+export function handleFinder(req, res, url, dir, { platform = process.platform, open = openInFinder } = {}) {
+  if (url.pathname !== '/__finder') return false;
+  const headers = { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' };
+  const reply = (status, body = '', extra = {}) => { res.writeHead(status, { ...headers, ...extra }); res.end(body); };
+  if (req.method !== 'POST') { reply(405, 'Method Not Allowed', { allow: 'POST' }); return true; }
+  const why = refusal(req, { originRequired: true });
+  if (why) { reply(why[0], why[1]); return true; }
+  if (platform !== 'darwin') { reply(501, 'Open in Finder is only available on macOS.'); return true; }
+  let body = '', tooBig = false;
+  req.on('data', (chunk) => {
+    body += chunk;
+    if (body.length > 16_384 && !tooBig) { tooBig = true; reply(413, 'Request too large.'); req.destroy?.(); }
+  });
+  req.on('end', () => {
+    if (tooBig) return;
+    let parsed;
+    try { parsed = JSON.parse(body); } catch { return reply(400, 'Invalid JSON.'); }
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.path !== 'string') return reply(400, 'Folder path is required.');
+    let root;
+    try { root = realpathSync(dir); } catch { return reply(500, 'Room folder is unavailable.'); }
+    const rel = parsed.path;
+    if (rel.includes('\0') || isAbsolute(rel)) return reply(403, 'Forbidden: folder is outside the room.');
+    const prefix = root === sep ? sep : root + sep;
+    const candidate = resolve(root, rel);
+    if (candidate !== root && !candidate.startsWith(prefix)) return reply(403, 'Forbidden: folder is outside the room.');
+    let target;
+    try { target = realpathSync(candidate); } catch { return reply(404, 'Folder not found.'); }
+    if (target !== root && !target.startsWith(prefix)) return reply(403, 'Forbidden: folder is outside the room.');
+    let stat;
+    try { stat = statSync(target); } catch { return reply(404, 'Folder not found.'); }
+    if (!stat.isDirectory()) return reply(400, 'Not a folder.');
+    Promise.resolve(open(target)).then(
+      () => reply(204),
+      (err) => reply(500, err?.message || 'Could not open Finder.'));
+  });
+  return true;
+}
 
 export function createRoutes({ broadcast, resetEvent, handleNext, files }) {
 const { docFiles, servable, isViewable, roomBranch } = files;
@@ -92,6 +135,7 @@ function handleScreen(req, res, url, dir, screen) {
   }
   if (handleNext(req, res, url, screen)) return true;
   if (handleShell(req, res, url)) return true; // the terminal pane (host-shell.mjs)
+  if (handleFinder(req, res, url, dir)) return true; // Open in Finder (macOS, local only)
   if (handleNotes(req, res, url, dir)) return true; // the Notes pane (notes.mjs)
   // The heartbeat: the page and the Dock app ask every few seconds; a new pid means a new process.
   if (url.pathname === '/__health') {
