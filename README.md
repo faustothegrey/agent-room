@@ -791,8 +791,10 @@ rm -rf "$HOME/Applications/Agent Room.app" # osacompile ignores -s (stay open) w
 osacompile -s -o "$HOME/Applications/Agent Room.app" scripts/dock-launcher.applescript
 ```
 
-Then give it the room's icon, drawn in `scripts/icon.svg` (needs `rsvg-convert`:
-`brew install librsvg`). Re-signing is required after changing the bundle:
+Then give it the room's icon. The Dock artwork in `scripts/icon.svg` places the mark
+from `web/public/favicon.svg` on a light rounded tile. Keep the mark in both files in
+sync. Building the icon requires `rsvg-convert` (`brew install librsvg`). Re-signing is
+required after changing the bundle:
 
 ```sh
 app="$HOME/Applications/Agent Room.app"; icons="$(mktemp -d)/applet.iconset"; mkdir "$icons"
