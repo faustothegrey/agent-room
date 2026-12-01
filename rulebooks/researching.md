@@ -49,7 +49,8 @@ is capped: 30 on a Deep board, 6 on any other.
   - **Reach**: how much of the platform it changes.
   - **Benefit**: how much the User would notice it.
 
-  Then a verdict recommending one of: **drop it**, **open a sprint**, or **start a Deep
+  Then a verdict recommending one of: **drop it**, **open an analysis board** (in a data-analysis
+  room, `room.md` with `type: data-analysis`) or **open a sprint** (otherwise), or **start a Deep
   research**, and how certain it is.
 
 ### Deep
@@ -75,8 +76,9 @@ figures need. Use the labels **documented** (official source, with link), **test
 tried) or **assumed / from memory** in `quest.md` where they help a later reader judge a finding.
 
 ## No worker
-A research board sends no work. When a verdict calls for a change, propose that the User open a
-sprint for it, and say what that sprint would decide.
+A research board sends no work. When a verdict calls for a change, propose that the User open an
+**analysis board** in a data-analysis room (`room.md` with `type: data-analysis`), or a **sprint**
+otherwise, and say what it would decide.
 
 ## Learning
 After the User reacts to how a quest ended, add to the board's `learnings.md` what was learnt: what the User
