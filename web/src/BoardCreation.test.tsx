@@ -20,10 +20,11 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('creates each supported board beside the current one and follows the goto to its React page', async () => {
   setup(); const user = userEvent.setup(), boards = screen.getByLabelText('Boards');
-  for (const [label, command] of [['New sprint', '/new'], ['New brainstorm', '/brainstorm'], ['New workbench', '/workbench'], ['New analysis', '/analysis'], ['New research', '/research']]) {
+  for (const [label, command] of [['New sprint', '/new'], ['New brainstorm', '/brainstorm'], ['New workbench', '/workbench'], ['New research', '/research']]) {
     await user.click(within(boards).getByRole('button', { name: label }));
     await waitFor(() => expect(says()).toContain(command));
   }
+  expect(within(boards).queryByRole('button', { name: 'New analysis' })).toBeNull();
   Source.current.send({ type: 'goto', url: '/r/next/__room' }); expect(navigate).toHaveBeenCalledWith('/r/next/__room');
 });
 
@@ -31,7 +32,6 @@ it('places creation buttons in their matching collapsible sections', async () =>
   setup(); const user = userEvent.setup();
   for (const [section, labels] of [
     ['Sprints (0)', ['New sprint', 'New workbench']],
-    ['Analysis (0)', ['New analysis']],
     ['Research (0)', ['New research']],
     ['Brainstorms (0)', ['New brainstorm']],
   ] as const) {
@@ -71,7 +71,7 @@ it('sends the first message to name an unnamed discussion, brainstorm or researc
   for (const [extra, hint, message] of [
     [{ started: false }, 'No active sprints: your first message starts one.', 'A discussion'],
     [{ brainstorm: true }, 'Your first message names this brainstorm and saves it here.', 'An idea'],
-    [{ analysis: true }, 'Your first message names this analysis board and saves it here.', 'Check figures'],
+    [{ roomType: 'data-analysis', analysis: true }, 'Your first message names this analysis board and saves it here.', 'Check figures'],
     [{ research: true }, 'Your first message names this research board and saves it here.', 'A question'],
   ] as const) {
     reset({ active: null, multi: true, ...extra }); expect(screen.getByText(hint)).toBeTruthy();
@@ -198,11 +198,34 @@ it('shows analysis boards in Analysis with the chart icon, no Worker tab, and no
     ok: true, text: async () => '',
     json: async () => url.includes('detail=1') ? { files: ['discussions/2026-11-01-budget/notes.md'], unviewable: [], branch: null } : [],
   }));
-  setup({ active: 'discussions/2026-11-01-budget', board: 'Budget', analysis: true, analyses: ['2026-11-01-budget'] });
+  setup({ roomType: 'data-analysis', active: 'discussions/2026-11-01-budget', board: 'Budget', analysis: true, analyses: ['2026-11-01-budget'] });
   expect(screen.queryByRole('tab', { name: /Worker/ })).toBeNull();
   expect(kindGroup()).toBeNull();
   expect(document.querySelector('#disc span[title="Analysis"]')?.textContent).toBe('📊');
   const analysisSection = await screen.findByText('Analysis (1)');
   expect(within(analysisSection.closest('details')!).getByRole('button', { name: /Budget/ })).toBeTruthy();
-  expect(screen.getByText('Sprints (0)')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'New sprint' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'New workbench' })).toBeNull();
+  expect(within(screen.getByLabelText('Boards')).getByRole('button', { name: 'New analysis' })).toBeTruthy();
+});
+
+it('hides sprint/workbench creation in data-analysis rooms while keeping existing sprints visible, and hides analysis creation in app rooms while keeping existing analysis boards visible', async () => {
+  fetchMock.mockImplementation(async (url: string) => ({
+    ok: true, text: async () => '',
+    json: async () => url.includes('detail=1') ? { files: ['discussions/2026-11-01-old-sprint/notes.md', 'discussions/2026-11-02-old-analysis/notes.md'], unviewable: [], branch: null } : [],
+  }));
+  // App room: existing analysis board is listed, but no New analysis button.
+  setup({ roomType: 'app', active: 'discussions/2026-11-01-old-sprint', analyses: ['2026-11-02-old-analysis'] });
+  const boards = screen.getByLabelText('Boards');
+  await waitFor(() => expect(within(boards).getByText('Analysis (1)')).toBeTruthy());
+  expect(within(boards).queryByRole('button', { name: 'New analysis' })).toBeNull();
+  expect(within(boards).getByRole('button', { name: 'New sprint' })).toBeTruthy();
+  expect(within(boards).getByRole('button', { name: 'New workbench' })).toBeTruthy();
+
+  // Data-analysis room: existing sprint is listed, but no New sprint or New workbench buttons; New analysis is offered.
+  reset({ roomType: 'data-analysis', active: 'discussions/2026-11-02-old-analysis', analysis: true, analyses: ['2026-11-02-old-analysis'] });
+  await waitFor(() => expect(within(boards).getByText('Sprints (1)')).toBeTruthy());
+  expect(within(boards).queryByRole('button', { name: 'New sprint' })).toBeNull();
+  expect(within(boards).queryByRole('button', { name: 'New workbench' })).toBeNull();
+  expect(within(boards).getByRole('button', { name: 'New analysis' })).toBeTruthy();
 });

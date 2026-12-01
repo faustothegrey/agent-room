@@ -7026,7 +7026,7 @@ test('research board: .research marker, briefing, researching instructions on cr
 });
 
 test('analysis board: .analysis marker, analyzing rulebook, 10 laps, no auto-summary, no worker, Close and Delete', async () => {
-  const { existsSync, readFileSync } = await import('node:fs');
+  const { existsSync, readFileSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { ANALYSIS_MARKER, isAnalysisDir, queueWork, checkSummary, reloaded } = await import('../src/ui.mjs');
   const { RULEBOOK_LAYERS, intro, rulebookPath } = await import('../src/instructions.mjs');
@@ -7039,6 +7039,7 @@ test('analysis board: .analysis marker, analyzing rulebook, 10 laps, no auto-sum
   const expectedAnalysisRules = [citizenship, groupChat, analyzing].join('\n\n');
 
   const cwd = await tmp('analysis-board-');
+  writeFileSync(join(cwd, 'room.md'), '---\ntype: data-analysis\n---\n\nFinance room.\n');
   const ctx = { ...freshCtx(), cwd, agentSpecs: 'claude:A,codex:B', workerSpec: 'claude:W' };
   Object.assign(ctx, await load(ctx, '?an-1'));
   await reloaded(ctx);
@@ -7100,7 +7101,7 @@ test('analysis board: .analysis marker, analyzing rulebook, 10 laps, no auto-sum
   assert.equal(capNotice, '(lap cap reached)');
 
   // Resume from paused checkpoint keeps analyzing rules.
-  await handleLine('/new', ctx);
+  await handleLine('/brainstorm', ctx);
   assert.equal(ctx.state.analysis, false);
   assert.notEqual(ctx.rulebooks.active, expectedAnalysisRules);
   await handleLine(`/resume ${name}`, ctx);
@@ -7178,6 +7179,147 @@ test('acceptance fixture: adding .analysis to an existing sprint folder and usin
   assert.match(prompts[0], /rulebooks\/analyzing\.md/);
   assert.match(prompts[0], /This session continues the analysis board in /);
   assert.match(prompts[0], /knowledge\//);
+});
+
+test('room.md room types: app vs data-analysis gating, first-prompt room.md context, newRoom checkbox, and brainstorm/research to analysis conversions', async () => {
+  const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { ANALYSIS_MARKER, RESEARCH_MARKER, ROOM_FILE, readRoomType, isDataAnalysisRoom, newRoom, queueWork, reloaded } = await import('../src/ui.mjs');
+  const { rulebookPath } = await import('../src/instructions.mjs');
+
+  const expectedAnalysisRules = ['citizenship', 'group-chat', 'analyzing']
+    .map((n) => readFileSync(rulebookPath(n), 'utf8').trimEnd()).join('\n\n');
+
+  // 1. App room (no room.md, or other type): refuses /analysis, still tells agents to read room.md when present.
+  const appDir = await tmp('app-room-');
+  assert.equal(readRoomType(appDir), 'app');
+  assert.equal(isDataAnalysisRoom(appDir), false);
+  const appNotes = [];
+  const appCtx = { ...freshCtx(), cwd: appDir, agentSpecs: 'claude:A,codex:B', workerSpec: 'claude:W', noScreen: true };
+  Object.assign(appCtx, await load(appCtx, '?app-room-1'));
+  await reloaded(appCtx);
+  appCtx.screen.clients.add({ write(chunk) { if (chunk.includes('"type":"note"')) appNotes.push(JSON.parse(chunk.slice(6))); } });
+  await handleLine('/analysis', appCtx);
+  assert.equal(!!appCtx.state.analysis, false);
+  assert.ok(appNotes.some((n) => n.error && /data-analysis rooms/i.test(n.text)));
+
+  // room.md with another type is still an app room, and sprint/brainstorm/research agents are told to read it.
+  writeFileSync(join(appDir, ROOM_FILE), '---\ntype: notes\n---\n\nGeneral notes room.\n');
+  assert.equal(readRoomType(appDir), 'app');
+  appCtx.suggestTitle = async () => ({ title: 'App sprint' });
+  const appPrompts = [];
+  appCtx.room.agents[0].turn = async (p) => { appPrompts.push(p); return 'PASS'; };
+  appCtx.room.agents[1].turn = async () => 'PASS';
+  await handleLine('Start sprint', appCtx);
+  assert.match(appPrompts[0], /Read .*room\.md as context about this room\./);
+
+  // 2. Creating a room via newRoom: dataAnalysis checkbox writes room.md unless already present.
+  const freshFolder = await tmp('newroom-da-');
+  const existingRoomMdFolder = await tmp('newroom-existing-');
+  writeFileSync(join(existingRoomMdFolder, ROOM_FILE), '---\ntype: custom\n---\n\nKeep me.\n');
+  const addedFolders = [];
+  const creatorCtx = { ...freshCtx(), cwd: appDir, agentSpecs: 'claude:A,codex:B', workerSpec: 'claude:W',
+    hub: { rooms: new Map(), addRoom: async (folder) => { addedFolders.push(folder); return { ctx: { cwd: folder, id: 'r1', screen: { clients: new Set() } }, existing: false }; } } };
+  const first = await newRoom(creatorCtx, {}, async () => freshFolder);
+  assert.equal(first.confirm, true);
+  await newRoom(creatorCtx, { token: first.token, dataAnalysis: true });
+  assert.equal(existsSync(join(freshFolder, ROOM_FILE)), true);
+  assert.equal(readRoomType(freshFolder), 'data-analysis');
+  const second = await newRoom(creatorCtx, {}, async () => existingRoomMdFolder);
+  await newRoom(creatorCtx, { token: second.token, dataAnalysis: true });
+  assert.match(readFileSync(join(existingRoomMdFolder, ROOM_FILE), 'utf8'), /Keep me\./);
+
+  // 3. Data-analysis room: refuses /new and /workbench, no "Open a sprint" worker message, existing sprints still work.
+  const daDir = await tmp('da-room-');
+  writeFileSync(join(daDir, ROOM_FILE), '---\ntype: data-analysis\n---\n\nPersonal finances.\n');
+  assert.equal(readRoomType(daDir), 'data-analysis');
+  const oldSprint = '2026-11-10-old-sprint';
+  mkdirSync(join(daDir, 'discussions', oldSprint, 'transcripts'), { recursive: true });
+  writeFileSync(join(daDir, 'discussions', oldSprint, 'notes.md'), '# Old sprint\n');
+
+  const daNotes = [];
+  const daCtx = { ...freshCtx(), cwd: daDir, agentSpecs: 'claude:A,codex:B', workerSpec: 'claude:W', noScreen: true, state: { transcript: [], seen: new Map(), analysis: true } };
+  Object.assign(daCtx, await load(daCtx, '?da-room-1'));
+  await reloaded(daCtx);
+  daCtx.screen.clients.add({ write(chunk) { if (chunk.includes('"type":"note"')) daNotes.push(JSON.parse(chunk.slice(6))); } });
+  assert.equal(daCtx.screen.room.roomType, 'data-analysis');
+  assert.equal(daCtx.rulebooks.active, expectedAnalysisRules);
+
+  await handleLine('/new', daCtx);
+  assert.ok(daNotes.some((n) => n.error && /Sprints are not used in a data-analysis room/i.test(n.text)));
+  daNotes.length = 0;
+  await handleLine('/workbench', daCtx);
+  assert.ok(daNotes.some((n) => n.error && /Workbenches are not used in a data-analysis room/i.test(n.text)));
+  daNotes.length = 0;
+  queueWork(daCtx, 'do something');
+  assert.ok(daNotes.some((n) => n.error && /has no worker/i.test(n.text) && !/Open a sprint/i.test(n.text)));
+
+  // Existing sprint in a data-analysis room can still be resumed and closed.
+  await handleLine(`/resume ${oldSprint}`, daCtx);
+  assert.equal(daCtx.board.name, oldSprint);
+  daCtx.closingAgent = () => ({ name: 'W', turn: async () => 'Closed old sprint (pending-instructions.md: none).' });
+  await handleLine('/close', daCtx);
+  assert.equal(existsSync(join(daDir, 'discussions', oldSprint, 'closing-statement.md')), true);
+  // Closing the last board leaves an empty data-analysis room on a new Analysis board.
+  assert.equal(daCtx.state.analysis, true);
+  assert.equal(daCtx.rulebooks.active, expectedAnalysisRules);
+
+  // 4. Convert brainstorm -> analysis board in a data-analysis room.
+  daCtx.suggestTitle = async () => ({ title: 'Tax idea' });
+  await handleLine('/brainstorm', daCtx);
+  daCtx.room.agents[0].turn = async () => 'Let us check tax brackets.';
+  daCtx.room.agents[1].turn = async () => 'PASS';
+  await handleLine('Explore tax brackets', daCtx);
+  const brainName = daCtx.board.name;
+  // Converting brainstorm to sprint is refused in a data-analysis room.
+  daNotes.length = 0;
+  await handleLine(`/convert brainstorms/${brainName}`, daCtx);
+  assert.ok(daNotes.some((n) => n.error && /Sprints are not used in a data-analysis room/i.test(n.text)));
+  // Converting brainstorm to analysis board moves it to discussions/, writes .analysis, loads analyzing.md.
+  await handleLine(`/convert brainstorms/${brainName} analysis`, daCtx);
+  assert.equal(daCtx.state.analysis, true);
+  assert.equal(!!daCtx.state.research, false);
+  assert.equal(existsSync(join(daDir, 'discussions', brainName, ANALYSIS_MARKER)), true);
+  assert.equal(existsSync(join(daDir, 'discussions', brainName, RESEARCH_MARKER)), false);
+  assert.ok(daCtx.screen.room.analyses.includes(brainName));
+  assert.ok(!daCtx.screen.room.researches.includes(brainName));
+  assert.equal(daCtx.rulebooks.active, expectedAnalysisRules);
+  const convertedBrainPrompts = [];
+  daCtx.room.agents[0].turn = async (p) => { convertedBrainPrompts.push(p); return 'PASS'; };
+  daCtx.room.agents[1].turn = async () => 'PASS';
+  await handleLine('Start the analysis', daCtx);
+  assert.match(convertedBrainPrompts[0], /rulebooks\/analyzing\.md/);
+  assert.match(convertedBrainPrompts[0], /This analysis board was turned from a brainstorm\./);
+  assert.match(convertedBrainPrompts[0], /Read .*room\.md as context about this room\./);
+
+  // 5. Convert research board -> analysis board in a data-analysis room.
+  daCtx.suggestTitle = async () => ({ title: 'Pension study' });
+  await handleLine('/research', daCtx);
+  daCtx.room.agents[0].turn = async () => 'Investigating INPS rules.';
+  daCtx.room.agents[1].turn = async () => 'PASS';
+  await handleLine('Study INPS rules', daCtx);
+  const resName = daCtx.board.name;
+  assert.equal(existsSync(join(daDir, 'discussions', resName, RESEARCH_MARKER)), true);
+  // Converting research to sprint is refused in a data-analysis room.
+  daNotes.length = 0;
+  await handleLine(`/convert discussions/${resName}`, daCtx);
+  assert.ok(daNotes.some((n) => n.error && /Sprints are not used in a data-analysis room/i.test(n.text)));
+  // Converting research to analysis removes .research, writes .analysis, appears only under Analysis, loads analyzing.md.
+  await handleLine(`/convert discussions/${resName} analysis`, daCtx);
+  assert.equal(daCtx.state.analysis, true);
+  assert.equal(!!daCtx.state.research, false);
+  assert.equal(existsSync(join(daDir, 'discussions', resName, ANALYSIS_MARKER)), true);
+  assert.equal(existsSync(join(daDir, 'discussions', resName, RESEARCH_MARKER)), false);
+  assert.ok(daCtx.screen.room.analyses.includes(resName));
+  assert.ok(!daCtx.screen.room.researches.includes(resName));
+  assert.equal(daCtx.rulebooks.active, expectedAnalysisRules);
+  const convertedResPrompts = [];
+  daCtx.room.agents[0].turn = async (p) => { convertedResPrompts.push(p); return 'PASS'; };
+  daCtx.room.agents[1].turn = async () => 'PASS';
+  await handleLine('Now run the numbers', daCtx);
+  assert.match(convertedResPrompts[0], /rulebooks\/analyzing\.md/);
+  assert.match(convertedResPrompts[0], /This analysis board was turned from a research board\./);
+  assert.match(convertedResPrompts[0], /Read .*room\.md as context about this room\./);
 });
 
 test('convert brainstorm to research: move, .research marker, fresh sessions with researching rules, briefing, busy refusal, and failure paths', async () => {

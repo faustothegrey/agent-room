@@ -47,6 +47,32 @@ const RESEARCH_MARKER = '.research';
 const isResearchDir = (dir) => !!dir && existsSync(join(dir, RESEARCH_MARKER));
 const ANALYSIS_MARKER = '.analysis';
 const isAnalysisDir = (dir) => !!dir && existsSync(join(dir, ANALYSIS_MARKER));
+const ROOM_FILE = 'room.md';
+const DATA_ANALYSIS_ROOM_TEMPLATE = `---
+type: data-analysis
+---
+
+Describe what this data-analysis room covers, where its source documents live, and any conventions agents should follow.
+`;
+const hasRoomFile = (dir) => !!dir && existsSync(join(dir, ROOM_FILE));
+function readRoomType(dir) {
+  if (!dir) return 'app';
+  let text;
+  try { text = readFileSync(join(dir, ROOM_FILE), 'utf8'); } catch { return 'app'; }
+  const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (!fm) return 'app';
+  const match = /^type:\s*(.+?)\s*$/m.exec(fm[1]);
+  if (!match) return 'app';
+  const value = match[1].replace(/^(['"])(.*)\1$/, '$2').trim();
+  return value === 'data-analysis' ? 'data-analysis' : 'app';
+}
+const isDataAnalysisRoom = (dir) => readRoomType(dir) === 'data-analysis';
+function writeDataAnalysisRoomFile(dir) {
+  const file = join(dir, ROOM_FILE);
+  if (existsSync(file)) return false;
+  writeFileSync(file, DATA_ANALYSIS_ROOM_TEMPLATE);
+  return true;
+}
 // A research board's kind, chosen once when it is created and saved in its .research marker as
 // words after "research" ("research deep theoretical"). A marker without them (every board made
 // before kinds, and a brainstorm turned into research) is Feasibility: { deep: false, theoretical: false }.
@@ -437,9 +463,10 @@ function briefing(ctx) {
   // Start fresh: its checkpoint's latest summary, marked if it wasn't agreed (see startFresh).
   const s = continued ? ctx.freshSummary : null;
   const summary = !s ? '' : `\n\nThe latest summary from the previous session (${s.outcome === 'agreed' ? `agreed, by ${s.by}` : `**not agreed**: the last version, by ${s.by}; treat its points as proposals`}):\n\n${s.text}`;
+  const roomContext = hasRoomFile(ctx.cwd) ? ` Read ${join(ctx.cwd, ROOM_FILE)} as context about this room.` : '';
   if (ctx.state.brainstorm) {
     const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/. `
-      + `You may read the project in the room's root, ${ctx.cwd}.`;
+      + `You may read the project in the room's root, ${ctx.cwd}.${roomContext}`;
     if (!continued) return rules;
     // A fresh start with no summary: its saved transcripts are the record to read first.
     const transcripts = `${join(dir, 'transcripts')}/`;
@@ -452,44 +479,55 @@ function briefing(ctx) {
       if (ctx.board.fromBrainstorm) {
         const transcripts = `${join(dir, 'transcripts')}/`;
         return `This research board was turned from a brainstorm. Its folder is ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there. `
-          + `The room's root, ${ctx.cwd}, holds the work itself. `
+          + `The room's root, ${ctx.cwd}, holds the work itself.${roomContext} `
           + `Before replying, read its earlier brainstorm transcripts in ${transcripts}`
           + (s ? ` (the transcripts are the source; this summary of them may omit details):${summary}` : '.');
       }
       if (existsSync(join(dir, 'closing-statement.md'))) {
         const text = readFileSync(join(dir, 'closing-statement.md'), 'utf8');
-        return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there. Start from its closing statement:\n\n${text}${summary}`;
+        return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there.${roomContext} Start from its closing statement:\n\n${text}${summary}`;
       }
-      return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there. Read its quest.md, learnings.md and transcripts/ folder.${summary}`;
+      return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there.${roomContext} Read its quest.md, learnings.md and transcripts/ folder.${summary}`;
     }
     const instr = ctx.instructions ?? defaultInstructions;
-    return instr.fill(instr.RESEARCH_BRIEFING, { dir, root: ctx.cwd });
+    return instr.fill(instr.RESEARCH_BRIEFING, { dir, root: ctx.cwd }) + roomContext;
   }
   if (ctx.state.analysis) {
     if (continued) {
+      if (ctx.board.fromBrainstorm) {
+        const transcripts = `${join(dir, 'transcripts')}/`;
+        return `This analysis board was turned from a brainstorm. Its folder is ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/. `
+          + `The room's root, ${ctx.cwd}, holds the source documents and the shared knowledge base.${roomContext} `
+          + `Before replying, read its earlier brainstorm transcripts in ${transcripts}`
+          + (s ? ` (the transcripts are the source; this summary of them may omit details):${summary}` : '.');
+      }
+      if (ctx.board.fromResearch) {
+        return `This analysis board was turned from a research board. Its folder is ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext} `
+          + `Before replying, read its research notes and earlier transcripts in ${join(dir, 'transcripts')}/${s ? ` (the transcripts are the source; this summary may omit details):${summary}` : '.'}`;
+      }
       if (existsSync(join(dir, 'closing-statement.md'))) {
         const text = readFileSync(join(dir, 'closing-statement.md'), 'utf8');
-        return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/. Start from its closing statement:\n\n${text}${summary}`;
+        return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext} Start from its closing statement:\n\n${text}${summary}`;
       }
-      return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/. Read its notes, drawings and transcripts/ folder.${summary}`;
+      return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext} Read its notes, drawings and transcripts/ folder.${summary}`;
     }
     const instr = ctx.instructions ?? defaultInstructions;
-    return instr.fill(instr.ANALYSIS_BRIEFING, { dir, root: ctx.cwd });
+    return instr.fill(instr.ANALYSIS_BRIEFING, { dir, root: ctx.cwd }) + roomContext;
   }
   if (continued) {
     if (ctx.board.fromResearch) {
-      return `This sprint was turned from a research board. Its folder is ${dir}: create, read and write this sprint's documents there. `
+      return `This sprint was turned from a research board. Its folder is ${dir}: create, read and write this sprint's documents there.${roomContext} `
         + `Before replying, read its research notes and earlier transcripts in ${join(dir, 'transcripts')}/${s ? ` (the transcripts are the source; this summary may omit details):${summary}` : '.'}`;
     }
     if (existsSync(join(dir, 'closing-statement.md'))) {
       const text = readFileSync(join(dir, 'closing-statement.md'), 'utf8');
-      return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there. Start from its closing statement:\n\n${text}${summary}`;
+      return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there.${roomContext} Start from its closing statement:\n\n${text}${summary}`;
     }
-    return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there. Start from its handoff `
+    return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there.${roomContext} Start from its handoff `
       + '(see "Where to start reading" in your rulebook); you can also read its notes and its transcripts/ folder.' + summary;
   }
   const instr = ctx.instructions ?? defaultInstructions;
-  return instr.fill(instr.BRIEFING, { dir, root: ctx.cwd });
+  return instr.fill(instr.BRIEFING, { dir, root: ctx.cwd }) + roomContext;
 }
 
 // ── Checkpoints ───────────────────────────────────────────────────────
@@ -1113,22 +1151,29 @@ async function freshBrainstorm(ctx, ref) {
   note(ctx, `Started the brainstorm ${name} afresh: your next message starts a new session there, ${summary ? `with its latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : 'pointing the agents to its transcripts'}. Its saved sessions and chat were discarded.`);
 }
 
-// /convert brainstorms/<name> research (Turn into research): moves brainstorms/<name>/ to
-// discussions/<name>/, writes .research, ends old sessions, and starts fresh sessions with the
-// researching rulebook (briefed from its transcripts/ and latest summary).
-async function convertBrainstormToResearch(ctx, ref) {
+// /convert brainstorms/<name> research|analysis (Turn into research / Turn into an analysis board):
+// moves brainstorms/<name>/ to discussions/<name>/, writes .research or .analysis, ends old sessions,
+// and starts fresh sessions with the matching rulebook (briefed from its transcripts/ and latest summary).
+async function convertBrainstormToNoWorker(ctx, ref, target) {
+  const isAnalysis = target === 'analysis';
+  const kindLabel = isAnalysis ? 'analysis board' : 'research board';
+  const markerName = isAnalysis ? ANALYSIS_MARKER : RESEARCH_MARKER;
+  const markerContent = isAnalysis ? 'analysis\n' : 'research\n';
+  if (isAnalysis && !isDataAnalysisRoom(ctx.cwd)) {
+    return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md). Nothing was changed.', true);
+  }
   const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), ref);
   if (!b) return note(ctx, `✗ No brainstorm "${ref}" in ${join(ctx.cwd, BRAINSTORMS)}. Nothing was changed.`, true);
-  if (b.section) return note(ctx, `✗ ${b.name} is in ${b.section}/: make it active before turning it into a research board. Nothing was moved.`, true);
+  if (b.section) return note(ctx, `✗ ${b.name} is in ${b.section}/: make it active before turning it into ${isAnalysis ? 'an analysis board' : 'a research board'}. Nothing was moved.`, true);
   const name = b.name, from = join(ctx.cwd, BRAINSTORMS, name);
   const open = siblings(ctx).find((c) => isBrainstorm(c, name));
   if (ctx.busy || open?.busy) {
-    return note(ctx, `✗ ${name} can't become a research board while a round or summary is running. Try again when it finishes; nothing was moved.`, true);
+    return note(ctx, `✗ ${name} can't become ${isAnalysis ? 'an analysis board' : 'a research board'} while a round or summary is running. Try again when it finishes; nothing was moved.`, true);
   }
-  if (open && open !== ctx) { open.say?.(`/convert ${ref} research`); return goto(ctx, open); }
+  if (open && open !== ctx) { open.say?.(`/convert ${ref} ${target}`); return goto(ctx, open); }
   const parent = join(ctx.cwd, 'discussions'), dest = join(parent, name);
   const clash = [dest, ...SECTIONS.map((s) => join(parent, s, name)), ...SECTIONS.map((s) => join(ctx.cwd, BRAINSTORMS, s, name))].find((p) => existsSync(p));
-  if (clash) return note(ctx, `✗ ${name} can't become a research board: ${relative(ctx.cwd, clash)} already exists. Nothing was moved.`, true);
+  if (clash) return note(ctx, `✗ ${name} can't become ${isAnalysis ? 'an analysis board' : 'a research board'}: ${relative(ctx.cwd, clash)} already exists. Nothing was moved.`, true);
 
   const saved = readCheckpoint(ctx, ref);
   const title = open?.board?.title ?? (typeof saved?.discussion?.title === 'string' ? saved.discussion.title : name);
@@ -1142,17 +1187,17 @@ async function convertBrainstormToResearch(ctx, ref) {
     : null;
   const summary = openSummary ?? checkpointSummary(saved);
 
-  // Build fresh research sessions BEFORE moving files or ending the brainstorm's sessions, so a
+  // Build fresh sessions BEFORE moving files or ending the brainstorm's sessions, so a
   // failure here leaves the brainstorm's files, sessions and checkpoint untouched.
   let loaded = null, nextState = null, nextSessions = null;
   if (open) {
-    nextState = { transcript: [], seen: new Map(), brainstorm: false, research: true };
+    nextState = { transcript: [], seen: new Map(), brainstorm: false, ...(isAnalysis ? { analysis: true } : { research: true }) };
     nextSessions = new Map();
     const next = { ...open, board: null, agentSpecs, workerSpec, sessions: nextSessions, state: nextState };
     try {
-      loaded = await load(next, `?convert-research=${Date.now()}`);
+      loaded = await load(next, `?convert-${target}=${Date.now()}`);
     } catch (err) {
-      return note(ctx, `✗ Couldn't start fresh research sessions for ${name}: ${err.message}. Nothing was moved; the brainstorm's files, sessions and checkpoint are untouched.`, true);
+      return note(ctx, `✗ Couldn't start fresh ${target} sessions for ${name}: ${err.message}. Nothing was moved; the brainstorm's files, sessions and checkpoint are untouched.`, true);
     }
   }
 
@@ -1160,21 +1205,21 @@ async function convertBrainstormToResearch(ctx, ref) {
     return note(ctx, `✗ Couldn't prepare discussions/ for ${name}: ${err.message}. Nothing was moved.`, true);
   }
   try { mkdirSync(dest); } catch (err) {
-    return note(ctx, `✗ ${name} can't become a research board: ${err.code === 'EEXIST' ? `discussions/${name} already exists` : err.message}. Nothing was moved.`, true);
+    return note(ctx, `✗ ${name} can't become ${isAnalysis ? 'an analysis board' : 'a research board'}: ${err.code === 'EEXIST' ? `discussions/${name} already exists` : err.message}. Nothing was moved.`, true);
   }
   try { renameSync(from, dest); } catch (err) {
     try { rmdirSync(dest); } catch {}
     return note(ctx, `✗ Couldn't move ${name} to discussions/: ${err.message}. Nothing was moved; the brainstorm's files and checkpoint are untouched.`, true);
   }
-  const markerPath = join(dest, RESEARCH_MARKER);
+  const markerPath = join(dest, markerName);
   try {
-    writeFileSync(markerPath, 'research\n');
+    writeFileSync(markerPath, markerContent);
   } catch (err) {
     try {
       renameSync(dest, from);
-      return note(ctx, `✗ Couldn't write .research in discussions/${name}: ${err.message}. Moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
+      return note(ctx, `✗ Couldn't write ${markerName} in discussions/${name}: ${err.message}. Moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
     } catch (rbErr) {
-      return note(ctx, `✗ Couldn't write .research in discussions/${name}: ${err.message}. The folder was moved to discussions/${name} and moving it back failed (${rbErr.message}); its old checkpoint is still under ${ref}.`, true);
+      return note(ctx, `✗ Couldn't write ${markerName} in discussions/${name}: ${err.message}. The folder was moved to discussions/${name} and moving it back failed (${rbErr.message}); its old checkpoint is still under ${ref}.`, true);
     }
   }
 
@@ -1183,7 +1228,7 @@ async function convertBrainstormToResearch(ctx, ref) {
     root: realpathSync(ctx.cwd),
     at: new Date().toISOString(),
     discussion: { name, title },
-    research: true,
+    ...(isAnalysis ? { analysis: true } : { research: true }),
     fromBrainstorm: true,
     fresh: true,
     summary,
@@ -1196,9 +1241,9 @@ async function convertBrainstormToResearch(ctx, ref) {
     try {
       try { unlinkSync(markerPath); } catch {}
       renameSync(dest, from);
-      return note(ctx, `✗ Couldn't save the research board checkpoint for ${name}: ${err.message}. Removed .research and moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
+      return note(ctx, `✗ Couldn't save the ${kindLabel} checkpoint for ${name}: ${err.message}. Removed ${markerName} and moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
     } catch (rbErr) {
-      return note(ctx, `✗ Couldn't save the research board checkpoint for ${name}: ${err.message}. The folder is at discussions/${name} with .research and moving it back failed (${rbErr.message}); the old checkpoint is still under ${ref}.`, true);
+      return note(ctx, `✗ Couldn't save the ${kindLabel} checkpoint for ${name}: ${err.message}. The folder is at discussions/${name} with ${markerName} and moving it back failed (${rbErr.message}); the old checkpoint is still under ${ref}.`, true);
     }
   }
 
@@ -1206,7 +1251,7 @@ async function convertBrainstormToResearch(ctx, ref) {
   if (open) {
     if (open.logPath) {
       open.logPath = moveFile(open.logPath);
-      try { appendFileSync(open.logPath, `_(turned into a research board: ${dest})_\n\n`); } catch {}
+      try { appendFileSync(open.logPath, `_(turned into ${isAnalysis ? 'an analysis board' : 'a research board'}: ${dest})_\n\n`); } catch {}
     }
     for (const a of open.room.agents) if (a.reset) a.reset();
     detachWorker(open);
@@ -1247,20 +1292,30 @@ async function convertBrainstormToResearch(ctx, ref) {
     toScreen(c, { type: 'moved', from: `${BRAINSTORMS}/${name}`, to: `discussions/${name}` });
   }
   showHeader(ctx);
-  note(ctx, `Turned the brainstorm ${name} into the research board ${name}, in discussions/: old sessions ended; the same agents start fresh with the research rulebook, reading its transcripts/${summary ? ` and latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : ''}.${cleanupWarning}`);
+  note(ctx, `Turned the brainstorm ${name} into the ${kindLabel} ${name}, in discussions/: old sessions ended; the same agents start fresh with the ${isAnalysis ? 'analyzing' : 'research'} rulebook, reading its transcripts/${summary ? ` and latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : ''}.${cleanupWarning}`);
 }
+const convertBrainstormToResearch = (ctx, ref) => convertBrainstormToNoWorker(ctx, ref, 'research');
+const convertBrainstormToAnalysis = (ctx, ref) => convertBrainstormToNoWorker(ctx, ref, 'analysis');
 
-// Turn an active research board into a discussion in the same folder, with fresh sessions.
-async function convertResearchToSprint(ctx, ref) {
+// Turn an active research board into a sprint or analysis board in the same folder, with fresh sessions.
+async function convertResearchTo(ctx, ref, target) {
+  const isAnalysis = target === 'analysis';
+  const kindLabel = isAnalysis ? 'an analysis board' : 'a sprint';
+  if (isAnalysis && !isDataAnalysisRoom(ctx.cwd)) {
+    return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md). Nothing was changed.', true);
+  }
+  if (!isAnalysis && isDataAnalysisRoom(ctx.cwd)) {
+    return note(ctx, '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was changed.', true);
+  }
   const parent = join(ctx.cwd, 'discussions');
   const normalized = ref.startsWith('discussions/') ? ref.slice('discussions/'.length) : ref;
   const d = boardRef(parent, normalized);
   if (!d || !isResearchDir(join(parent, d.section ?? '', d.name))) return note(ctx, `✗ No research board "${ref}". Nothing was changed.`, true);
-  if (d.section) return note(ctx, `✗ ${d.name} is in ${d.section}/: make it active before turning it into a sprint.`, true);
-  const name = d.name, dir = join(parent, name), marker = join(dir, RESEARCH_MARKER);
+  if (d.section) return note(ctx, `✗ ${d.name} is in ${d.section}/: make it active before turning it into ${kindLabel}.`, true);
+  const name = d.name, dir = join(parent, name), marker = join(dir, RESEARCH_MARKER), analysisMarker = join(dir, ANALYSIS_MARKER);
   const open = siblings(ctx).find((c) => !c.stopped && isBoard(c, name));
-  if (open?.busy) return note(ctx, `✗ ${name} can't become a sprint while a round or summary is running. Nothing was changed.`, true);
-  if (open && open !== ctx) { open.say?.(`/convert discussions/${name}`); return goto(ctx, open); }
+  if (open?.busy) return note(ctx, `✗ ${name} can't become ${kindLabel} while a round or summary is running. Nothing was changed.`, true);
+  if (open && open !== ctx) { open.say?.(isAnalysis ? `/convert discussions/${name} analysis` : `/convert discussions/${name}`); return goto(ctx, open); }
   const saved = readCheckpoint(ctx, name);
   if (saved?.invalid) return note(ctx, `✗ The checkpoint of ${name} is invalid. Nothing was changed.`, true);
   const title = open?.board?.title ?? saved?.discussion?.title ?? name;
@@ -1270,31 +1325,33 @@ async function convertResearchToSprint(ctx, ref) {
   const summary = latest ? { text: latest.text, outcome: latest.outcome, by: latest.by } : checkpointSummary(saved);
   let loaded = null, state = null, sessions = null;
   if (open) {
-    state = { transcript: [], seen: new Map() }; sessions = new Map();
-    try { loaded = await load({ ...open, board: null, agentSpecs, workerSpec, sessions, state }, `?convert-discussion=${Date.now()}`); }
-    catch (err) { return note(ctx, `✗ Couldn't start fresh sprint sessions for ${name}: ${err.message}. Nothing was changed.`, true); }
-    if (open.busy) return note(ctx, `✗ ${name} can't become a sprint while a round or summary is running. Nothing was changed.`, true);
+    state = { transcript: [], seen: new Map(), ...(isAnalysis && { analysis: true }) }; sessions = new Map();
+    try { loaded = await load({ ...open, board: null, agentSpecs, workerSpec, sessions, state }, `?convert-${target}=${Date.now()}`); }
+    catch (err) { return note(ctx, `✗ Couldn't start fresh ${isAnalysis ? 'analysis' : 'sprint'} sessions for ${name}: ${err.message}. Nothing was changed.`, true); }
+    if (open.busy) return note(ctx, `✗ ${name} can't become ${kindLabel} while a round or summary is running. Nothing was changed.`, true);
   }
   const freshSaved = { version: 1, root: realpathSync(ctx.cwd), at: new Date().toISOString(),
-    discussion: { name, title }, fresh: true, fromResearch: true, summary, agentSpecs, workerSpec };
+    discussion: { name, title }, ...(isAnalysis && { analysis: true }), fresh: true, fromResearch: true, summary, agentSpecs, workerSpec };
   const schedule = readSchedule(ctx), linked = schedule.tasks.filter((t) => t.kind === 'recurring' && t.board === name);
   const cp = checkpointFile(ctx, name);
-  let oldMarker, oldCheckpoint;
-  try { oldMarker = readFileSync(marker); oldCheckpoint = existsSync(cp) ? readFileSync(cp) : null; }
+  let oldMarker, oldCheckpoint, hadAnalysis;
+  try { oldMarker = readFileSync(marker); oldCheckpoint = existsSync(cp) ? readFileSync(cp) : null; hadAnalysis = existsSync(analysisMarker); }
   catch (err) { return note(ctx, `✗ Couldn't inspect ${name} before conversion: ${err.message}. Nothing was changed.`, true); }
   try {
     unlinkSync(marker);
+    if (isAnalysis) writeFileSync(analysisMarker, 'analysis\n');
     writeCheckpoint(ctx, name, freshSaved);
     if (linked.length) { for (const task of linked) task.enabled = false; writeSchedule(ctx, schedule); }
   } catch (err) {
     try {
       if (!existsSync(marker)) writeFileSync(marker, oldMarker, { flag: 'wx' });
+      if (isAnalysis && !hadAnalysis && existsSync(analysisMarker)) unlinkSync(analysisMarker);
       if (oldCheckpoint) writeFileSync(cp, oldCheckpoint); else if (existsSync(cp)) unlinkSync(cp);
     } catch (rollback) { return note(ctx, `✗ Conversion failed (${err.message}); restoring the research board also failed (${rollback.message}). Check ${dir} and its checkpoint.`, true); }
     return note(ctx, `✗ Couldn't convert ${name}: ${err.message}. The research board was restored.`, true);
   }
   if (open) {
-    if (open.logPath) { try { appendFileSync(open.logPath, '_(turned into a sprint)_\n\n'); } catch {} }
+    if (open.logPath) { try { appendFileSync(open.logPath, `_(turned into ${kindLabel})_\n\n`); } catch {} }
     for (const agent of open.room.agents) agent.reset?.();
     detachWorker(open);
     Object.assign(open, loaded, { state, sessions, agentSpecs, workerSpec, logPath: null, pendingLog: '', lastRound: null,
@@ -1304,13 +1361,15 @@ async function convertResearchToSprint(ctx, ref) {
     wire(open);
     switchTo(open, { name, dir, title, continued: true, fromResearch: true });
     open.freshSummary = summary;
-    refreshWorker(open).catch(() => {});
+    if (!isAnalysis) refreshWorker(open).catch(() => {});
   }
   listedCheckpoints.clear();
   if (linked.length) broadcastSchedule(ctx);
   showHeader(ctx);
-  note(ctx, `Turned research board ${name} into a sprint: the same agents start fresh with sprint rules, reading the research notes, transcripts and latest summary.${linked.length ? ` Turned off ${linked.length} recurring scheduled task${linked.length === 1 ? '' : 's'} linked to this board.` : ''}`);
+  note(ctx, `Turned research board ${name} into ${kindLabel}: the same agents start fresh with ${isAnalysis ? 'analyzing' : 'sprint'} rules, reading the research notes, transcripts and latest summary.${linked.length ? ` Turned off ${linked.length} recurring scheduled task${linked.length === 1 ? '' : 's'} linked to this board.` : ''}`);
 }
+const convertResearchToSprint = (ctx, ref) => convertResearchTo(ctx, ref, 'sprint');
+const convertResearchToAnalysis = (ctx, ref) => convertResearchTo(ctx, ref, 'analysis');
 
 // /convert brainstorms/<name> (Turn into a discussion): its folder moves to discussions/<name>/
 // (never over an existing folder, checked as it moves), with its checkpoint. Its agents keep their
@@ -1318,6 +1377,7 @@ async function convertResearchToSprint(ctx, ref) {
 // discussion rules apply. The worker starts fresh at the discussion's first task. Open elsewhere, it
 // is converted there, between its rounds.
 async function convertBrainstorm(ctx, ref) {
+  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was moved.', true);
   const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), ref);
   if (!b) return note(ctx, `✗ No brainstorm "${ref}" in ${join(ctx.cwd, BRAINSTORMS)}.`, true);
   if (b.section) return note(ctx, `✗ ${b.name} is in ${b.section}/: make it active before turning it into a sprint.`, true);
@@ -1544,6 +1604,7 @@ async function defaultsForNew(ctx, { reloadAgents = false } = {}) {
   wire(ctx);
 }
 async function newSprint(ctx) {
+  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Sprints are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
   const was = ctx.board, ref = refOf(ctx), brain = !!ctx.state.brainstorm, wasSpecial = !!ctx.state.research || !!ctx.state.analysis;
   if (!was && !ctx.logPath && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis) return note(ctx, 'No sprint started yet: your next message starts a new one.');
   if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting a new sprint');
@@ -1576,6 +1637,7 @@ async function newBrainstorm(ctx) {
 // /workbench (New workbench): a worker-only board for one small fix, stored in discussions/<date>-<title>/
 // with a .workbench marker. Its first message gives the title, creates the folder and goes straight to the worker.
 async function newWorkbench(ctx) {
+  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Workbenches are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
   const was = refOf(ctx), wasSpecial = !!ctx.state.research || !!ctx.state.analysis;
   if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting a workbench');
   await defaultsForNew(ctx, { reloadAgents: wasSpecial });
@@ -1600,6 +1662,7 @@ async function newResearch(ctx) {
 // /analysis (New analysis): an analysis board stored in discussions/<date>-<title>/ with a .analysis
 // marker. Agents receive citizenship + group-chat + analyzing; no worker, no auto dev, no automatic summary.
 async function newAnalysis(ctx) {
+  if (!isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md).', true);
   const was = refOf(ctx);
   if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting an analysis board');
   ctx.state.analysis = true;
@@ -1639,6 +1702,7 @@ const runsAtOnce = (command, ctx) => BOARD_CREATION_COMMANDS.has(command) && ope
 // /new on the screen: the discussion (or brainstorm) in use stays open. A new brainstorm not
 // started yet becomes the new discussion instead (unless this board is busy).
 async function newSprintBeside(ctx) {
+  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Sprints are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
   if (!opensBeside(ctx) && (ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis)) {
     const wasSpecial = !!ctx.state.research || !!ctx.state.analysis;
     endSession(ctx, 'starting a new sprint');
@@ -1660,6 +1724,7 @@ async function newBrainstormBeside(ctx) {
 }
 // /workbench on the screen: beside the open boards (in this context if it is empty and not busy).
 async function newWorkbenchBeside(ctx) {
+  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Workbenches are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
   if (!opensBeside(ctx)) return newWorkbench(ctx);
   const next = await openBeside(ctx);
   await newWorkbench(next);
@@ -1674,6 +1739,7 @@ async function newResearchBeside(ctx) {
 }
 // /analysis on the screen: beside the open boards (in this context if it is empty and not busy).
 async function newAnalysisBeside(ctx) {
+  if (!isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md).', true);
   if (!opensBeside(ctx)) return newAnalysis(ctx);
   const next = await openBeside(ctx);
   await newAnalysis(next);
@@ -1681,17 +1747,25 @@ async function newAnalysisBeside(ctx) {
 }
 // /close (Close discussion): this discussion (or brainstorm or workbench or research or analysis board) closes; the others stay open. The last
 // one open ends its session instead, leaving an empty room, as New discussion does in the terminal.
-function closeBoard(ctx) {
+async function closeBoard(ctx) {
   if (!ctx.state.brainstorm && ctx.board) return closeNamedBoard(ctx, ctx.board.name);
   const hold = workerHold(ctx);
   if (hold) return note(ctx, `✗ This can't be closed yet: ${hold}.`, true);
   const others = siblings(ctx).filter((c) => c !== ctx);
-  if ((!others.length || !multi(ctx)) && fresh(ctx) && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis)
+  const dataAnalysis = isDataAnalysisRoom(ctx.cwd);
+  const isDefaultEmpty = dataAnalysis
+    ? (fresh(ctx) && !!ctx.state.analysis)
+    : (fresh(ctx) && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis);
+  if ((!others.length || !multi(ctx)) && isDefaultEmpty)
     return note(ctx, 'Nothing to close: no board is open here.');
   if (others.length && multi(ctx) && ctx.replicaOwner) return note(ctx, '✗ This board holds the room\'s replication (its peers and storage): it stays open while others are. Close them first, or Quit room.', true);
   if (!others.length || !multi(ctx)) {
     const was = ctx.board, brain = !!ctx.state.brainstorm, wb = !!ctx.state.workbench, res = !!ctx.state.research, an = !!ctx.state.analysis;
     if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, brain ? 'closing the brainstorm' : wb ? 'closing the workbench' : res ? 'closing the research board' : an ? 'closing the analysis board' : 'closing the sprint');
+    if (dataAnalysis) {
+      ctx.state.analysis = true;
+      await defaultsForNew(ctx, { reloadAgents: true });
+    }
     switchTo(ctx, null);
     return note(ctx, was ? `Closed ${was.name}; its checkpoint is kept. To go back, Resume it in ${brain ? 'Brainstorms' : 'Explorer'}.` : wb ? 'Closed the workbench.' : res ? 'Closed the research board.' : an ? 'Closed the analysis board.' : 'Closed the brainstorm.');
   }
@@ -1861,6 +1935,10 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } 
       else {
         if (others.length && multi(target)) goto(target, others[0]);
         endSession(target, workbench ? 'closing the workbench' : 'closing the sprint', (agent) => note(ctx, `${agent.name}'s ended session was reset for a new sprint.`));
+        if (isDataAnalysisRoom(target.cwd)) {
+          target.state.analysis = true;
+          await defaultsForNew(target, { reloadAgents: true });
+        }
         switchTo(target, null);
       }
     }
@@ -1878,5 +1956,5 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } 
 }
 
 
-return { SECTIONS, DATED, BRAINSTORMS, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertResearchToSprint, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile };
+return { SECTIONS, DATED, BRAINSTORMS, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile };
 }

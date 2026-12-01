@@ -56,7 +56,7 @@ export interface Member { provider: AgentSettings['provider']; name: string; mod
 export interface CliSession { name: string; provider: string; id: string | null }
 export interface CliSessions { agents: CliSession[]; worker: CliSession | null }
 export interface Room {
-  folder: string; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
+  folder: string; roomType?: 'app' | 'data-analysis'; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
@@ -167,7 +167,7 @@ export interface AttentionReply { server: { pid: number; startedAt: string | nul
 // GET __rooms: this server's rooms, for Switch room….
 export interface RoomEntry { id: string; path: string; root: string; board: string | null; pages: number | null; current: boolean }
 // POST __newroom: {} asks the server's folder chooser; { token } creates the room it asked about; { token, cancel: true } drops it.
-export type NewRoomRequest = Record<string, never> | { token: string; cancel?: boolean };
+export type NewRoomRequest = Record<string, never> | { token: string; cancel?: boolean; dataAnalysis?: boolean };
 export interface NewRoomReply { cancelled?: boolean; confirm?: boolean; token?: string; folder?: string; url?: string; existing?: boolean; open?: boolean }
 export interface ResetEvent {
   type: 'reset'; messages: MessageView[]; doc?: string | null; thinking?: string | null;

@@ -599,12 +599,33 @@ not listed.
 **Open room in folder…** opens the Mac folder chooser. If the folder already has a room on this
 server, that room opens in a new browser window, unless a page already shows it: then a dialog
 says it is already open in another window, and no window opens. If it has none, a dialog asks
-**Create a room in …?**: **Create room** adds the room to this server and opens it in a new window,
-**Cancel** creates nothing. The new room uses saved agent defaults if present, otherwise the current
+**Create a room in …?**, with a **Data analysis room** checkbox (off by default): **Create room**
+adds the room to this server and opens it in a new window (writing `room.md` with
+`type: data-analysis` and a short placeholder description when the checkbox is ticked and the folder
+does not already have a `room.md`), **Cancel** creates nothing. There is no control to change a
+room's type afterwards. The new room uses saved agent defaults if present, otherwise the current
 room's choices. Create room can only create the room for the folder the server's own chooser just
 returned (a one-time token), so a page can't name a folder. Two rooms in the same Git repository would
 share the worker's worktrees: the room opened later there gets no worker, and its Worker tab says why.
 Cancelling the chooser leaves everything as it was.
+
+### Room types (`room.md`)
+
+A room's root folder may hold a `room.md` file with a YAML front-matter header and a free-text
+description of the room. When `room.md` exists, every discussion agent (sprint, brainstorm, research,
+analysis) is told in its first prompt to read it as context about the room.
+
+- **App room** (no `room.md`, or any `type` other than `data-analysis`): new work offers Sprints
+  (**+🏃**, `/new`), Workbenches (**+🔧**, `/workbench`), Research (**+🔬**, `/research`), and
+  Brainstorms (**+💡**, `/brainstorm`). It does not offer **+📊**, **New analysis**, or `/analysis`
+  (any existing Analysis boards stay listed and can be reopened).
+- **Data-analysis room** (`type: data-analysis` in `room.md` front matter): new work offers only
+  Analysis (**+📊**, `/analysis`), Research (**+🔬**, `/research`), and Brainstorms (**+💡**,
+  `/brainstorm`). Sprint and workbench creation controls are hidden and `/new` and `/workbench` are
+  refused. Opening the room starts on a new Analysis board, so sending the first message starts one.
+  Brainstorms and research boards offer **Turn into an analysis board** (`/convert <ref> analysis`)
+  instead of **Turn into a sprint**. Existing sprints and workbenches stay listed and can still be
+  reopened, peeked, closed, and archived.
 
 ## Choose providers and models
 
@@ -762,13 +783,15 @@ node src/cli.mjs --help
 | `/docs` | Browse documents; in terminal mode, ↑/↓ selects, Enter opens, Esc leaves the picker. |
 | `/resume <folder-name>` | Show an open sprint, continue a paused checkpoint, or reopen a closed sprint with fresh sessions from its closing statement. `archive/…` or `deferred/…` is made active first; `brainstorms/<folder-name>` (and `brainstorms/archive/…`, `brainstorms/deferred/…`) resumes a brainstorm (making it active first if archived or deferred). |
 | `/fresh <folder-name>` | Start fresh: new sessions there, from its closing statement or pending handoff, notes and its checkpoint's latest summary; the saved sessions and chat are discarded. `brainstorms/<folder-name>` (and `brainstorms/archive/…`, `brainstorms/deferred/…`, made active first): from its latest summary or its transcripts. |
-| `/new` | On the screen, open a new sprint beside this one (which stays open). In the terminal, end this session; your next message starts a new sprint. Its worker tasks finish in its own worker session; the new sprint's worker starts fresh. |
+| `/new` | On the screen, open a new sprint beside this one (which stays open). In the terminal, end this session; your next message starts a new sprint. Its worker tasks finish in its own worker session; the new sprint's worker starts fresh. Refused in data-analysis rooms. |
 | `/close` | Close the sprint shown; `/close <folder-name>` also closes a paused one. Waits for its worker, writes a closing statement (appending a pending-work line if the branch has unmerged commits or uncommitted edits), and keeps the worker branch and worktree intact (refuses immediately if tasks are queued behind an unresolved-edits hold). |
 | `/brainstorm` | Start a brainstorm (on the screen beside this one; in the terminal, ending this session). Its first message names it in `brainstorms/`. |
-| `/analysis` | Start an analysis board (on the screen beside this one; in the terminal, ending this session). Its first message names it in `discussions/<date>-<title>/` with a `.analysis` marker. Agents get `citizenship.md` + `group-chat.md` + `analyzing.md` (they do the analysis themselves and maintain reusable source facts in the room's `knowledge/` folder), up to 10 laps per message, no worker, no Auto dev, no automatic summary (manual `/summary` works), and Close writes `closing-statement.md`. |
+| `/analysis` | Start an analysis board in a data-analysis room (`type: data-analysis` in `room.md`; refused in app rooms). On the screen it opens beside this one; in the terminal it ends this session. Its first message names it in `discussions/<date>-<title>/` with a `.analysis` marker. Agents get `citizenship.md` + `group-chat.md` + `analyzing.md` (they do the analysis themselves and maintain reusable source facts in the room's `knowledge/` folder), up to 10 laps per message, no worker, no Auto dev, no automatic summary (manual `/summary` works), and Close writes `closing-statement.md`. |
 | `/research` | Start a research board (on the screen beside this one; in the terminal, ending this session). Its first message names it in `discussions/<date>-<title>/` with a `.research` marker that saves its kind: on the screen, the **Deep** and **Theoretical** toggles beside the message box (shown only before the first message; both may be on, neither is Feasibility) go with that first message, and the kind can't be changed afterwards. A marker with no kind (older boards, a brainstorm turned into research) is Feasibility. Agents get `citizenship.md` + `group-chat.md` + `researching.md`, an opening prompt naming the kind and which of its sections apply, up to 30 laps per message on a Deep board and 6 otherwise, no worker, no Auto dev, no automatic summary (manual `/summary` works), and Close writes `closing-statement.md`. New research can also be scheduled in **Schedule**. |
-| `/convert brainstorms/<folder-name>` | Turn into a sprint: the folder moves to `discussions/`, the agents keep their sessions and are told. |
-| `/convert discussions/<folder-name>` | Turn a research board into a sprint in the same folder, with fresh agent sessions and sprint rules; linked recurring tasks are turned off. |
+| `/convert brainstorms/<folder-name>` | Turn into a sprint (app rooms only): the folder moves to `discussions/`, the agents keep their sessions and are told. |
+| `/convert discussions/<folder-name>` | Turn a research board into a sprint in the same folder (app rooms only), with fresh agent sessions and sprint rules; linked recurring tasks are turned off. |
+| `/convert brainstorms/<folder-name> analysis` | Turn into an analysis board (data-analysis rooms only): the folder moves to `discussions/` with a `.analysis` marker, old sessions end, and the same agents start fresh with `analyzing.md`, reading its `transcripts/` and latest summary. |
+| `/convert discussions/<folder-name> analysis` | Turn a research board into an analysis board in the same folder (data-analysis rooms only): removes `.research`, writes `.analysis`, starts fresh sessions with `analyzing.md`, and turns off linked recurring tasks. |
 | `/convert brainstorms/<folder-name> research` | Turn into research: the folder moves to `discussions/` with a `.research` marker (a Feasibility board), old sessions end, and the same agents start fresh with the research rulebook, reading its `transcripts/` and latest summary. Refused while a round or summary is running. |
 | `/delete <ref>` | Delete a closed brainstorm (`brainstorms/<folder-name>`, `brainstorms/archive/…`, `brainstorms/deferred/…`), closed research or analysis board (`<folder-name>`, `archive/…`, `deferred/…`), or closed archived/deferred sprint or workbench (`archive/<folder-name>`, `deferred/<folder-name>`), removing its folder, checkpoint and any finished rollback entry from this room (refuses if a `worker/<name>` branch/worktree, worker task, or running/queued rollback remains). |
 | `/rollback <folder-name>` | Queue Archive with rollback as a worker task; review its report before archiving. |

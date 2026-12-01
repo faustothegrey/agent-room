@@ -5,8 +5,9 @@ import type { WorkerInfo, WorkerLane } from '../../src/contract';
 // collapsible section per lane), red when the worker is disabled or failed. A brainstorm sends no
 // work, whatever the worker's own state; a read-only page (Peek, a peer's view) shows the info as is.
 export const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
-export function shownWorkerInfo(info: WorkerInfo | null, brainstorm: boolean, readOnly: boolean): WorkerInfo | null {
-  return !readOnly && brainstorm ? { lines: [BRAINSTORM_NO_WORK], disabled: true } : info;
+export const DATA_ANALYSIS_BRAINSTORM_NO_WORK = 'A brainstorm has no worker.';
+export function shownWorkerInfo(info: WorkerInfo | null, brainstorm: boolean, readOnly: boolean, dataAnalysis = false): WorkerInfo | null {
+  return !readOnly && brainstorm ? { lines: [dataAnalysis ? DATA_ANALYSIS_BRAINSTORM_NO_WORK : BRAINSTORM_NO_WORK], disabled: true } : info;
 }
 
 type Mermaid = { initialize(options: object): void; render(id: string, source: string): Promise<{ svg: string }> };

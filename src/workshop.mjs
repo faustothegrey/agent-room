@@ -7,7 +7,7 @@ export function createWorkshop({
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, boardRef, firstLine, clock, log, runRound, saveSettings,
   openBoard, leftBehind, rollbackReport, saveCheckpoint, saveLeftWorker, refreshQuota,
-  isWorkbenchDir, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
+  isWorkbenchDir, isDataAnalysisRoom, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
 }) {
@@ -661,8 +661,14 @@ async function sendWorkbenchInstruction(ctx, text, staged) {
   queueWork(ctx, text);
 }
 function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false } = {}) {
-  if (ctx.state.brainstorm) return note(ctx, `✗ ${BRAINSTORM_NO_WORK} The instruction was not sent.`, true);
-  if (ctx.state.research || ctx.state.analysis) return note(ctx, `✗ ${ctx.state.analysis ? 'An analysis' : 'A research'} board has no worker. Open a sprint to send work. The instruction was not sent.`, true);
+  if (ctx.state.brainstorm) {
+    const msg = isDataAnalysisRoom?.(ctx.cwd) ? 'A brainstorm has no worker.' : BRAINSTORM_NO_WORK;
+    return note(ctx, `✗ ${msg} The instruction was not sent.`, true);
+  }
+  if (ctx.state.research || ctx.state.analysis) {
+    const hint = isDataAnalysisRoom?.(ctx.cwd) ? '' : ' Open a sprint to send work.';
+    return note(ctx, `✗ ${ctx.state.analysis ? 'An analysis' : 'A research'} board has no worker.${hint} The instruction was not sent.`, true);
+  }
   if (ctx.board && shopOf(ctx).closing?.has(ctx.board.name)) return note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
   if (ctx.screen.workerInfo?.disabled) return note(ctx, `✗ ${ctx.screen.workerInfo.lines[0]} The instruction was not sent.`, true);
   if (ctx.stopped) return note(ctx, 'This room is ending: the instruction was not sent.', true);

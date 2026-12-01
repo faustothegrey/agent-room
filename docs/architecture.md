@@ -218,7 +218,13 @@ and it can be scheduled in **Schedule** or deleted once closed. An **analysis bo
 also lives in `discussions/<date>-<title>/` with a `.analysis` marker file: its agents receive the
 analyzing rulebook (covering source analysis and the room's `knowledge/` base), rounds run up to 10
 laps with no automatic summary (manual `/summary` works), there is no Worker tab or auto dev, Close
-writes `closing-statement.md`, and it can be deleted once closed. A **workbench** (`/workbench`)
+writes `closing-statement.md`, and it can be deleted once closed. A room's root may hold `room.md`
+with YAML front matter (`type: data-analysis` declares a data-analysis room; absent or any other
+type is an app room). When `room.md` exists, every discussion agent is told in its first prompt to
+read it as context. App rooms do not offer new Analysis boards; data-analysis rooms start on a new
+Analysis board, offer only Analysis, Research and Brainstorm for new work, refuse `/new` and
+`/workbench`, and convert brainstorms and research boards into analysis boards (`/convert … analysis`,
+removing `.research` and writing `.analysis`) instead of sprints. A **workbench** (`/workbench`)
 is a special kind of sprint (worker only, no agents): it lives in `discussions/<date>-<title>/`
 with a `.workbench` marker file.
 A brainstorm has its own folder, `brainstorms/<date>-<title>/` (transcripts, drawings), and

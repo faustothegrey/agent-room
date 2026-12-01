@@ -489,11 +489,15 @@ function header(ctx) {
   const d = ctx.board;
   const specs = (ctx.agentSpecs ?? '').split(',').filter(Boolean).map((s) => parseSpec(s));
   const workerSpec = ctx.workerSpec ? parseSpec(ctx.workerSpec, true) : null;
-  return { folder: ctx.cwd, ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
+  const roomType = readRoomType(ctx.cwd);
+  const defaultEmpty = roomType === 'data-analysis'
+    ? (!ctx.logPath && !!ctx.state.analysis)
+    : (!ctx.logPath && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis);
+  return { folder: ctx.cwd, roomType, ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
     workerModel: workerSpec ? modelLabel(workerSpec.provider, workerSpec.model) : null, // for the Worker tab's title
     cliSessions: sessionView(ctx),
     board: d ? d.title : ctx.state.brainstorm ? 'New brainstorm' : ctx.state.workbench ? 'New workbench' : ctx.state.research ? 'New research board' : ctx.state.analysis ? 'New analysis board' : 'New sprint',
-    active: folderOf(ctx), started: !!ctx.logPath || !!ctx.state.brainstorm || !!ctx.state.workbench || !!ctx.state.research || !!ctx.state.analysis,
+    active: folderOf(ctx), started: !!ctx.logPath || !defaultEmpty,
     fresh: !settingsStarted(ctx) && !ctx.state.workbench, // its members can still be chosen: the page opens their panel
     brainstorm: !!ctx.state.brainstorm, // a brainstorm, in brainstorms/<name>/ once started (see newBrainstorm)
     workbench: !!ctx.state.workbench, // a worker-only board, in discussions/<name>/ with .workbench marker
@@ -798,7 +802,7 @@ export async function newRoom(ctx, body = {}, choose = chooseFolder) {
     if (!folder) throw Object.assign(new Error('this folder choice has expired or was already used: choose the folder again.'), { status: 400 });
     tokens.delete(body.token);
     if (body.cancel) return { cancelled: true };
-    return openRoom(ctx, folder);
+    return openRoom(ctx, folder, { dataAnalysis: body.dataAnalysis === true });
   }
   const folder = await choose();
   if (!folder) return { cancelled: true };
@@ -810,7 +814,8 @@ export async function newRoom(ctx, body = {}, choose = chooseFolder) {
   return { confirm: true, token, folder };
 }
 
-async function openRoom(ctx, folder) {
+async function openRoom(ctx, folder, { dataAnalysis = false } = {}) {
+  if (dataAnalysis) writeDataAnalysisRoomFile(folder);
   const defaults = readDefaults();
   const { ctx: room, existing } = await ctx.hub.addRoom(folder, {
     agents: defaults ? defaults.agents.map(specFor).join(',') : ctx.agentSpecs,
@@ -1057,8 +1062,12 @@ export async function handleLine(line, ctx, staged) {
     if (!target) return note(ctx, `✗ ${closeRef[1]} is not open.`, true);
     return target === ctx ? closeBoard(ctx) : void target.say?.('/close');
   }
-  const convert = /^\/convert\s+(\S+)(?:\s+(research))?$/.exec(line);
-  if (convert) return convert[2] === 'research' ? convertBrainstormToResearch(ctx, convert[1]) : convert[1].startsWith('brainstorms/') ? convertBrainstorm(ctx, convert[1]) : convertResearchToSprint(ctx, convert[1]);
+  const convert = /^\/convert\s+(\S+)(?:\s+(research|analysis))?$/.exec(line);
+  if (convert) {
+    if (convert[2] === 'research') return convertBrainstormToResearch(ctx, convert[1]);
+    if (convert[2] === 'analysis') return convert[1].startsWith('brainstorms/') ? convertBrainstormToAnalysis(ctx, convert[1]) : convertResearchToAnalysis(ctx, convert[1]);
+    return convert[1].startsWith('brainstorms/') ? convertBrainstorm(ctx, convert[1]) : convertResearchToSprint(ctx, convert[1]);
+  }
   const remove = /^\/delete\s+(\S+)$/.exec(line);
   if (remove) return remove[1].startsWith(`${BRAINSTORMS}/`) ? deleteBrainstorm(ctx, remove[1]) : deleteResearch(ctx, remove[1]);
   if (line === '/autodev') return startAutoDev(ctx);
@@ -1647,15 +1656,15 @@ const boards = boardsModule.createBoards({
   writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args), pageOf,
   mainRef, modelLabel, currentSettings, saveClosed,
 });
-export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertResearchToSprint, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard } = boards;
+export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, boardRef, firstLine, clock, log, runRound, saveSettings,
   openBoard, leftBehind, rollbackReport, saveCheckpoint, saveLeftWorker, refreshQuota,
-  isWorkbenchDir, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
+  isWorkbenchDir, isDataAnalysisRoom, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),
   worktreeFingerprint: (...args) => worktreeFingerprint(...args), recordTested: (...args) => recordTested(...args),

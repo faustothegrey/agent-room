@@ -106,6 +106,7 @@ body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
 #peers h3 { color: var(--dim); font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; margin: 0 0 .5rem; }
 #peers-buttons { display: flex; justify-content: flex-end; margin-top: 1rem; }
 #ask-text { margin: 0 0 1rem; overflow-wrap: anywhere; }
+#ask .ask-checkbox { display: flex; align-items: center; gap: .45rem; margin: 0 0 1rem; }
 #ask-buttons { display: flex; justify-content: flex-end; gap: .5rem; }
 .discard-dialog { width: min(38rem, 92vw); max-height: 85vh; border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.2rem; overflow: auto; }
 .discard-dialog::backdrop { background: #0006; }
