@@ -7025,6 +7025,161 @@ test('research board: .research marker, briefing, researching instructions on cr
   assert.equal(existsSync(dir), false);
 });
 
+test('analysis board: .analysis marker, analyzing rulebook, 10 laps, no auto-summary, no worker, Close and Delete', async () => {
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { ANALYSIS_MARKER, isAnalysisDir, queueWork, checkSummary, reloaded } = await import('../src/ui.mjs');
+  const { RULEBOOK_LAYERS, intro, rulebookPath } = await import('../src/instructions.mjs');
+  const { createRoom } = await import('../src/room.mjs');
+
+  assert.deepEqual(RULEBOOK_LAYERS.analyzing, ['citizenship', 'group-chat', 'analyzing']);
+  const citizenship = readFileSync(rulebookPath('citizenship'), 'utf8').trimEnd();
+  const groupChat = readFileSync(rulebookPath('group-chat'), 'utf8').trimEnd();
+  const analyzing = readFileSync(rulebookPath('analyzing'), 'utf8').trimEnd();
+  const expectedAnalysisRules = [citizenship, groupChat, analyzing].join('\n\n');
+
+  const cwd = await tmp('analysis-board-');
+  const ctx = { ...freshCtx(), cwd, agentSpecs: 'claude:A,codex:B', workerSpec: 'claude:W' };
+  Object.assign(ctx, await load(ctx, '?an-1'));
+  await reloaded(ctx);
+  ctx.suggestTitle = async () => ({ title: 'Pension numbers' });
+
+  // Instructions panel shows the Analysis board agents set with analyzing layer.
+  const anSet = ctx.screen.instructions().find((s) => s.type === 'Analysis board agents');
+  assert.ok(anSet, 'Instructions panel should include Analysis board agents');
+  assert.deepEqual(anSet.pieces.slice(0, 3).map((p) => p.id), ['rulebook: citizenship', 'rulebook: group-chat', 'rulebook: analyzing']);
+  assert.equal(anSet.pieces[2].content.trimEnd(), analyzing);
+  ctx.noScreen = true;
+
+  assert.match(intro({ name: 'A' }, [{ name: 'A' }, { name: 'B' }], 'analysis'), /rulebooks\/citizenship\.md, rulebooks\/group-chat\.md and rulebooks\/analyzing\.md/);
+
+  await handleLine('/analysis', ctx);
+  assert.equal(ctx.state.analysis, true);
+  assert.equal(!!ctx.state.research, false);
+  assert.equal(ctx.rulebooks.active, expectedAnalysisRules);
+
+  const prompts = [];
+  ctx.room.agents[0].turn = async (p) => { Object.assign(ctx.sessions.get('A'), { started: true }); prompts.push(p); return prompts.length === 1 ? 'Checking the INPS XML.' : 'PASS'; };
+  ctx.room.agents[1].turn = async () => { Object.assign(ctx.sessions.get('B'), { threadId: 't-b' }); return 'PASS'; };
+  await handleLine('Compute the montante from the INPS file.', ctx);
+
+  const name = ctx.board.name;
+  const dir = ctx.board.dir;
+  assert.ok(dir.includes('discussions/'));
+  assert.equal(existsSync(join(dir, ANALYSIS_MARKER)), true);
+  assert.equal(isAnalysisDir(dir), true);
+  assert.match(prompts[0], /This is a new analysis board\. Its folder is /);
+  assert.match(prompts[0], /knowledge\//);
+  assert.match(prompts[0], /rulebooks\/analyzing\.md/);
+  assert.doesNotMatch(prompts[0], /Feasibility|Deep|Theoretical/);
+  // No automatic summary after a round on an analysis board.
+  assert.equal(ctx.state.transcript.some((m) => m.speaker === 'Summary'), false);
+
+  // Manual /summary works (no-worker variant), and checkSummary rejects Send to the Worker.
+  let summaryPrompt = '';
+  ctx.room.agents[0].turn = async (p) => { summaryPrompt = p; return '**Agreed**\n- Verified totals\n\n**Next step**\n- Answer: confirm tax rate'; };
+  ctx.room.agents[1].turn = async () => 'PASS';
+  await handleLine('/summary', ctx);
+  assert.equal(ctx.state.transcript.at(-1).speaker, 'Summary');
+  assert.doesNotMatch(summaryPrompt, /pending-instructions\.md/);
+  assert.ok(checkSummary('**Next step**\n- Send to the Worker: "do it"', { noWorker: 'analysis board' }).some((p) => /analysis board has no worker/i.test(p)));
+
+  // No worker and no auto dev on an analysis board.
+  const workBefore = ctx.workPending ?? 0;
+  queueWork(ctx, 'implement something');
+  assert.equal(ctx.workPending ?? 0, workBefore);
+  await handleLine('/autodev', ctx);
+  assert.equal(ctx.autoDev ?? null, null);
+
+  // Rounds run up to 10 laps on an analysis board.
+  let turns = 0;
+  const lapRoom = createRoom([{ name: 'A', turn: async () => { turns++; return 'still calculating'; } }], { transcript: [], seen: new Map(), analysis: true });
+  let capNotice = null;
+  await lapRoom.round('go', { onNotice: (n) => { capNotice = n; } });
+  assert.equal(turns, 10);
+  assert.equal(capNotice, '(lap cap reached)');
+
+  // Resume from paused checkpoint keeps analyzing rules.
+  await handleLine('/new', ctx);
+  assert.equal(ctx.state.analysis, false);
+  assert.notEqual(ctx.rulebooks.active, expectedAnalysisRules);
+  await handleLine(`/resume ${name}`, ctx);
+  assert.equal(ctx.state.analysis, true);
+  assert.equal(ctx.rulebooks.active, expectedAnalysisRules);
+
+  // Close writes closing-statement.md; Resume from closed loads analyzing rules.
+  ctx.closingAgent = () => ({ name: 'W', turn: async () => 'Closing statement for analysis board (pending-instructions.md: none).' });
+  await handleLine('/close', ctx);
+  assert.equal(existsSync(join(dir, 'closing-statement.md')), true);
+
+  await handleLine(`/resume ${name}`, ctx);
+  assert.equal(ctx.state.analysis, true);
+  assert.equal(ctx.rulebooks.active, expectedAnalysisRules);
+
+  // Start fresh -> analyzing rules.
+  await handleLine(`/fresh ${name}`, ctx);
+  assert.equal(ctx.state.analysis, true);
+  assert.equal(ctx.rulebooks.active, expectedAnalysisRules);
+
+  // Close and Delete removes the analysis board folder.
+  ctx.closingAgent = () => ({ name: 'W', turn: async () => 'Closed again (pending-instructions.md: none).' });
+  await handleLine('/close', ctx);
+  await handleLine(`/delete ${name}`, ctx);
+  assert.equal(existsSync(dir), false);
+});
+
+test('acceptance fixture: adding .analysis to an existing sprint folder and using Start fresh opens it as an Analysis board with files intact and analyzing.md', async () => {
+  const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { ANALYSIS_MARKER, reloaded } = await import('../src/ui.mjs');
+  const { rulebookPath } = await import('../src/instructions.mjs');
+
+  const expectedAnalysisRules = ['citizenship', 'group-chat', 'analyzing']
+    .map((name) => readFileSync(rulebookPath(name), 'utf8').trimEnd()).join('\n\n');
+
+  const cwd = await tmp('sprint-to-analysis-fixture-');
+  const sprintName = '2026-11-29-inps-check';
+  const dir = join(cwd, 'discussions', sprintName);
+  mkdirSync(join(dir, 'drawings'), { recursive: true });
+  mkdirSync(join(dir, 'transcripts'), { recursive: true });
+  writeFileSync(join(dir, 'notes.md'), '# INPS check\n\nExisting notes.\n');
+  writeFileSync(join(dir, 'drawings', 'timeline.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n');
+  writeFileSync(join(dir, 'transcripts', 'session-2026-11-29-1000.md'), '# INPS check\n\n**User**\n\nCheck contributions.\n');
+
+  const ctx = { ...freshCtx(), cwd, agentSpecs: 'claude:A,codex:B', workerSpec: 'claude:W', noScreen: true };
+  Object.assign(ctx, await load(ctx, '?fixture-an'));
+  await reloaded(ctx);
+
+  // Add the .analysis marker to the existing sprint folder, then Start fresh.
+  writeFileSync(join(dir, ANALYSIS_MARKER), 'analysis\n');
+  await handleLine(`/fresh ${sprintName}`, ctx);
+
+  assert.equal(ctx.state.analysis, true);
+  assert.equal(!!ctx.state.research, false);
+  assert.equal(ctx.board.name, sprintName);
+  assert.equal(ctx.screen.room.analysis, true);
+  assert.ok(ctx.screen.room.analyses.includes(sprintName));
+  assert.equal(ctx.rulebooks.active, expectedAnalysisRules);
+
+  // All original files remain on disk and are reachable via docFiles (Explorer).
+  assert.equal(existsSync(join(dir, 'notes.md')), true);
+  assert.equal(existsSync(join(dir, 'drawings', 'timeline.svg')), true);
+  assert.equal(existsSync(join(dir, 'transcripts', 'session-2026-11-29-1000.md')), true);
+  const files = ctx.docs.docFiles(cwd);
+  assert.ok(files.includes(`discussions/${sprintName}/notes.md`));
+  assert.ok(files.includes(`discussions/${sprintName}/drawings/timeline.svg`));
+  assert.ok(files.includes(`discussions/${sprintName}/transcripts/session-2026-11-29-1000.md`));
+
+  // First turn after Start fresh receives the analyzing intro and continued analysis briefing.
+  const prompts = [];
+  ctx.room.agents[0].turn = async (p) => { prompts.push(p); return 'PASS'; };
+  ctx.room.agents[1].turn = async () => 'PASS';
+  await handleLine('Continue checking the numbers.', ctx);
+  assert.match(prompts[0], /rulebooks\/analyzing\.md/);
+  assert.match(prompts[0], /This session continues the analysis board in /);
+  assert.match(prompts[0], /knowledge\//);
+});
+
 test('convert brainstorm to research: move, .research marker, fresh sessions with researching rules, briefing, busy refusal, and failure paths', async () => {
   const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');

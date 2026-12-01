@@ -39,7 +39,7 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/cli.mjs` | Arguments, the server's rooms, each room's input queue, Reload, Restart, Quit room, Shutdown. Never reloaded. |
 | `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure. |
 | `src/ui.mjs` | Room setup, command routing and screen coordination. |
-| `src/boards.mjs` | Sprint, brainstorm, research and workbench lifecycle, closing and checkpoints; reloaded with the room. |
+| `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing and checkpoints; reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard, execution and workshop timer. |
 | `src/monitor.mjs` | Quota, provider and process monitoring, health and prompt tests. |
 | `src/workshop.mjs` | Worker queues, recovery and task execution, workbench instructions, auto dev and summary checks; reloaded with the room. |
@@ -148,9 +148,10 @@ example through `--mcp-config` or a provider's equivalent). agent-room adds none
 - **Role instructions** are agent-room's own protocols, layered from `.md` files:
   `rulebooks/citizenship.md` + `rulebooks/group-chat.md` + `rulebooks/discussing.md` for
   the sprint and brainstorm agents, `rulebooks/citizenship.md` + `rulebooks/group-chat.md` +
-  `rulebooks/researching.md` for research board agents, and `rulebooks/citizenship.md` +
-  `rulebooks/worker.md` for the worker, plus the per-turn prompts above. They are always loaded, on
-  every turn.
+  `rulebooks/researching.md` for research board agents, `rulebooks/citizenship.md` +
+  `rulebooks/group-chat.md` + `rulebooks/analyzing.md` for analysis board agents, and
+  `rulebooks/citizenship.md` + `rulebooks/worker.md` for the worker, plus the per-turn prompts
+  above. They are always loaded, on every turn.
 - **Skills** are optional [Agent Skills](https://agentskills.io/specification) packages from the
   provider or the User. agent-room ships none; a Claude agent can use the ones its CLI finds
   (the `Skill` tool is allowed). Skills are usually loaded on demand, so rules that must always
@@ -213,7 +214,11 @@ saves its kind (Feasibility, Deep, Theoretical, or Deep · Theoretical; chosen w
 message): its agents receive the researching rulebook and an intro naming the kind, rounds run up
 to 30 laps on a Deep board and 6 otherwise, with no automatic summary
 (manual `/summary` works), there is no Worker tab or auto dev, Close writes `closing-statement.md`,
-and it can be scheduled in **Schedule** or deleted once closed. A **workbench** (`/workbench`)
+and it can be scheduled in **Schedule** or deleted once closed. An **analysis board** (`/analysis`)
+also lives in `discussions/<date>-<title>/` with a `.analysis` marker file: its agents receive the
+analyzing rulebook (covering source analysis and the room's `knowledge/` base), rounds run up to 10
+laps with no automatic summary (manual `/summary` works), there is no Worker tab or auto dev, Close
+writes `closing-statement.md`, and it can be deleted once closed. A **workbench** (`/workbench`)
 is a special kind of sprint (worker only, no agents): it lives in `discussions/<date>-<title>/`
 with a `.workbench` marker file.
 A brainstorm has its own folder, `brainstorms/<date>-<title>/` (transcripts, drawings), and
@@ -227,7 +232,7 @@ the researching rulebook), which moves its folder to `discussions/`.
 
 ## Replication (optional)
 
-With `--node` and `--peer`, each closed non-workbench board under `discussions/` (sprints and research boards) in the launch room is saved as a Git commit
+With `--node` and `--peer`, each closed non-workbench board under `discussions/` (sprints, research boards and analysis boards) in the launch room is saved as a Git commit
 in `<root>/.agent-room/store.git` (not the project's repository) and sent to paired peer servers,
 which check it and show it as a read-only snapshot. Peer files are never merged into a working
 board.

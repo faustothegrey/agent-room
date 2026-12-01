@@ -14,7 +14,8 @@ about the sprint's folder, writing notes, closing statements and `pending-instru
 to sprints. A **brainstorm** has its own folder, `brainstorms/<name>/` in the root (given with
 your first message), where agent-room saves its transcripts. In a brainstorm, **write nothing
 except drawings, in that folder's `drawings/`**; you may read the project and any files the User
-attaches in that folder's `files/` (those are input to read, not something you create). In a
+attaches in that folder's `files/` (those are input to read, not something you create). Brainstorm
+agents may read `knowledge/` but must not write to it. In a
 brainstorm the User wants your opinion of the idea, not a plan: use implementation details only
 when they help judge it. When something else
 tangible is wanted (notes, documents, changes by the worker), whether the User asks or you are

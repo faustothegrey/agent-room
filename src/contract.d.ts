@@ -30,7 +30,7 @@ export interface Peek {
   name: string;
   ref: string;
   path: string;
-  kind: 'brainstorm' | 'workbench' | 'research' | 'sprint';
+  kind: 'brainstorm' | 'workbench' | 'research' | 'analysis' | 'sprint';
   title: string;
   messages: MessageView[];
   worker?: WorkerMessage[];
@@ -42,7 +42,7 @@ export interface WorkerPending { lane: string | null; branch: string; ahead: num
 export interface MergeReadiness { canMerge: boolean; catchUp: boolean; disabledReason?: string | null; targetBranch?: string | null; behind?: number }
 export interface WorkerLane { summary: string; lines: string[]; own?: boolean; diagram?: { note?: string; graph?: string } }
 export interface WorkerInfo { lines: string[]; disabled?: boolean; error?: boolean; lanes?: WorkerLane[]; pending?: WorkerPending[]; discardable?: string[]; mergeable?: Record<string, MergeReadiness>; merged?: string[] }
-export interface OpenBoard { url: string; current: boolean; title: string; active: string | null; brainstorm: boolean; workbench: boolean; research: boolean; started: boolean; working: boolean; workerBusy: boolean; ongoing: boolean; waitingForInput?: boolean; waitingReason?: string | null; readyForAutoDev?: boolean; workReady?: boolean }
+export interface OpenBoard { url: string; current: boolean; title: string; active: string | null; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean; started: boolean; working: boolean; workerBusy: boolean; ongoing: boolean; waitingForInput?: boolean; waitingReason?: string | null; readyForAutoDev?: boolean; workReady?: boolean }
 export interface BoardCheckpoint { name: string; title?: string; at?: string; kind?: string; summary?: boolean }
 export interface BoardRollback { name: string; status: string; report?: string | null; commit?: string | null }
 // A research board's kind (both false: Feasibility), chosen once when it is created.
@@ -58,8 +58,8 @@ export interface CliSessions { agents: CliSession[]; worker: CliSession | null }
 export interface Room {
   folder: string; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
-  fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean;
-  workbenches: string[]; researches: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
+  fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
+  workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
   failedAgents: { name: string; disabled: boolean }[]; autoDev: AutoDev | null; workerStop: WorkerStop | null;
   retryId: string | null; transcript: string | null; checkpoints: BoardCheckpoint[]; closedBoards: string[];
   closingBoards: Record<string, string>; busyWorkers: string[]; back: unknown; code: CodeInfo | null;

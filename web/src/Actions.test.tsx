@@ -24,6 +24,8 @@ it('refreshes worker information on opening Actions and sends Summarize and New 
   await user.click(screen.getByRole('button', { name: 'Summarize' })); await waitFor(() => expect(says()).toContain('/summary'));
   await user.click(screen.getByLabelText('Discussion actions')); await user.click(screen.getByText('New research', { selector: 'button' }));
   await waitFor(() => expect(says()).toContain('/research'));
+  await user.click(screen.getByLabelText('Discussion actions')); await user.click(screen.getByText('New analysis', { selector: 'button' }));
+  await waitFor(() => expect(says()).toContain('/analysis'));
   await user.click(screen.getByLabelText('Discussion actions')); await user.click(screen.getByText('New workbench', { selector: 'button' }));
   await waitFor(() => expect(says()).toContain('/workbench'));
 });

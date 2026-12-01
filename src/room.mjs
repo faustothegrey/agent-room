@@ -96,7 +96,7 @@ export function createRoom(agents, state = { transcript: [], seen: new Map() }, 
     const usage = usageLine?.(agent);
     if (usage) parts.push(usage);
     // state.briefing (set by ui.mjs once the discussion folder exists): where to write, and so on.
-    if (seen.get(agent.name) === 0) parts.push(intro(agent, activeAgents(), state.research ? state.researchKind ?? {} : false), ...(state.briefing ? [state.briefing] : []));
+    if (seen.get(agent.name) === 0) parts.push(intro(agent, activeAgents(), state.research ? state.researchKind ?? {} : state.analysis ? 'analysis' : false), ...(state.briefing ? [state.briefing] : []));
     // After a Resume or Restart (ui.mjs): one sentence, in each agent's next prompt only.
     if (state.restored?.pending?.includes(agent.name)) parts.push(state.restored.text);
     parts.push(instr.fill(instr.NEW_MESSAGES, { messages: formatMessages(unseenFor(agent)),
@@ -190,7 +190,7 @@ export function createRoom(agents, state = { transcript: [], seen: new Map() }, 
       for (let turn = 0; turn < maxTurns; turn++) {
         const agent = order[turn % n];
         onTurnStart?.(agent, { turn: turn + 1, of: maxTurns });
-        const noWorker = !!state.brainstorm || !!state.research;
+        const noWorker = !!state.brainstorm || !!state.research || !!state.analysis;
         const task = version === null ? draftTask(noWorker, extra) : reviewTask(author.name, noWorker, extra);
         const prompt = promptFor(agent, task);
         let firstEntry = null, secondEntry = null, turnResult;

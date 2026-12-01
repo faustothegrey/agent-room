@@ -450,7 +450,8 @@ function checkSummary(summary, { autoDev = null, noWorker = false } = {}) {
   const problems = [];
   const instr = summaryInstruction(summary);
   if (noWorker && instr) {
-    problems.push('a research board has no worker (use Answer or Do in Next step, never Send to the Worker)');
+    const label = noWorker === 'analysis board' ? 'an analysis board' : 'a research board';
+    problems.push(`${label} has no worker (use Answer or Do in Next step, never Send to the Worker)`);
   } else if (instr?.error) problems.push(instr.error);
   else if (isInlineMultiLineInstruction(summary, instr)) {
     problems.push('its Next step uses inline quotes for a multi-line instruction (use "Send to the Worker:" alone on its line followed by a > block quote)');
@@ -478,7 +479,7 @@ function latestAgreed(ctx) {
 // What the page offers: the latest agreed summary's instruction, unless it was sent (or a run is
 // going, or this is no saved discussion): { text } with a Start or Restart button, or { error }.
 function autoDevOffer(ctx) {
-  if (!ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.autoDev?.status === 'running') return null;
+  if (!ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis || ctx.autoDev?.status === 'running') return null;
   const s = latestAgreed(ctx);
   return s && !(ctx.autoDevSent ?? []).includes(s.index) ? s.instruction : null;
 }
@@ -493,6 +494,7 @@ function startAutoDev(ctx) {
   const why = ctx.state.brainstorm ? 'auto dev is for sprints; a brainstorm keeps no saved record'
     : ctx.state.workbench ? 'auto dev is not used on a workbench'
     : ctx.state.research ? 'auto dev is not used on a research board'
+    : ctx.state.analysis ? 'auto dev is not used on an analysis board'
     : !ctx.logPath ? 'it needs a started sprint'
     : !ctx.say ? 'it works from the browser screen'
     : ctx.autoDev?.status === 'running' ? 'it is already running'
@@ -575,7 +577,7 @@ async function autoDevReport(ctx) {
 }
 function finishAutoDev(ctx, run) {
   Object.assign(run, { status: 'finished', reason: null });
-  ctx.workReady = !ctx.state.brainstorm && !ctx.state.workbench;
+  ctx.workReady = !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis;
   log(ctx, '_(auto dev finished)_\n\n');
   note(ctx, `Auto dev finished. Review and merge ${laneOf(ctx) ? `worker/${laneOf(ctx)}` : WORKER_BRANCH} yourself.`);
   showHeader(ctx);
@@ -660,7 +662,7 @@ async function sendWorkbenchInstruction(ctx, text, staged) {
 }
 function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false } = {}) {
   if (ctx.state.brainstorm) return note(ctx, `✗ ${BRAINSTORM_NO_WORK} The instruction was not sent.`, true);
-  if (ctx.state.research) return note(ctx, '✗ A research board has no worker. Open a sprint to send work. The instruction was not sent.', true);
+  if (ctx.state.research || ctx.state.analysis) return note(ctx, `✗ ${ctx.state.analysis ? 'An analysis' : 'A research'} board has no worker. Open a sprint to send work. The instruction was not sent.`, true);
   if (ctx.board && shopOf(ctx).closing?.has(ctx.board.name)) return note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
   if (ctx.screen.workerInfo?.disabled) return note(ctx, `✗ ${ctx.screen.workerInfo.lines[0]} The instruction was not sent.`, true);
   if (ctx.stopped) return note(ctx, 'This room is ending: the instruction was not sent.', true);

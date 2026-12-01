@@ -20,7 +20,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('creates each supported board beside the current one and follows the goto to its React page', async () => {
   setup(); const user = userEvent.setup(), boards = screen.getByLabelText('Boards');
-  for (const [label, command] of [['New sprint', '/new'], ['New brainstorm', '/brainstorm'], ['New workbench', '/workbench'], ['New research', '/research']]) {
+  for (const [label, command] of [['New sprint', '/new'], ['New brainstorm', '/brainstorm'], ['New workbench', '/workbench'], ['New analysis', '/analysis'], ['New research', '/research']]) {
     await user.click(within(boards).getByRole('button', { name: label }));
     await waitFor(() => expect(says()).toContain(command));
   }
@@ -31,6 +31,7 @@ it('places creation buttons in their matching collapsible sections', async () =>
   setup(); const user = userEvent.setup();
   for (const [section, labels] of [
     ['Sprints (0)', ['New sprint', 'New workbench']],
+    ['Analysis (0)', ['New analysis']],
     ['Research (0)', ['New research']],
     ['Brainstorms (0)', ['New brainstorm']],
   ] as const) {
@@ -70,6 +71,7 @@ it('sends the first message to name an unnamed discussion, brainstorm or researc
   for (const [extra, hint, message] of [
     [{ started: false }, 'No active sprints: your first message starts one.', 'A discussion'],
     [{ brainstorm: true }, 'Your first message names this brainstorm and saves it here.', 'An idea'],
+    [{ analysis: true }, 'Your first message names this analysis board and saves it here.', 'Check figures'],
     [{ research: true }, 'Your first message names this research board and saves it here.', 'A question'],
   ] as const) {
     reset({ active: null, multi: true, ...extra }); expect(screen.getByText(hint)).toBeTruthy();
@@ -81,6 +83,7 @@ it('sends the first message to name an unnamed discussion, brainstorm or researc
 it.each([
   { kind: 'sprint', board: 'New sprint', started: false },
   { kind: 'brainstorm', board: 'New brainstorm', brainstorm: true },
+  { kind: 'analysis board', board: 'New analysis board', analysis: true },
   { kind: 'research board', board: 'New research board', research: true },
 ])('highlights a new $kind and explains the first message', ({ kind, ...extra }) => {
   setup({ active: null, ...extra });
@@ -184,7 +187,22 @@ it('shows the kind toggles only on an unstarted research board', () => {
     { active: 'discussions/2026-11-01-quest', research: true }, // started research board
     { active: null, research: false, started: false }, // new discussion
     { active: null, research: false, brainstorm: true }, // new brainstorm
+    { active: null, research: false, analysis: true }, // new analysis board
     { active: null, research: false, workbench: true }, // new workbench
     { active: 'discussions/2026-11-01-live' }, // started discussion
   ]) { reset({ multi: true, ...extra }); expect(kindGroup()).toBeNull(); }
+});
+
+it('shows analysis boards in Analysis with the chart icon, no Worker tab, and no kind toggles', async () => {
+  fetchMock.mockImplementation(async (url: string) => ({
+    ok: true, text: async () => '',
+    json: async () => url.includes('detail=1') ? { files: ['discussions/2026-11-01-budget/notes.md'], unviewable: [], branch: null } : [],
+  }));
+  setup({ active: 'discussions/2026-11-01-budget', board: 'Budget', analysis: true, analyses: ['2026-11-01-budget'] });
+  expect(screen.queryByRole('tab', { name: /Worker/ })).toBeNull();
+  expect(kindGroup()).toBeNull();
+  expect(document.querySelector('#disc span[title="Analysis"]')?.textContent).toBe('📊');
+  const analysisSection = await screen.findByText('Analysis (1)');
+  expect(within(analysisSection.closest('details')!).getByRole('button', { name: /Budget/ })).toBeTruthy();
+  expect(screen.getByText('Sprints (0)')).toBeTruthy();
 });
