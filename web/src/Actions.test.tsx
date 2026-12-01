@@ -24,6 +24,7 @@ it('refreshes worker information on opening Actions and sends Summarize and New 
   await user.click(screen.getByRole('button', { name: 'Summarize' })); await waitFor(() => expect(says()).toContain('/summary'));
   await user.click(screen.getByLabelText('Discussion actions')); await user.click(screen.getByText('New research', { selector: 'button' }));
   await waitFor(() => expect(says()).toContain('/research'));
+  expect(screen.queryByText('New analysis', { selector: 'button' })).toBeNull();
   await user.click(screen.getByLabelText('Discussion actions')); await user.click(screen.getByText('New workbench', { selector: 'button' }));
   await waitFor(() => expect(says()).toContain('/workbench'));
 });
@@ -59,4 +60,26 @@ it('shows the failure from a refused command without sending a second destructiv
   setup(); fetchMock.mockImplementation(async (url: string) => url === '__say' ? { ok: false, text: async () => 'Refused' } : { ok: true, json: async () => ({ files: [], unviewable: [], branch: null }) });
   const user = userEvent.setup(); await user.click(screen.getByLabelText('Discussion actions')); await user.click(screen.getByRole('button', { name: 'Summarize' }));
   expect(await screen.findByText('Refused')).toBeTruthy(); expect(says()).toEqual(['/summary']);
+});
+
+it('in a data-analysis room, Actions hides New workbench, offers New analysis, and converts brainstorms/research to analysis boards', async () => {
+  setup({ roomType: 'data-analysis', active: 'brainstorms/2026-11-01-idea', brainstorm: true });
+  const user = userEvent.setup();
+  await user.click(screen.getByLabelText('Discussion actions'));
+  expect(screen.queryByRole('button', { name: 'New workbench' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Turn into a sprint' })).toBeNull();
+  await user.click(screen.getByText('New analysis', { selector: 'button' }));
+  await waitFor(() => expect(says()).toContain('/analysis'));
+  await user.click(screen.getByLabelText('Discussion actions'));
+  await user.click(screen.getByRole('button', { name: 'Turn into an analysis board' }));
+  await user.click(screen.getByRole('button', { name: 'Click again: it moves to discussions/ as an analysis board' }));
+  await waitFor(() => expect(says()).toContain('/convert brainstorms/2026-11-01-idea analysis'));
+
+  cleanup();
+  setup({ roomType: 'data-analysis', active: 'discussions/2026-11-01-study', research: true });
+  await user.click(screen.getByLabelText('Discussion actions'));
+  expect(screen.queryByRole('button', { name: 'Turn into a sprint' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Turn into an analysis board' }));
+  await user.click(screen.getByRole('button', { name: 'Click again: research sessions end and scheduled tasks turn off' }));
+  await waitFor(() => expect(says()).toContain('/convert discussions/2026-11-01-study analysis'));
 });

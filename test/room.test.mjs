@@ -153,6 +153,14 @@ test('a research board caps each message at 30 laps when Deep and 6 otherwise (m
   }
 });
 
+test('an analysis board caps each message at 10 laps like a sprint', async () => {
+  const room = createRoom([fakeAgent('A'), fakeAgent('B')], { transcript: [], seen: new Map(), analysis: true });
+  const notices = [];
+  await room.round('Analyze the CSV', { onNotice: (n) => notices.push(n) });
+  assert.equal(room.transcript.length, 1 + 10 * 2);
+  assert.deepEqual(notices, ['(lap cap reached)']);
+});
+
 test('no cap notice when the 10th lap completes the all-pass condition', async () => {
   const room = createRoom([fakeAgent('A', [...Array(9).fill('a'), 'PASS']), fakeAgent('B', [...Array(9).fill('b'), 'PASS'])]);
   const { speakers, notices } = await roundOf(room, 'u1');

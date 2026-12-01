@@ -9,11 +9,13 @@ export const RULEBOOKS = {
   'group-chat': 'group-chat.md',
   discussing: 'discussing.md',
   researching: 'researching.md',
+  analyzing: 'analyzing.md',
   worker: 'worker.md',
 };
 export const RULEBOOK_LAYERS = {
   discussing: ['citizenship', 'group-chat', 'discussing'],
   researching: ['citizenship', 'group-chat', 'researching'],
+  analyzing: ['citizenship', 'group-chat', 'analyzing'],
   worker: ['citizenship', 'worker'],
 };
 export const rulebookPath = (name) => new URL(`../rulebooks/${RULEBOOKS[name]}`, import.meta.url);
@@ -21,13 +23,14 @@ export const rulebookPath = (name) => new URL(`../rulebooks/${RULEBOOKS[name]}`,
 export const fill = (template, values) => template.replace(/\{([\w-]+)\}/g, (match, key) =>
   Object.hasOwn(values, key) ? String(values[key]) : match);
 
-// ── Discussion / brainstorming / research agents ───────────────────────────────────────────
+// ── Discussion / brainstorming / research / analysis agents ────────────────────────────────
 
-// `research`: false, or the research board's kind ({ deep, theoretical }; true or {} is Feasibility).
+// `research`: false, 'analysis', or the research board's kind ({ deep, theoretical }; true or {} is Feasibility).
 export function intro(agent, agents, research = false) {
+  const base = { name: agent.name, participants: agents.map((a) => a.name).join(', '), order: agents.map((a) => a.name).join(', then ') };
+  if (research === 'analysis') return fill(ANALYSIS_INTRO, base);
   const kind = research === true ? {} : research || {};
-  return fill(research ? RESEARCH_INTRO : INTRO, { name: agent.name,
-    participants: agents.map((a) => a.name).join(', '), order: agents.map((a) => a.name).join(', then '),
+  return fill(research ? RESEARCH_INTRO : INTRO, { ...base,
     kind: researchKindLabel(kind), effort: kind.deep ? 'Deep' : 'Feasibility', output: kind.theoretical ? 'Theoretical' : 'Feasibility' });
 }
 // "Feasibility", "Deep", "Theoretical" or "Deep · Theoretical".
@@ -42,6 +45,11 @@ Participants: the User, {participants}.
 After each User message, agents take turns in this order: {order}, until all of them pass in a row.
 You are a researching agent started by agent-room: your rulebooks are rulebooks/citizenship.md, rulebooks/group-chat.md and rulebooks/researching.md, in your system instructions.
 This research board's kind is {kind}, chosen when it was created: in rulebooks/researching.md, follow the {effort} section for the effort and the {output} section for the output.
+When you have nothing to add, reply exactly PASS.`;
+export const ANALYSIS_INTRO = `You are {name}, one of several AI agents in a group conversation with a human user.
+Participants: the User, {participants}.
+After each User message, agents take turns in this order: {order}, until all of them pass in a row.
+You are an analyzing agent started by agent-room: your rulebooks are rulebooks/citizenship.md, rulebooks/group-chat.md and rulebooks/analyzing.md, in your system instructions.
 When you have nothing to add, reply exactly PASS.`;
 
 export function summaryFormat(brainstorm) {
@@ -95,6 +103,7 @@ export const RESTORED = `agent-room restored this {what} from its checkpoint of 
 // Given to each agent with its first prompt, once the discussion's folder exists (ui.mjs briefing).
 export const BRIEFING = `This is a new sprint. Its folder is {dir}: create, read and write this sprint's documents (notes, drawings) there. The room's root, {root}, holds the work itself.`;
 export const RESEARCH_BRIEFING = `This is a new research board. Its folder is {dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there. The room's root, {root}, holds the work itself.`;
+export const ANALYSIS_BRIEFING = `This is a new analysis board. Its folder is {dir}: create, read and write this board's documents there. The room's root, {root}, holds the source documents and the shared knowledge base in knowledge/.`;
 
 // The closing statement: a one-off agent with the worker's provider and model (room.mjs).
 export function closingTask({ dir, workerReports = '' }) {
@@ -215,6 +224,16 @@ export const instructionSets = [
       { id: 'rulebook: researching', intent: 'Research board rules: quests, Frame → Investigate → End, writing quest.md and learnings.md, no worker, and a section per kind (Feasibility, Deep, Theoretical).', when: 'every turn (system instructions, layer 3)', ref: 'researching' },
       { id: 'intro', intent: 'Names the agent and the participants, gives the turn order, points at the research rulebooks, names the board\'s kind and which rulebook sections apply, and states the PASS rule.', when: 'first turn only', content: RESEARCH_INTRO },
       { id: 'briefing', intent: 'Whether it is a new or continued research board, its folder, and where to write; a continued session also gets the closing statement and any latest summary.', when: 'once, with the first prompt (after the folder exists)', content: RESEARCH_BRIEFING },
+    ],
+  },
+  {
+    type: 'Analysis board agents',
+    pieces: [
+      { id: 'rulebook: citizenship', intent: 'Shared rules for every agent on the platform: purpose, usage line, never answering for the User, stating how you know a claim, and seeing files / the internet.', when: 'every turn (system instructions, layer 1)', ref: 'citizenship' },
+      { id: 'rulebook: group-chat', intent: 'Rules for agents in a room conversation: turns, PASS, @name, open disagreement, and pointable tables, diagrams and charts.', when: 'every turn (system instructions, layer 2)', ref: 'group-chat' },
+      { id: 'rulebook: analyzing', intent: 'Analysis board rules: agents do the analysis themselves, writing in the board folder and knowledge/ (verified source facts only, with source, date, ambiguity and status), no worker.', when: 'every turn (system instructions, layer 3)', ref: 'analyzing' },
+      { id: 'intro', intent: 'Names the agent and the participants, gives the turn order, points at the analysis rulebooks, and states the PASS rule.', when: 'first turn only', content: ANALYSIS_INTRO },
+      { id: 'briefing', intent: 'Whether it is a new or continued analysis board, its folder, and where to write (board folder and knowledge/); a continued session also gets the closing statement and any latest summary.', when: 'once, with the first prompt (after the folder exists)', content: ANALYSIS_BRIEFING },
     ],
   },
   {

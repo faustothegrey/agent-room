@@ -120,7 +120,7 @@ function replicaLine(replica: Replica, active: string | null, viewing: ViewedLin
     : replica.node + "'s line" + (own ? ', round ' + own.round : ', no saved round') + ' · agents run on ' + replica.node;
   return replica.node + ' ' + (replica.addresses[0] || '127.0.0.1:' + port) + ' · ' + line + ' · ' + project;
 }
-type Ask = { text: string; buttons: [string, (() => unknown)?][]; done: (value: unknown) => void };
+type Ask = { text: string; checkbox?: string; buttons: [string, ((checked: boolean) => unknown)?][]; done: (value: unknown) => void };
 type Props = {
   children?: ReactNode; roomName: string; folder: string | null; active: string | null; replica: Replica | null; replicaOff: string | null; viewing: ViewedLine | null; newRoom: boolean; readOnly: boolean;
   post: (path: '__newroom' | '__pair', body: NewRoomRequest | PairRequest) => Promise<Response>; status: (text: string, error?: boolean) => void; navigate: (url: string) => void; code: CodeInfo | null | undefined; gauges: Gauge[] | null | undefined; at: QuotaAt | null | undefined; monitor: Monitor;
@@ -131,10 +131,11 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
   // A modal question drawn in the page, as ask() does: each button's act runs inside its click (so
   // it may open a window); the promise resolves to what it returns (undefined for Escape).
   const [question, setQuestion] = useState<Ask | null>(null);
+  const [askChecked, setAskChecked] = useState(false);
   const askDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { const d = askDialog.current; if (question && d && !d.open) { if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', ''); } }, [question]);
-  const ask = (text: string, buttons: Ask['buttons']) => new Promise<unknown>((done) => setQuestion({ text, buttons, done }));
-  const answer = (act?: () => unknown) => { const q = question; setQuestion(null); askDialog.current?.close?.(); q?.done(act ? act() : undefined); };
+  const ask = (text: string, buttons: Ask['buttons'], checkbox?: string) => new Promise<unknown>((done) => { setAskChecked(false); setQuestion({ text, checkbox, buttons, done }); });
+  const answer = (act?: (checked: boolean) => unknown) => { const q = question; const checked = askChecked; setQuestion(null); askDialog.current?.close?.(); q?.done(act ? act(checked) : undefined); };
   // Switch room…: this server's rooms, twice (switch this tab, or open a new window). A room with
   // a page open (on any device) is disabled in both, so the chooser doesn't open it twice.
   const [rooms, setRooms] = useState<RoomEntry[] | null>(null), [switching, setSwitching] = useState(false);
@@ -173,11 +174,11 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
       if (r.open) { win?.close(); await ask('The room in ' + r.folder + ' is already open in another window.', [['OK']]); return; }
       if (r.confirm) {
         win?.close();
-        const chosen = await ask('Create a room in ' + r.folder + '?', [['Cancel'], ['Create room', () => ({ win: newWindow() })]]) as { win: Window | null } | undefined;
+        const chosen = await ask('Create a room in ' + r.folder + '?', [['Cancel'], ['Create room', (dataAnalysis) => ({ win: newWindow(), dataAnalysis })]], 'Data analysis room') as { win: Window | null; dataAnalysis: boolean } | undefined;
         if (!chosen) { post('__newroom', { token: r.token!, cancel: true }).catch(() => {}); return; }
         win = chosen.win;
         if (win) win.document.body.textContent = 'Creating the room in ' + r.folder + '…';
-        res = await post('__newroom', { token: r.token! });
+        res = await post('__newroom', { token: r.token!, ...(chosen.dataAnalysis && { dataAnalysis: true }) });
         if (!res.ok) { win?.close(); status('✗ Open room: ' + await res.text(), true); return; }
         r = await res.json() as NewRoomReply;
         if (r.open) { win?.close(); await ask('The room in ' + r.folder + ' is already open in another window.', [['OK']]); return; }
@@ -287,7 +288,7 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
         })}</optgroup>)}
       </select>}
       {question && <dialog ref={askDialog} id="ask" aria-label={question.text} onCancel={(e) => { e.preventDefault(); answer(); }}>
-        <p id="ask-text">{question.text}</p><div id="ask-buttons">{question.buttons.map(([label, act], i) => <button type="button" key={label} autoFocus={i === question.buttons.length - 1} onClick={() => answer(act)}>{label}</button>)}</div>
+        <p id="ask-text">{question.text}</p>{question.checkbox && <label className="ask-checkbox"><input type="checkbox" checked={askChecked} onChange={(e) => setAskChecked(e.target.checked)} /> {question.checkbox}</label>}<div id="ask-buttons">{question.buttons.map(([label, act], i) => <button type="button" key={label} autoFocus={i === question.buttons.length - 1} onClick={() => answer(act)}>{label}</button>)}</div>
       </dialog>}
       {peersOpen && <dialog ref={peersDialog} id="peers" aria-label="Peers" onCancel={(e) => { e.preventDefault(); setPeersOpen(false); }}>
         {(replica || replicaOff) && <h3>Peers</h3>}

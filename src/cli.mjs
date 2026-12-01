@@ -123,7 +123,7 @@ async function addRoom(folder, { launch = false, agents, worker, reopen, context
     agentSpecs: agents, workerSpec: worker,
     port: Number(values.port), noScreen, open: launch && !!values.open,
     node: launch ? values.node ?? null : null, peers: launch ? peers : [],
-    state: { transcript: [], seen: new Map() },
+    state: { transcript: [], seen: new Map(), ...(!context && !reopen && ui.isDataAnalysisRoom(cwd) ? { analysis: true } : {}) },
     sessions: new Map(),
   };
   let ready;

@@ -62,10 +62,17 @@ it('opens a room in a folder: asks before creating one, says when it is already 
   render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
   const dialog = await screen.findByRole('dialog', { name: 'Create a room in /Users/me/new?' });
+  const checkbox = within(dialog).getByRole('checkbox', { name: 'Data analysis room' }) as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
   await user.click(within(dialog).getByRole('button', { name: 'Create room' }));
   await waitFor(() => expect(win.location.href).toBe(new URL('/r/n/__room', location.href).href));
   expect(bodies('__newroom')).toEqual([{}, { token: 't1' }]);
   expect(within(log()).getByText('Opened a new room in /Users/me/new. This room keeps running.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
+  const daDialog = await screen.findByRole('dialog', { name: 'Create a room in /Users/me/new?' });
+  await user.click(within(daDialog).getByRole('checkbox', { name: 'Data analysis room' }));
+  await user.click(within(daDialog).getByRole('button', { name: 'Create room' }));
+  await waitFor(() => expect(bodies('__newroom').at(-1)).toEqual({ token: 't1', dataAnalysis: true }));
   await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
   await user.click(within(await screen.findByRole('dialog', { name: 'Create a room in /Users/me/new?' })).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(bodies('__newroom').at(-1)).toEqual({ token: 't1', cancel: true }));

@@ -14,7 +14,9 @@ historical material are in `discussions/` (start at `discussions/README.md`).
 **Sprint and brainstorm agents** (the agents agent-room starts in a room) follow
 `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and `rulebooks/discussing.md`, joined in
 that order and sent to them as system instructions by the harness; **research board agents**
-receive `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and `rulebooks/researching.md`.
+receive `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and `rulebooks/researching.md`;
+**analysis board agents** receive `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and
+`rulebooks/analyzing.md`.
 They are **not** your rulebook: if you are working on agent-room's code, edit those files like any
 other source and follow these instructions instead. The separate worker receives
 `rulebooks/citizenship.md` followed by `rulebooks/worker.md`; those rulebooks are also source, not
