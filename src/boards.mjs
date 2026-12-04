@@ -58,7 +58,9 @@ function listedBoards(ctx) {
     for (const section of [null, ...SECTIONS]) {
       const dir = section ? join(parent, section) : parent;
       if (!existsSync(dir)) continue;
-      for (const e of readdirSync(dir, { withFileTypes: true })) {
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of entries) {
         if (!e.isDirectory() || !DATED.test(e.name)) continue;
         const full = join(dir, e.name);
         const path = section ? `${root}/${section}/${e.name}` : `${root}/${e.name}`;
