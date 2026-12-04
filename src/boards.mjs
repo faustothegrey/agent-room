@@ -2150,7 +2150,7 @@ const laneActionsBoards = {
 };
 
 // Narrow Workshop-facing port owned by Boards: returns plain board facts (never a live mutable
-// board object) for the summary -> queued-task handoff and worker recovery.
+// board object) for the summary -> queued-task handoff, runWork, and worker recovery.
 const workshopBoards = {
   boardFacts(ctx) {
     const kind = boardKindFromState(ctx.state);
@@ -2164,6 +2164,10 @@ const workshopBoards = {
       allowsAutoDev: boardKinds.allowsAutoDev(kind),
       started: !!ctx.logPath,
       name,
+      dir: ctx.board?.dir ?? null,
+      logPath: ctx.logPath ?? null,
+      root: ctx.cwd ?? null,
+      brainstormId: ctx.state?.brainstormId ?? null,
       owner: ownerOf(ctx),
       label: originLabel(ctx),
     };
@@ -2175,6 +2179,15 @@ const workshopBoards = {
     if (!name) return false;
     const parent = join(ctx.cwd, 'discussions');
     return [name, ...SECTIONS.map((s) => `${s}/${name}`)].some((ref) => !!boardRef(parent, ref));
+  },
+  isWorkbenchBoard(dir) {
+    return !!dir && boardKindAt(dir) === 'workbench';
+  },
+  leftBehind: (ctx, label, record, opts) => leftBehind(ctx, label, record, opts),
+  rollbackReport: (ctx, rollback, entry, seat) => rollbackReport(ctx, rollback, entry, seat),
+  saveWorkerProgress(ctx, { worker, detached, leftUsages }) {
+    if (!detached) saveCheckpoint(ctx);
+    else if (worker?.seat) saveLeftWorker(ctx, worker, leftUsages);
   },
 };
 

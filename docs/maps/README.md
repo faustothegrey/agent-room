@@ -33,7 +33,7 @@ flowchart LR
   Schedule -->|checks prompt health & quota via| Providers
   LaneActions -->|closes & clears sessions via| Boards
   LaneActions -->|locks, holds & broadcasts via| Worker
-  Worker -->|reads plain board facts via| Boards
+  Worker -->|reads board facts & saves progress via| Boards
   RoomWiring <-->|shares ctx & callbacks with| Core
   RoomWiring -->|emits state & boardPolicy to| DocsServer
   DocsServer <-->|"streams SSE & takes HTTP/WS commands"| RoomPage

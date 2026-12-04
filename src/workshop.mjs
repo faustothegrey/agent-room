@@ -7,8 +7,8 @@ export function createWorkshop({
   boards,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
-  openBoard, leftBehind, rollbackReport, saveCheckpoint, saveLeftWorker, refreshQuota,
-  isWorkbenchDir, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
+  openBoard, refreshQuota,
+  defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
 }) {
@@ -707,8 +707,12 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   // terminal) keeps that discussion's session and briefing in its seat (see detachWorker).
   const worker = t?.worker?.seat ? t.worker : ctx.worker;
   const seat = worker !== ctx.worker ? worker.seat : null;
-  const own = seat ?? { briefed: ctx.workerBriefed, tree: ctx.workerTree, label: ctx.workerLabel, handoff: ctx.workerHandoff, brainstorm: !!ctx.state.brainstorm, workbench: !!ctx.state.workbench };
-  const shop = shopOf(ctx), screen = ctx.screen, label = t?.label ?? (seat ? seat.origin : originLabel(ctx)), owner = t?.owner ?? ownerOf(ctx);
+  const originFacts = boards.boardFacts(ctx);
+  const own = seat ?? {
+    briefed: ctx.workerBriefed, tree: ctx.workerTree, label: ctx.workerLabel, handoff: ctx.workerHandoff,
+    brainstorm: originFacts.kind === 'brainstorm', workbench: originFacts.kind === 'workbench',
+  };
+  const shop = shopOf(ctx), screen = ctx.screen, label = t?.label ?? (seat ? seat.origin : originFacts.label), owner = t?.owner ?? originFacts.owner;
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
   const record = t?.record, work = record ? workOf(shop, t.workName) : null;
   if (record) {
@@ -727,27 +731,31 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   const leftUsages = [];
   const history = own.handoff ? screen.worker.filter((m) => m.owner === owner && m.speaker).map((m) =>
     `${m.speaker}${m.error ? ' (failed)' : ''}:\n${m.html}`).join('\n\n') : '';
-  // The task's context, read once, here, before anything awaits: its discussion (for the briefing
+  // The task's board facts, read once, here, before anything awaits: its folder (for the briefing
   // and the /move lock) and its transcript. If New discussion or Resume changes the room's
   // meanwhile, the task keeps its own; the reply still goes into its transcript.
-  const task = seat ? { board: seat.board, logPath: seat.logPath } : { board: ctx.board ?? null, logPath: ctx.logPath ?? null };
-  const started = task.logPath;
+  const taskDir = seat ? (seat.board?.dir ?? null) : originFacts.dir;
+  const started = seat ? (seat.logPath ?? null) : originFacts.logPath;
   // A transcript that can't be written to doesn't lose the reply: it is still shown, with the error.
   // A left brainstorm's task has no transcript: its reply stays in the Worker tab only.
   let saveError = null;
-  const workLog = (t) => {
-    try { if (started && started !== ctx.logPath) appendFileSync(started, t); else if (!seat) log(ctx, t); }
-    catch (err) { saveError ??= err; }
+  const workLog = (chunk) => {
+    try {
+      const currentLogPath = boards.boardFacts(ctx).logPath;
+      if (started && started !== currentLogPath) appendFileSync(started, chunk);
+      else if (!seat) log(ctx, chunk);
+    } catch (err) { saveError ??= err; }
   };
   const show = (entry, meta) => {
-    const view = { ...ctx.docs.messageView(entry), ...(entry.retryId && { retryId: entry.retryId }), ...(meta && { meta }), origin: label, owner };
+    const view = { ...(ctx.docs?.messageView ? ctx.docs.messageView(entry) : entry), ...(entry.retryId && { retryId: entry.retryId }), ...(meta && { meta }), origin: label, owner };
     shop.log.push(view);
     toShop(ctx, { type: 'work', message: view });
   };
+  const isCurrentOwner = () => boards.boardFacts(ctx).owner === owner;
   // Its own discussion's window shows its worker working: other discussions' tasks run alongside.
-  const working = (name) => { if (ownerOf(ctx) === owner) { ctx.screen.working = name; toScreen(ctx, { type: 'working', name }); } showHeader(ctx); };
+  const working = (name) => { if (isCurrentOwner()) { ctx.screen.working = name; toScreen(ctx, { type: 'working', name }); } showHeader(ctx); };
   // The discussion this task writes to (transcript, notes): /move refuses it until the task ends.
-  ctx.workingIn = task.board?.dir ?? null;
+  ctx.workingIn = taskDir;
   if (ctx.workingIn) shop.writing.add(ctx.workingIn);
   try {
     const from = run ? 'Relayed from discussion' : 'User';
@@ -762,7 +770,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       // Preserve the existing safe fast-forward contract for ordinary tasks, while still telling
       // the worker about main's advance. Rollback must inspect ambiguity before any file changes.
       lane ??= await lanePlace(ctx, t?.lane ?? null);
-      const owedMain = !recovery && Number(await git(ctx.cwd, 'rev-list', '--count', `${lane.branch}..main`).catch(() => '0')) > 0;
+      const owedMain = !recovery && Number(await git(originFacts.root, 'rev-list', '--count', `${lane.branch}..main`).catch(() => '0')) > 0;
       const place = await refreshWorker(ctx, { prepare: true, fastForward: !rollback, place: lane });
       if (place.disabled) throw new Error(place.disabled);
       before = await git(place.path, 'rev-parse', 'HEAD');
@@ -770,21 +778,22 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       mainAtStart = await git(place.path, 'rev-parse', 'main').catch(() => null);
       if (!recovery) {
         const file = await ownerFile(place);
-        const record = { version: 1, root: real(ctx.cwd), label, task: text, before, ...(ctx.state.brainstorm && { brainstormId: ctx.state.brainstormId }) };
-        writeFileSync(`${file}.tmp`, JSON.stringify(record) + '\n', { mode: 0o600 });
+        const ownerRecord = { version: 1, root: real(originFacts.root), label, task: text, before,
+          ...(originFacts.kind === 'brainstorm' && { brainstormId: originFacts.brainstormId }) };
+        writeFileSync(`${file}.tmp`, JSON.stringify(ownerRecord) + '\n', { mode: 0o600 });
         renameSync(`${file}.tmp`, file);
       }
       // The worker learns the active discussion's folder (for its notes) with its first instruction there.
       // After New discussion, until the next one exists, it learns only that the old one is closed.
       const instr = ctx.instructions ?? defaultInstructions;
-      const d = task.board;
+      const taskBoard = taskDir ? { dir: taskDir } : null;
       // The worker learns the active discussion's folder, where it works, its commit label, and what
       // to do before the instruction (merge, leftover edits, interruptions). These pieces come from
       // instructions.mjs, the same catalog the Instructions tab shows.
-      const brief = instr.workerBrief(d, own, place);
-      const tree = instr.workerLocation(own, place, ctx, NOTES);
+      const brief = instr.workerBrief(taskBoard, own, place);
+      const tree = instr.workerLocation(own, place, { cwd: originFacts.root }, NOTES);
       const commit = instr.workerCommit(own, label, place);
-      const workbenchNote = instr.workerWorkbench ? instr.workerWorkbench(!!own.workbench || isWorkbenchDir(d?.dir)) : '';
+      const workbenchNote = instr.workerWorkbench ? instr.workerWorkbench(!!own.workbench || boards.isWorkbenchBoard(taskDir)) : '';
       const leftover = recovery ? instr.workerLeftover(recovery, label, place) : '';
       const isCatchUpAction = /^Catch up with \S+: merge \S+ into /i.test(text);
       const mainBehind = owedMain || !recovery && await gitOk(place.path, 'rev-parse', '--verify', 'main^{commit}') &&
@@ -809,7 +818,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const formatLog = (msg, err = false) => {
         workLog(`_(${msg})_\n\n`);
         workNote(ctx, msg, err, label, owner);
-        if (!seat && ownerOf(ctx) === owner) toScreen(ctx, { type: 'note', text: msg, error: err });
+        if (!seat && isCurrentOwner()) toScreen(ctx, { type: 'note', text: msg, error: err });
       };
       let turnStart = t0, beforeRetrySnap = null, beforeRetryHead = null;
       const runFormatted = ctx.formattedTurn ?? defaultFormattedTurn;
@@ -818,9 +827,9 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
           const replyText = raw || '(no reply)';
           if (attempt === 1) {
             const now = worker === ctx.worker ? null : worker.seat;
-            if (now) Object.assign(now, { ...(brief && { briefed: d?.dir ?? (own.brainstorm ? 'brainstorm' : null) }), tree: place.cwd, label, handoff: false });
+            if (now) Object.assign(now, { ...(brief && { briefed: taskDir ?? (own.brainstorm ? 'brainstorm' : null) }), tree: place.cwd, label, handoff: false });
             else if (worker === ctx.worker) {
-              if (brief) ctx.workerBriefed = d?.dir ?? (ctx.state.brainstorm ? 'brainstorm' : null);
+              if (brief) ctx.workerBriefed = taskDir ?? (originFacts.kind === 'brainstorm' ? 'brainstorm' : null);
               ctx.workerTree = place.cwd;
               ctx.workerLabel = label;
               ctx.workerHandoff = false;
@@ -873,13 +882,13 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     const stopped = !!(t?.stopNow && entry.error);
     if (stopped) {
       const r = { task: text, at: work?.running?.at ?? new Date(t0).toISOString(), before, lane: t.lane ?? null };
-      entry.text = await leftBehind(ctx, label, r, { stopped: true, preparing: !t.turnStarted, place: lane?.path ? lane : null });
+      entry.text = await boards.leftBehind(ctx, label, r, { stopped: true, preparing: !t.turnStarted, place: lane?.path ? lane : null });
     }
     if (entry.error) {
       const meta = [`${Math.round((Date.now() - t0) / 1000)}s`].filter(Boolean).join(' · ');
       workLog(`**${worker.name}** (worker, failed, ${meta})\n\n${entry.text}\n\n`);
       out(ctx, red(`\n✗ ${worker.name} (worker) failed: ${entry.text}\n`));
-      if (!stopped && !ctx.stopped && record && ownerOf(ctx) === owner) {
+      if (!stopped && !ctx.stopped && record && isCurrentOwner()) {
         const id = randomBytes(6).toString('hex');
         ctx.retryFailure = { id, available: true, text: t.retry?.text ?? text, error: entry.text, after: lane?.path ? await git(lane.path, 'rev-parse', 'HEAD').catch(() => null) : null, sent: t.retry?.sent ?? t.sent, cycle, run, rollback, catchUp: !!t?.catchUp };
         entry.retryId = id;
@@ -904,9 +913,9 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       work.running = null;
       persistWork(ctx, t.workName);
     }
-    if (rollback) await rollbackReport(ctx, rollback, entry, worker === ctx.worker ? null : worker.seat);
+    if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker === ctx.worker ? null : worker.seat);
     if (stopped) stopReport(ctx, owner, started, entry.text);
-    else if (run && ownerOf(ctx) === owner) {
+    else if (run && isCurrentOwner()) {
       if (retryChanged && ctx.autoDev === run) {
         if (run.status === 'running') pauseAutoDev(ctx, 'the worker\'s format retry changed the worktree or HEAD');
         else if (run.status === 'paused') { run.reason = 'the worker\'s format retry changed the worktree or HEAD'; showHeader(ctx); }
@@ -923,7 +932,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   }
   // Its worker session and briefing, in its own discussion's checkpoint: the one in use, or the one
   // left meanwhile (saveLeftWorker).
-  if (worker === ctx.worker) saveCheckpoint(ctx); else if (worker.seat) saveLeftWorker(ctx, worker, leftUsages);
+  boards.saveWorkerProgress(ctx, { worker, detached: worker !== ctx.worker, leftUsages });
   showHeader(ctx);
   await refreshWorker(ctx).catch(() => {}); // the tab's checks are current when the task counts as done
   refreshQuota(ctx).catch(() => {});

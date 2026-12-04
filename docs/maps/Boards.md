@@ -31,7 +31,7 @@ flowchart LR
 ## Source files
 
 - `src/board-kinds.mjs` — single authoritative table of board kinds (`sprint`, `brainstorm`, `workbench`, `research`, `analysis`) per room type (`app`, `data-analysis`) and `boardPolicyFor()` for the browser contract.
-- `src/boards.mjs` — board lifecycle, checkpoints, conversions, archive/defer/delete, rollback requests, research lap stats, Schedule's narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runScheduledResearchBoard`), LaneActions' narrow Boards port (`laneActionsBoards`), and Workshop's narrow Boards port (`workshopBoards`: `boardFacts`, `markStarted`, `hasBoard`).
+- `src/boards.mjs` — board lifecycle, checkpoints, conversions, archive/defer/delete, rollback requests, research lap stats, Schedule's narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runScheduledResearchBoard`), LaneActions' narrow Boards port (`laneActionsBoards`), and Workshop's narrow Boards port (`workshopBoards`: `boardFacts`, `markStarted`, `hasBoard`, `isWorkbenchBoard`, `leftBehind`, `rollbackReport`, `saveWorkerProgress`).
 
 ## Boundaries & what remains hard to draw
 

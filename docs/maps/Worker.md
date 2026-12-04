@@ -27,12 +27,12 @@ flowchart LR
 
 ## Source files
 
-- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, `laneActionsWorkshop` (Workshop port for `createLaneActions`), and `boards` (`workshopBoards` port for plain board facts on the summary → queued-task handoff).
+- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, `runWork`, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, `laneActionsWorkshop` (Workshop port for `createLaneActions`), and `boards` (`workshopBoards` port for plain board facts and board-owned persistence/reporting on the summary → queued-task handoff and `runWork`).
 - `src/lanes.mjs` — Git helpers, shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `branchDiagram`, and `createLaneActions({ boards, workshop })` (`discardPreview`, `closeAndDiscard`, `mergeReadiness`, `closeMergePreview`, `catchUpWithBranch`, `closeAndMerge`, `refreshWorker`, `cleanupMergedOnClose`, `worktreeFingerprint`, `recordTested`).
 
 ## Boundaries & what remains hard to draw
 
 - `createLaneActions` connects only through the narrow `Boards` (`laneActionsBoards`) and `Workshop` (`laneActionsWorkshop`) ports, treats `ctx` as an opaque handle, and is tested directly without `ui.mjs` or `ctx` in `test/lanes.test.mjs`.
-- The summary → queued-task handoff (`autoDevOffer`, `startAutoDev`, `queueWork`, `waitingState`) reads board identity and eligibility only through `workshopBoards` (tested directly in `test/workshop.test.mjs`); the broader auto-dev report/cycle loop, `runWork`, and lane recovery still share mutable `ctx` and callback bags with `boards.mjs` through `ui.mjs` (remaining Step 5 slices), while `lanes.mjs` still holds Git primitives, branch-diagram rendering and close workflows in one file (Step 6).
+- The summary → queued-task handoff (`autoDevOffer`, `startAutoDev`, `queueWork`, `waitingState`, `finishAutoDev`) and `runWork` read board facts and call board-owned persistence/reporting (`isWorkbenchBoard`, `leftBehind`, `rollbackReport`, `saveWorkerProgress`) only through `workshopBoards` (tested directly in `test/workshop.test.mjs`); the broader auto-dev report/cycle loop and lane recovery still share mutable `ctx` and callback bags with `boards.mjs` through `ui.mjs`, while `lanes.mjs` still holds Git primitives, branch-diagram rendering and close workflows in one file (Step 6).
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).
