@@ -6,7 +6,8 @@ its subject visible together, and a separate worker agent carries out the User's
 It is **domain-agnostic**: a room is any folder, and the work in it can be code, writing, designs
 or anything else the agents can read and write.
 
-This page describes the current design. Operating instructions are in the
+This page describes the current design. Domain maps of the code as it is today are in
+[`docs/maps/`](maps/README.md); operating instructions are in the
 [README](../README.md); open decisions and design history are in
 [`discussions/`](../discussions/README.md).
 

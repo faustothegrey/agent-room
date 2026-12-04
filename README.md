@@ -1094,8 +1094,8 @@ display, or live app preview. Discussion-to-worker relay exists only as auto dev
 
 ## Working on the project
 
-Read [AGENT.md](AGENT.md) for contribution rules and [docs/architecture.md](docs/architecture.md)
-for the design. The agent rulebooks apply only to agents
+Read [AGENT.md](AGENT.md) for contribution rules, [docs/architecture.md](docs/architecture.md)
+for the design, and [docs/maps/README.md](docs/maps/README.md) for the domain maps of the code. The agent rulebooks apply only to agents
 started by the room in their respective roles; they are not instructions for someone editing
 agent-room's source.
 
