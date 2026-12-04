@@ -2,12 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
+import { withBoardPolicy } from './test-policy';
 class Source {
   static current: Source;
   onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; }
   close() {}
-  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent)); }
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data)) } as MessageEvent)); }
 }
 const room = { folder: '/Users/me/my-room', board: 'Live', active: 'discussions/2026-11-25-live', started: true, multi: true, brainstorm: false, research: false, workbench: false, open: [], checkpoints: [], researches: [], closedBoards: [], closingBoards: {}, rollbacks: [] };
 const line = { board: 'd1', node: 'mini', commit: 'c1', round: 3, name: '2026-11-20-shared-plan', title: 'Shared plan', receivedAt: '2026-11-25T08:00:00Z', local: null };

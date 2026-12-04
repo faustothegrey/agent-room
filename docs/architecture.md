@@ -40,6 +40,7 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/cli.mjs` | Arguments, the server's rooms, each room's input queue, Reload, Restart, Quit room, Shutdown. Never reloaded. |
 | `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure. |
 | `src/ui.mjs` | Room setup, command routing and screen coordination. |
+| `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, rulebooks, worker/agent/summary/schedule/replication flags, creation, conversions and browser eligibility). |
 | `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing and checkpoints; reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard, execution and workshop timer. |
 | `src/monitor.mjs` | Quota, provider and process monitoring, health and prompt tests. |
@@ -232,6 +233,10 @@ A brainstorm has its own folder, `brainstorms/<date>-<title>/` (transcripts, dra
 checkpoint, sends no worker tasks, and can be turned into a sprint (keeping agent sessions) or
 into a research board (`/convert … research`, adding `.research` and starting fresh sessions with
 the researching rulebook), which moves its folder to `discussions/`.
+The per-kind and per-room-type policy table (markers, rulebooks, worker/agent availability,
+creation, conversions, and Close/Cancel/Peek/Delete eligibility) lives in `src/board-kinds.mjs`
+and is sent to the browser as `boardPolicy` on `Room` (`src/contract.d.ts`); per-kind round lap
+limits remain in `src/room.mjs`.
 
 ![Sprint lifecycle: unstarted, open, brainstorm, Resume, Start fresh, and moving to archive or deferred](diagrams/discussion-lifecycle.svg)
 

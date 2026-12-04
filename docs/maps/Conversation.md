@@ -23,4 +23,8 @@ flowchart LR
 - `src/instructions.mjs` — prompt builders, `RULEBOOK_LAYERS`, and the read-only catalog shown in the Instructions service.
 - `rulebooks/*.md` — layered role instructions (`citizenship.md`, `group-chat.md`, `discussing.md`, `researching.md`, `analyzing.md`, `worker.md`).
 
-Back to [Top map](README.md) · Details in [docs/architecture.md](../architecture.md).
+## Notes
+
+- Per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) stay in `src/room.mjs` for now rather than `src/board-kinds.mjs`.
+
+Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · Details in [docs/architecture.md](../architecture.md).

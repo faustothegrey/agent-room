@@ -2,10 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
+import { withBoardPolicy } from './test-policy';
 class Source {
   static current: Source; onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; } close() {}
-  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent)); }
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data)) } as MessageEvent)); }
 }
 const auto = { status: null, cycle: 0, max: 5, reason: null, waiting: false, offer: null };
 const room = { board: 'Live', active: 'discussions/live', started: true, brainstorm: false, research: false, workbench: false, autoDev: auto, workerStop: null };

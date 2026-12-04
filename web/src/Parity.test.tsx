@@ -2,13 +2,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
+import { withBoardPolicy } from './test-policy';
 // Step 9a: the parity fixes found in the review.
 class Source {
   static current: Source;
   onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; }
   close() {}
-  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent)); }
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data)) } as MessageEvent)); }
 }
 const room = { folder: '/room', board: 'Live', active: 'discussions/2026-11-25-live', started: true, multi: true, fresh: false, brainstorm: false, research: false, workbench: false, members: [], failedAgents: [], open: [] as object[], checkpoints: [], researches: [], closedBoards: [], closingBoards: {}, rollbacks: [], autoDev: { status: null } };
 const ok = (body: unknown = {}) => ({ ok: true, status: 200, json: async () => body, text: async () => '' });

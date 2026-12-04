@@ -2,13 +2,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
+import { withBoardPolicy } from './test-policy';
 
 class Source {
   static current: Source;
   onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; }
   close() {}
-  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent)); }
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data)) } as MessageEvent)); }
 }
 const live = '2026-11-01-live', closed = '2026-11-02-closed', idea = '2026-11-03-idea', research = '2026-11-04-study', archived = '2026-10-01-old';
 const files = [`discussions/${live}/notes.md`, `discussions/${closed}/notes.md`, `brainstorms/${idea}/notes.md`, `discussions/${research}/notes.md`, `discussions/archive/${archived}/notes.md`];

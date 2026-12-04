@@ -2,12 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
+import { withBoardPolicy } from './test-policy';
 class Source {
   static current: Source;
   onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; }
   close() {}
-  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent)); }
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data)) } as MessageEvent)); }
 }
 const models = { claude: [{ id: 'opus', label: 'Opus' }], codex: [{ id: 'gpt', label: 'GPT' }], agy: [] };
 const worker = { name: 'Worker', provider: 'claude', model: '' };

@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export const SCHEDULE_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-export function createScheduler({ siblings, toScreen, showHeader, checkpoints, DATED, isWorkbenchDir,
+export function createScheduler({ boardKinds, siblings, toScreen, showHeader, checkpoints, DATED, isWorkbenchDir,
   SECTIONS, shopOf, boardRef, day, pad, load, isResearchDir, isBoard, readCheckpoint,
   roomDefaults, parseSpec, refreshQuota, openBeside, resumeBoard, newResearch, wire,
   openBoard, runRound, saveCheckpoint, fresh, closeContext, chooseResearchKind, firstLine }) {
@@ -99,7 +99,7 @@ function validateTaskInput(ctx, body) {
   const kind = body?.kind;
   if (kind !== 'research' && kind !== 'recurring') {
     const d = body?.board && boardRef(join(ctx.cwd, 'discussions'), body.board);
-    if (d && isWorkbenchDir(join(ctx.cwd, 'discussions', d.section ?? '', d.name))) throw new Error('Workbenches cannot be scheduled.');
+    if (d && isWorkbenchDir(join(ctx.cwd, 'discussions', d.section ?? '', d.name)) && !boardKinds.isSchedulable('workbench')) throw new Error('Workbenches cannot be scheduled.');
     throw new Error('Choose a research task type.');
   }
   const title = String(body.title ?? '').trim();

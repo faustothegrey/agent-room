@@ -2,13 +2,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
+import { withBoardPolicy } from './test-policy';
 
 class Source {
   static current: Source;
   onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; }
   close() {}
-  send(event: object) { act(() => this.onmessage?.({ data: JSON.stringify(event) } as MessageEvent)); }
+  send(event: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(event)) } as MessageEvent)); }
 }
 const room = { board: 'Live', active: 'discussions/2026-11-23-live', started: true, autoDev: { status: null } };
 const peek = { name: '2026-11-10-closed', title: 'Closed', path: 'discussions/2026-11-10-closed', ref: '2026-11-10-closed', kind: 'sprint', messages: [], doc: null };

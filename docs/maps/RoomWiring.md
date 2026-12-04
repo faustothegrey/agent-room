@@ -1,6 +1,6 @@
 # RoomWiring
 
-**Promise:** Join the reloadable domains into one live room, route slash commands and HTTP requests to the owning domain, and publish room state to open pages.
+**Promise:** Join the reloadable domains into one live room, route slash commands and HTTP requests to the owning domain, and publish room state (including `boardPolicy`) to open pages.
 
 ```mermaid
 flowchart LR
@@ -8,7 +8,7 @@ flowchart LR
   CommandRouter["CommandRouter<br/>Dispatches /commands & rounds"]
   HttpRouter["HttpRouter<br/>Routes /r/room & /__attention"]
   CallbackBags["CallbackBags<br/>Binds 150+ cross-domain callbacks"]
-  LeakedRules["LeakedRules<br/>waitingState, rulebook & catalogs"]
+  LeakedRules["LeakedRules<br/>waitingState & model catalogs"]
 
   Loader -->|wires| CallbackBags
   Loader -->|binds| CommandRouter
@@ -23,6 +23,6 @@ flowchart LR
 
 ## What makes this hard to draw as pure wiring
 
-- `ui.mjs` is not pure joining code today: it owns `waitingState`/attention precedence rules, board-kind rulebook selection, and Agy/Codex model catalogs, while mediating a circular web of 63/46/28/17 callbacks and one shared mutable `ctx` across `boards`, `workshop`, `lanes` and `scheduler`.
+- Board-kind rulebook choice and eligibility now delegate to `src/board-kinds.mjs`, but `ui.mjs` still owns `waitingState`/attention precedence rules and Agy/Codex model catalogs while mediating shared mutable `ctx` and callback bags across `boards`, `workshop`, `lanes` and `scheduler`.
 
-Back to [Top map](README.md) · Details in [docs/architecture.md](../architecture.md).
+Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · Details in [docs/architecture.md](../architecture.md).

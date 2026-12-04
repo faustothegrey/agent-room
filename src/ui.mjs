@@ -16,6 +16,7 @@ import * as defaultInstructions from './instructions.mjs';
 import { formattedTurn as defaultFormattedTurn } from './room.mjs';
 // Preserve the public exports for callers that import ui.mjs directly.
 const { run: runCommand, LAUNCH_CAPABILITIES } = await import(`./agents.mjs${new URL(import.meta.url).search}`);
+const boardKinds = await import(`./board-kinds.mjs${new URL(import.meta.url).search}`);
 const laneModule = await import(`./lanes.mjs${new URL(import.meta.url).search}`);
 const workshopModule = await import(`./workshop.mjs${new URL(import.meta.url).search}`);
 const boardsModule = await import(`./boards.mjs${new URL(import.meta.url).search}`);
@@ -293,16 +294,17 @@ export async function load(ctx, v) {
     ctx.workerSpec ??= saved ? specFor(saved.worker) : 'claude:Worker';
   }
   const instr = await import(`./instructions.mjs${v}`);
+  const boardKindsModule = await import(`./board-kinds.mjs${v}`);
   const readRulebook = (name) => readFileSync(ctx.rulebooksDir ? join(ctx.rulebooksDir, instr.RULEBOOKS[name]) : instr.rulebookPath(name), 'utf8');
   const readRulebooks = (kind) => instr.RULEBOOK_LAYERS[kind]
     .map((name) => readRulebook(name).trimEnd())
     .join('\n\n');
-  const isResearch = !!ctx.state?.research || isResearchDir(ctx.board?.dir);
-  const isAnalysis = !isResearch && (!!ctx.state?.analysis || isAnalysisDir(ctx.board?.dir));
+  const activeKind = isResearchDir(ctx.board?.dir) ? 'research' : isAnalysisDir(ctx.board?.dir) ? 'analysis' : boardKindsModule.boardKindFromState(ctx.state);
   const discussingInstructions = readRulebooks('discussing');
   const researchingInstructions = readRulebooks('researching');
   const analyzingInstructions = readRulebooks('analyzing');
-  const instructions = isResearch ? researchingInstructions : isAnalysis ? analyzingInstructions : discussingInstructions;
+  const rulebookByLayer = { discussing: discussingInstructions, researching: researchingInstructions, analyzing: analyzingInstructions };
+  const instructions = rulebookByLayer[boardKindsModule.rulebookForKind(activeKind)];
   const workerInstructions = readRulebooks('worker');
   const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, CHROME_TOOLS, CODEX_ROOM_ARGS, AGY_ROOM_ARGS, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
   const { createRoom, closingStatement, formattedTurn } = await import(`./room.mjs${v}`);
@@ -485,20 +487,30 @@ function wire(ctx) {
 
 // The screen's header: the full root path, the active discussion (active: its folder, under the
 // root), and whether this session has started (its first message sent, so its discussion is fixed).
+const NEW_BOARD_TITLES = {
+  sprint: 'New sprint',
+  brainstorm: 'New brainstorm',
+  workbench: 'New workbench',
+  research: 'New research board',
+  analysis: 'New analysis board',
+};
 function header(ctx) {
   const d = ctx.board;
   const specs = (ctx.agentSpecs ?? '').split(',').filter(Boolean).map((s) => parseSpec(s));
   const workerSpec = ctx.workerSpec ? parseSpec(ctx.workerSpec, true) : null;
   const roomType = readRoomType(ctx.cwd);
-  const defaultEmpty = roomType === 'data-analysis'
-    ? (!ctx.logPath && !!ctx.state.analysis)
-    : (!ctx.logPath && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis);
-  return { folder: ctx.cwd, roomType, ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
+  const kind = boardKinds.boardKindFromState(ctx.state);
+  const defaultEmpty = boardKinds.isDefaultEmptyBoard({ kind, roomType, started: !!ctx.logPath });
+  const active = folderOf(ctx);
+  const open = openList(ctx);
+  const isMulti = multi(ctx);
+  return { folder: ctx.cwd, roomType, boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length }),
+    ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
     workerModel: workerSpec ? modelLabel(workerSpec.provider, workerSpec.model) : null, // for the Worker tab's title
     cliSessions: sessionView(ctx),
-    board: d ? d.title : ctx.state.brainstorm ? 'New brainstorm' : ctx.state.workbench ? 'New workbench' : ctx.state.research ? 'New research board' : ctx.state.analysis ? 'New analysis board' : 'New sprint',
-    active: folderOf(ctx), started: !!ctx.logPath || !defaultEmpty,
-    fresh: !settingsStarted(ctx) && !ctx.state.workbench, // its members can still be chosen: the page opens their panel
+    board: d ? d.title : NEW_BOARD_TITLES[kind],
+    active, started: !!ctx.logPath || !defaultEmpty,
+    fresh: !settingsStarted(ctx) && boardKinds.hasAgents(kind), // its members can still be chosen: the page opens their panel
     brainstorm: !!ctx.state.brainstorm, // a brainstorm, in brainstorms/<name>/ once started (see newBrainstorm)
     workbench: !!ctx.state.workbench, // a worker-only board, in discussions/<name>/ with .workbench marker
     research: !!ctx.state.research, // a research board, in discussions/<name>/ with .research marker
@@ -520,7 +532,7 @@ function header(ctx) {
     back: ctx.previous ?? null, // the discussion before the last switch, until the next one starts
     code: ctx.code ?? null, // the version this process runs (see codeInfo)
     rollbacks: [...(shopOf(ctx).rollbacks?.values() ?? [])].map(({ name, status, report, commit }) => ({ name, status, report, commit })),
-    multi: multi(ctx), open: openList(ctx) }; // the folder's open discussions (see openList)
+    multi: isMulti, open }; // the folder's open discussions (see openList)
 }
 // The Worker tab's stop buttons: while this discussion's worker runs an instruction (see stopWorker).
 function workerStopView(ctx) {
@@ -620,7 +632,7 @@ function isOngoing(ctx) {
     || !!(shop && ctx.board && !ctx.state.brainstorm && shop.closing?.has(ctx.board.name));
 }
 function waitingState(ctx) {
-  const workReady = !!ctx.workReady && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis;
+  const workReady = !!ctx.workReady && boardKinds.allowsAutoDev(boardKinds.boardKindFromState(ctx.state));
   if (ctx.autoDev?.status === 'paused') {
     return { waitingForInput: true, waitingReason: ctx.autoDev.reason || 'Auto dev paused', readyForAutoDev: false, workReady };
   }
@@ -648,7 +660,7 @@ function waitingState(ctx) {
   return { waitingForInput: false, waitingReason: null, readyForAutoDev: false, workReady };
 }
 function openBoardTitle(ctx) {
-  return ctx.board?.title ?? (ctx.state.brainstorm ? 'New brainstorm (not started)' : ctx.state.workbench ? 'New workbench (not started)' : ctx.state.research ? 'New research board (not started)' : ctx.state.analysis ? 'New analysis board (not started)' : 'New sprint (not started)');
+  return ctx.board?.title ?? `${NEW_BOARD_TITLES[boardKinds.boardKindFromState(ctx.state)]} (not started)`;
 }
 // Timestamp waiting transitions when the room publishes its state, or when first observed.
 function waitingAttention(ctx, waiting) {
@@ -698,7 +710,7 @@ function attentionItems(rooms) {
         continue;
       }
       const round = ctx.roundAttention;
-      if (round && ctx.board && !ctx.state.workbench && ctx.state.transcript[round.index] === round.opening && !isOngoing(ctx)) {
+      if (round && ctx.board && boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state)) && ctx.state.transcript[round.index] === round.opening && !isOngoing(ctx)) {
         add([ctx.id, ctx.board.name, round.index], liveBoard(ctx), 'round-ended', round.text, round.at);
       }
     }
@@ -1084,7 +1096,7 @@ export async function handleLine(line, ctx, staged) {
   const move = /^\/move\s+(\S+)\s+(\S+)$/.exec(line);
   if (move) return void await moveBoard(ctx, move[1], move[2]);
   if (line === '/summary') {
-    if (ctx.state.workbench) return note(ctx, '✗ Summaries are not used on a workbench.', true);
+    if (!boardKinds.allowsManualSummary(boardKinds.boardKindFromState(ctx.state))) return note(ctx, '✗ Summaries are not used on a workbench.', true);
     ctx.agentsStarted = true;
     await runSummary(ctx);
     captureRound(ctx);
@@ -1095,7 +1107,7 @@ export async function handleLine(line, ctx, staged) {
     const quota = await ctx.usage.fetchQuota();
     return note(ctx, `${ctx.usage.usageReport({ totals: ctx.totals, agents: [...ctx.room.agents, ctx.worker], quota })}\n`);
   }
-  if (ctx.state.workbench) return sendWorkbenchInstruction(ctx, line);
+  if (!boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) return sendWorkbenchInstruction(ctx, line);
   return handleMessage(line, ctx);
 }
 
@@ -1276,7 +1288,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     // Auto-summarize (always on in discussions, not in brainstorms, research boards or analysis boards): after a round in which an agent
     // spoke and none failed (and not stopped early by a quota guard). Its own end line is then the
     // "your turn" one; this round's line is just a note.
-    if (!ctx.state.brainstorm && !ctx.state.research && !ctx.state.analysis && (spoke || deciding) && !ending.endsWith('failed') && !stoppedReason) {
+    if (boardKinds.allowsAutoSummary(boardKinds.boardKindFromState(ctx.state)) && (spoke || deciding) && !ending.endsWith('failed') && !stoppedReason) {
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
       const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined);
@@ -1641,6 +1653,7 @@ const { refreshQuota, watchMonitor, healthView, checkProviderHealth, showMonitor
 
 // Board callbacks are rebound with each UI version; running operations keep their original set.
 const boards = boardsModule.createBoards({
+  boardKinds,
   day, hhmm, pad, slug, SCHEDULE_TIME_RE, readSchedule: (...args) => readSchedule(...args), siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker: (...args) => refreshWorker(...args),
@@ -1661,6 +1674,7 @@ const { SECTIONS, DATED, BRAINSTORMS, isWorkbenchName, workbenchNames, syncResea
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
+  boardKinds,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, boardRef, firstLine, clock, log, runRound, saveSettings,
   openBoard, leftBehind, rollbackReport, saveCheckpoint, saveLeftWorker, refreshQuota,
@@ -1688,7 +1702,7 @@ export const { discardPreview, closeAndDiscard, mergeReadiness, closeMergePrevie
 const { laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested } = laneActions;
 
 // Scheduler callbacks are rebound after the board and worker factories for each UI version.
-const scheduler = schedulerModule.createScheduler({ siblings, toScreen, showHeader, checkpoints, DATED, isWorkbenchDir,
+const scheduler = schedulerModule.createScheduler({ boardKinds, siblings, toScreen, showHeader, checkpoints, DATED, isWorkbenchDir,
   SECTIONS, shopOf, boardRef, day, pad, load, isResearchDir, isBoard, readCheckpoint,
   roomDefaults, parseSpec, refreshQuota, openBeside, resumeBoard, newResearch, wire,
   openBoard, runRound, saveCheckpoint, fresh, closeContext, chooseResearchKind, firstLine });

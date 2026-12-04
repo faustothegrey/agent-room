@@ -6,6 +6,7 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
 export function createBoards({
+  boardKinds,
   day, hhmm, pad, slug, SCHEDULE_TIME_RE, readSchedule, siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker, laneOf, lanePlace, workerPlace, workerHold, WORKER_BRANCH,
@@ -23,7 +24,11 @@ const DATED = /^\d{4}-\d{2}-\d{2}-/;
 // "brainstorms/<name>" in every section (a discussion's is its name). Turn into a discussion moves
 // an active brainstorm to discussions/.
 const BRAINSTORMS = 'brainstorms';
-const WORKBENCH_MARKER = '.workbench';
+const {
+  WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER,
+  normalizeRoomType, boardKindFromState, hasWorker, canCreateKind, canConvert,
+  isDefaultEmptyBoard, canCancelSingle,
+} = boardKinds;
 const isWorkbenchDir = (dir) => !!dir && existsSync(join(dir, WORKBENCH_MARKER));
 function isWorkbenchName(ctx, name) {
   if (!name || !DATED.test(name)) return false;
@@ -43,9 +48,7 @@ function markedBoardNames(ctx, match) {
   return names;
 }
 const workbenchNames = (ctx) => markedBoardNames(ctx, isWorkbenchDir);
-const RESEARCH_MARKER = '.research';
 const isResearchDir = (dir) => !!dir && existsSync(join(dir, RESEARCH_MARKER));
-const ANALYSIS_MARKER = '.analysis';
 const isAnalysisDir = (dir) => !!dir && existsSync(join(dir, ANALYSIS_MARKER));
 const ROOM_FILE = 'room.md';
 const DATA_ANALYSIS_ROOM_TEMPLATE = `---
@@ -64,7 +67,7 @@ function readRoomType(dir) {
   const match = /^type:\s*(.+?)\s*$/m.exec(fm[1]);
   if (!match) return 'app';
   const value = match[1].replace(/^(['"])(.*)\1$/, '$2').trim();
-  return value === 'data-analysis' ? 'data-analysis' : 'app';
+  return normalizeRoomType(value);
 }
 const isDataAnalysisRoom = (dir) => readRoomType(dir) === 'data-analysis';
 function writeDataAnalysisRoomFile(dir) {
@@ -1159,7 +1162,7 @@ async function convertBrainstormToNoWorker(ctx, ref, target) {
   const kindLabel = isAnalysis ? 'analysis board' : 'research board';
   const markerName = isAnalysis ? ANALYSIS_MARKER : RESEARCH_MARKER;
   const markerContent = isAnalysis ? 'analysis\n' : 'research\n';
-  if (isAnalysis && !isDataAnalysisRoom(ctx.cwd)) {
+  if (!canConvert('brainstorm', target, readRoomType(ctx.cwd))) {
     return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md). Nothing was changed.', true);
   }
   const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), ref);
@@ -1301,11 +1304,10 @@ const convertBrainstormToAnalysis = (ctx, ref) => convertBrainstormToNoWorker(ct
 async function convertResearchTo(ctx, ref, target) {
   const isAnalysis = target === 'analysis';
   const kindLabel = isAnalysis ? 'an analysis board' : 'a sprint';
-  if (isAnalysis && !isDataAnalysisRoom(ctx.cwd)) {
-    return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md). Nothing was changed.', true);
-  }
-  if (!isAnalysis && isDataAnalysisRoom(ctx.cwd)) {
-    return note(ctx, '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was changed.', true);
+  if (!canConvert('research', target, readRoomType(ctx.cwd))) {
+    return note(ctx, isAnalysis
+      ? '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md). Nothing was changed.'
+      : '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was changed.', true);
   }
   const parent = join(ctx.cwd, 'discussions');
   const normalized = ref.startsWith('discussions/') ? ref.slice('discussions/'.length) : ref;
@@ -1377,7 +1379,7 @@ const convertResearchToAnalysis = (ctx, ref) => convertResearchTo(ctx, ref, 'ana
 // discussion rules apply. The worker starts fresh at the discussion's first task. Open elsewhere, it
 // is converted there, between its rounds.
 async function convertBrainstorm(ctx, ref) {
-  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was moved.', true);
+  if (!canConvert('brainstorm', 'sprint', readRoomType(ctx.cwd))) return note(ctx, '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was moved.', true);
   const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), ref);
   if (!b) return note(ctx, `✗ No brainstorm "${ref}" in ${join(ctx.cwd, BRAINSTORMS)}.`, true);
   if (b.section) return note(ctx, `✗ ${b.name} is in ${b.section}/: make it active before turning it into a sprint.`, true);
@@ -1464,8 +1466,9 @@ async function deleteResearch(ctx, ref) {
   const dir = join(parent, d.section ?? '', d.name);
   const research = isResearchDir(dir);
   const analysis = !research && isAnalysisDir(dir);
-  const noWorker = research || analysis;
-  const workbench = !noWorker && isWorkbenchDir(dir);
+  const workbench = !research && !analysis && isWorkbenchDir(dir);
+  const kindKey = research ? 'research' : analysis ? 'analysis' : workbench ? 'workbench' : 'sprint';
+  const noWorker = !hasWorker(kindKey);
   const kind = research ? 'research board' : analysis ? 'analysis board' : workbench ? 'workbench' : 'sprint';
   if (!noWorker && !d.section) {
     return note(ctx, `✗ ${d.name} is active: archive or defer it before deleting it. Nothing was deleted.`, true);
@@ -1604,10 +1607,10 @@ async function defaultsForNew(ctx, { reloadAgents = false } = {}) {
   wire(ctx);
 }
 async function newSprint(ctx) {
-  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Sprints are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
-  const was = ctx.board, ref = refOf(ctx), brain = !!ctx.state.brainstorm, wasSpecial = !!ctx.state.research || !!ctx.state.analysis;
-  if (!was && !ctx.logPath && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis) return note(ctx, 'No sprint started yet: your next message starts a new one.');
-  if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting a new sprint');
+  if (!canCreateKind('sprint', readRoomType(ctx.cwd))) return note(ctx, '✗ Sprints are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
+  const was = ctx.board, ref = refOf(ctx), kind = boardKindFromState(ctx.state), brain = kind === 'brainstorm', wasSpecial = kind === 'research' || kind === 'analysis';
+  if (!was && !ctx.logPath && kind === 'sprint') return note(ctx, 'No sprint started yet: your next message starts a new one.');
+  if (ctx.logPath || kind !== 'sprint') endSession(ctx, 'starting a new sprint');
   await defaultsForNew(ctx, { reloadAgents: wasSpecial });
   if (was && !brain && ctx.screen.worker.length) {
     const view = { owner: ownerOf(ctx), note: `New sprint: ${was.name} keeps its worker session; its tasks still running or queued finish there and report to it. The new sprint's worker starts a fresh session.` };
@@ -1624,8 +1627,8 @@ async function newSprint(ctx) {
 // worker part). No worker tasks, Attach, auto dev or automatic summary; Turn into a discussion
 // (/convert) makes it a discussion. In place, it ends the session in use as New discussion does.
 async function newBrainstorm(ctx) {
-  const was = refOf(ctx), wasSpecial = !!ctx.state.research || !!ctx.state.analysis;
-  if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting a brainstorm');
+  const was = refOf(ctx), kind = boardKindFromState(ctx.state), wasSpecial = kind === 'research' || kind === 'analysis';
+  if (ctx.logPath || kind !== 'sprint') endSession(ctx, 'starting a brainstorm');
   await defaultsForNew(ctx, { reloadAgents: wasSpecial });
   ctx.state.brainstorm = true;
   ctx.state.brainstormId = randomBytes(12).toString('hex');
@@ -1637,9 +1640,9 @@ async function newBrainstorm(ctx) {
 // /workbench (New workbench): a worker-only board for one small fix, stored in discussions/<date>-<title>/
 // with a .workbench marker. Its first message gives the title, creates the folder and goes straight to the worker.
 async function newWorkbench(ctx) {
-  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Workbenches are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
-  const was = refOf(ctx), wasSpecial = !!ctx.state.research || !!ctx.state.analysis;
-  if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting a workbench');
+  if (!canCreateKind('workbench', readRoomType(ctx.cwd))) return note(ctx, '✗ Workbenches are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
+  const was = refOf(ctx), kind = boardKindFromState(ctx.state), wasSpecial = kind === 'research' || kind === 'analysis';
+  if (ctx.logPath || kind !== 'sprint') endSession(ctx, 'starting a workbench');
   await defaultsForNew(ctx, { reloadAgents: wasSpecial });
   ctx.state.workbench = true;
   ctx.pendingLog = '';
@@ -1651,7 +1654,7 @@ async function newWorkbench(ctx) {
 // marker. Agents receive citizenship + group-chat + researching; no worker, no auto dev, no automatic summary.
 async function newResearch(ctx) {
   const was = refOf(ctx);
-  if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting a research board');
+  if (ctx.logPath || boardKindFromState(ctx.state) !== 'sprint') endSession(ctx, 'starting a research board');
   ctx.state.research = true;
   await defaultsForNew(ctx, { reloadAgents: true });
   ctx.pendingLog = '';
@@ -1662,9 +1665,9 @@ async function newResearch(ctx) {
 // /analysis (New analysis): an analysis board stored in discussions/<date>-<title>/ with a .analysis
 // marker. Agents receive citizenship + group-chat + analyzing; no worker, no auto dev, no automatic summary.
 async function newAnalysis(ctx) {
-  if (!isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md).', true);
+  if (!canCreateKind('analysis', readRoomType(ctx.cwd))) return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md).', true);
   const was = refOf(ctx);
-  if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, 'starting an analysis board');
+  if (ctx.logPath || boardKindFromState(ctx.state) !== 'sprint') endSession(ctx, 'starting an analysis board');
   ctx.state.analysis = true;
   await defaultsForNew(ctx, { reloadAgents: true });
   ctx.pendingLog = '';
@@ -1702,9 +1705,10 @@ const runsAtOnce = (command, ctx) => BOARD_CREATION_COMMANDS.has(command) && ope
 // /new on the screen: the discussion (or brainstorm) in use stays open. A new brainstorm not
 // started yet becomes the new discussion instead (unless this board is busy).
 async function newSprintBeside(ctx) {
-  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Sprints are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
-  if (!opensBeside(ctx) && (ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis)) {
-    const wasSpecial = !!ctx.state.research || !!ctx.state.analysis;
+  if (!canCreateKind('sprint', readRoomType(ctx.cwd))) return note(ctx, '✗ Sprints are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
+  const kind = boardKindFromState(ctx.state);
+  if (!opensBeside(ctx) && kind !== 'sprint') {
+    const wasSpecial = kind === 'research' || kind === 'analysis';
     endSession(ctx, 'starting a new sprint');
     await defaultsForNew(ctx, { reloadAgents: wasSpecial });
     switchTo(ctx, null);
@@ -1724,7 +1728,7 @@ async function newBrainstormBeside(ctx) {
 }
 // /workbench on the screen: beside the open boards (in this context if it is empty and not busy).
 async function newWorkbenchBeside(ctx) {
-  if (isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Workbenches are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
+  if (!canCreateKind('workbench', readRoomType(ctx.cwd))) return note(ctx, '✗ Workbenches are not used in a data-analysis room: use an analysis board (/analysis), research board (/research), or brainstorm (/brainstorm).', true);
   if (!opensBeside(ctx)) return newWorkbench(ctx);
   const next = await openBeside(ctx);
   await newWorkbench(next);
@@ -1739,7 +1743,7 @@ async function newResearchBeside(ctx) {
 }
 // /analysis on the screen: beside the open boards (in this context if it is empty and not busy).
 async function newAnalysisBeside(ctx) {
-  if (!isDataAnalysisRoom(ctx.cwd)) return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md).', true);
+  if (!canCreateKind('analysis', readRoomType(ctx.cwd))) return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md).', true);
   if (!opensBeside(ctx)) return newAnalysis(ctx);
   const next = await openBeside(ctx);
   await newAnalysis(next);
@@ -1752,16 +1756,16 @@ async function closeBoard(ctx) {
   const hold = workerHold(ctx);
   if (hold) return note(ctx, `✗ This can't be closed yet: ${hold}.`, true);
   const others = siblings(ctx).filter((c) => c !== ctx);
-  const dataAnalysis = isDataAnalysisRoom(ctx.cwd);
-  const isDefaultEmpty = dataAnalysis
-    ? (fresh(ctx) && !!ctx.state.analysis)
-    : (fresh(ctx) && !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis);
+  const roomType = readRoomType(ctx.cwd);
+  const dataAnalysis = roomType === 'data-analysis';
+  const kind = boardKindFromState(ctx.state);
+  const isDefaultEmpty = isDefaultEmptyBoard({ kind, roomType, started: !fresh(ctx) });
   if ((!others.length || !multi(ctx)) && isDefaultEmpty)
     return note(ctx, 'Nothing to close: no board is open here.');
   if (others.length && multi(ctx) && ctx.replicaOwner) return note(ctx, '✗ This board holds the room\'s replication (its peers and storage): it stays open while others are. Close them first, or Quit room.', true);
   if (!others.length || !multi(ctx)) {
-    const was = ctx.board, brain = !!ctx.state.brainstorm, wb = !!ctx.state.workbench, res = !!ctx.state.research, an = !!ctx.state.analysis;
-    if (ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) endSession(ctx, brain ? 'closing the brainstorm' : wb ? 'closing the workbench' : res ? 'closing the research board' : an ? 'closing the analysis board' : 'closing the sprint');
+    const was = ctx.board, brain = kind === 'brainstorm', wb = kind === 'workbench', res = kind === 'research', an = kind === 'analysis';
+    if (ctx.logPath || kind !== 'sprint') endSession(ctx, brain ? 'closing the brainstorm' : wb ? 'closing the workbench' : res ? 'closing the research board' : an ? 'closing the analysis board' : 'closing the sprint');
     if (dataAnalysis) {
       ctx.state.analysis = true;
       await defaultsForNew(ctx, { reloadAgents: true });
@@ -1777,7 +1781,7 @@ function cancelCreation(ctx) {
   const others = siblings(ctx).filter((c) => c !== ctx && !c.stopped);
   if (others.length && ctx.replicaOwner) return note(ctx, '✗ This board holds the room\'s replication (its peers and storage): it stays open while others are. Close them first, or Quit room.', true);
   if (others.length) return closeContext(ctx, others.includes(ctx.creationOrigin) ? ctx.creationOrigin : others[0]);
-  if (ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis) return closeBoard(ctx);
+  if (canCancelSingle(boardKindFromState(ctx.state), readRoomType(ctx.cwd))) return closeBoard(ctx);
 }
 
 function cancelClose(ctx, name) {

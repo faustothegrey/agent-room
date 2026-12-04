@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, write
 import { join } from 'node:path';
 
 export function createWorkshop({
+  boardKinds,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, boardRef, firstLine, clock, log, runRound, saveSettings,
   openBoard, leftBehind, rollbackReport, saveCheckpoint, saveLeftWorker, refreshQuota,
@@ -479,7 +480,7 @@ function latestAgreed(ctx) {
 // What the page offers: the latest agreed summary's instruction, unless it was sent (or a run is
 // going, or this is no saved discussion): { text } with a Start or Restart button, or { error }.
 function autoDevOffer(ctx) {
-  if (!ctx.logPath || ctx.state.brainstorm || ctx.state.workbench || ctx.state.research || ctx.state.analysis || ctx.autoDev?.status === 'running') return null;
+  if (!ctx.logPath || !boardKinds.allowsAutoDev(boardKinds.boardKindFromState(ctx.state)) || ctx.autoDev?.status === 'running') return null;
   const s = latestAgreed(ctx);
   return s && !(ctx.autoDevSent ?? []).includes(s.index) ? s.instruction : null;
 }
@@ -491,10 +492,14 @@ function autoDevView(ctx) {
 // /autodev: Start or Restart from the latest agreed summary.
 function startAutoDev(ctx) {
   const s = latestAgreed(ctx);
-  const why = ctx.state.brainstorm ? 'auto dev is for sprints; a brainstorm keeps no saved record'
-    : ctx.state.workbench ? 'auto dev is not used on a workbench'
-    : ctx.state.research ? 'auto dev is not used on a research board'
-    : ctx.state.analysis ? 'auto dev is not used on an analysis board'
+  const kind = boardKinds.boardKindFromState(ctx.state);
+  const noAutoDevReason = {
+    brainstorm: 'auto dev is for sprints; a brainstorm keeps no saved record',
+    workbench: 'auto dev is not used on a workbench',
+    research: 'auto dev is not used on a research board',
+    analysis: 'auto dev is not used on an analysis board',
+  };
+  const why = !boardKinds.allowsAutoDev(kind) ? noAutoDevReason[kind]
     : !ctx.logPath ? 'it needs a started sprint'
     : !ctx.say ? 'it works from the browser screen'
     : ctx.autoDev?.status === 'running' ? 'it is already running'
@@ -577,7 +582,7 @@ async function autoDevReport(ctx) {
 }
 function finishAutoDev(ctx, run) {
   Object.assign(run, { status: 'finished', reason: null });
-  ctx.workReady = !ctx.state.brainstorm && !ctx.state.workbench && !ctx.state.research && !ctx.state.analysis;
+  ctx.workReady = boardKinds.allowsAutoDev(boardKinds.boardKindFromState(ctx.state));
   log(ctx, '_(auto dev finished)_\n\n');
   note(ctx, `Auto dev finished. Review and merge ${laneOf(ctx) ? `worker/${laneOf(ctx)}` : WORKER_BRANCH} yourself.`);
   showHeader(ctx);
@@ -661,13 +666,14 @@ async function sendWorkbenchInstruction(ctx, text, staged) {
   queueWork(ctx, text);
 }
 function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false } = {}) {
-  if (ctx.state.brainstorm) {
-    const msg = isDataAnalysisRoom?.(ctx.cwd) ? 'A brainstorm has no worker.' : BRAINSTORM_NO_WORK;
-    return note(ctx, `✗ ${msg} The instruction was not sent.`, true);
-  }
-  if (ctx.state.research || ctx.state.analysis) {
+  const kind = boardKinds.boardKindFromState(ctx.state);
+  if (!boardKinds.hasWorker(kind)) {
+    if (kind === 'brainstorm') {
+      const msg = isDataAnalysisRoom?.(ctx.cwd) ? 'A brainstorm has no worker.' : BRAINSTORM_NO_WORK;
+      return note(ctx, `✗ ${msg} The instruction was not sent.`, true);
+    }
     const hint = isDataAnalysisRoom?.(ctx.cwd) ? '' : ' Open a sprint to send work.';
-    return note(ctx, `✗ ${ctx.state.analysis ? 'An analysis' : 'A research'} board has no worker.${hint} The instruction was not sent.`, true);
+    return note(ctx, `✗ ${kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint} The instruction was not sent.`, true);
   }
   if (ctx.board && shopOf(ctx).closing?.has(ctx.board.name)) return note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
   if (ctx.screen.workerInfo?.disabled) return note(ctx, `✗ ${ctx.screen.workerInfo.lines[0]} The instruction was not sent.`, true);

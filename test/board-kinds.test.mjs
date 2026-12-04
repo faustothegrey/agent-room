@@ -1,0 +1,164 @@
+import { test } from './helpers/test.mjs';
+import assert from 'node:assert/strict';
+import {
+  ANALYSIS_MARKER,
+  BOARD_KINDS,
+  BOARD_KIND_TABLE,
+  RESEARCH_MARKER,
+  ROOM_TYPES,
+  WORKBENCH_MARKER,
+  allowedConversions,
+  allowsAutoDev,
+  allowsAutoSummary,
+  allowsManualSummary,
+  boardKindFromState,
+  boardPolicyFor,
+  canCancelCurrent,
+  canCancelSingle,
+  canCloseCurrent,
+  canConvert,
+  canCreateKind,
+  canPeekChatRow,
+  closeRowEligibility,
+  creatableKinds,
+  defaultBoardKind,
+  deleteRowEligibility,
+  hasAgents,
+  hasWorker,
+  hasWorkerTab,
+  isDefaultEmptyBoard,
+  isReplicated,
+  isSchedulable,
+  markerForKind,
+  normalizeRoomType,
+  rulebookForKind,
+} from '../src/board-kinds.mjs';
+
+test('board-kinds table defines marker, rulebook, worker, agents, summary, schedule and replication for every kind', () => {
+  assert.deepEqual([...BOARD_KINDS], ['sprint', 'brainstorm', 'workbench', 'research', 'analysis']);
+  assert.deepEqual([...ROOM_TYPES], ['app', 'data-analysis']);
+
+  assert.equal(markerForKind('sprint'), null);
+  assert.equal(markerForKind('brainstorm'), null);
+  assert.equal(markerForKind('workbench'), WORKBENCH_MARKER);
+  assert.equal(markerForKind('research'), RESEARCH_MARKER);
+  assert.equal(markerForKind('analysis'), ANALYSIS_MARKER);
+
+  assert.equal(rulebookForKind('sprint'), 'discussing');
+  assert.equal(rulebookForKind('brainstorm'), 'discussing');
+  assert.equal(rulebookForKind('workbench'), 'discussing');
+  assert.equal(BOARD_KIND_TABLE.workbench.rulebook, null);
+  assert.equal(rulebookForKind('research'), 'researching');
+  assert.equal(rulebookForKind('analysis'), 'analyzing');
+
+  assert.deepEqual(BOARD_KINDS.filter(hasWorker), ['sprint', 'workbench']);
+  assert.deepEqual(BOARD_KINDS.filter(hasAgents), ['sprint', 'brainstorm', 'research', 'analysis']);
+  assert.deepEqual(BOARD_KINDS.filter(hasWorkerTab), ['sprint', 'brainstorm', 'workbench']);
+  assert.deepEqual(BOARD_KINDS.filter(allowsAutoSummary), ['sprint']);
+  assert.deepEqual(BOARD_KINDS.filter(allowsAutoDev), ['sprint']);
+  assert.deepEqual(BOARD_KINDS.filter(allowsManualSummary), ['sprint', 'brainstorm', 'research', 'analysis']);
+  assert.deepEqual(BOARD_KINDS.filter(isSchedulable), ['research']);
+  assert.deepEqual(BOARD_KINDS.filter(isReplicated), ['sprint', 'research', 'analysis']);
+});
+
+test('room-type table gates default kind, creation and conversions for app and data-analysis rooms', () => {
+  assert.equal(normalizeRoomType(undefined), 'app');
+  assert.equal(normalizeRoomType('notes'), 'app');
+  assert.equal(normalizeRoomType('data-analysis'), 'data-analysis');
+
+  assert.equal(defaultBoardKind('app'), 'sprint');
+  assert.equal(defaultBoardKind('data-analysis'), 'analysis');
+
+  assert.deepEqual(creatableKinds('app'), ['sprint', 'workbench', 'research', 'brainstorm']);
+  assert.deepEqual(creatableKinds('data-analysis'), ['analysis', 'research', 'brainstorm']);
+  assert.equal(canCreateKind('analysis', 'app'), false);
+  assert.equal(canCreateKind('sprint', 'data-analysis'), false);
+  assert.equal(canCreateKind('workbench', 'data-analysis'), false);
+  assert.equal(canCreateKind('analysis', 'data-analysis'), true);
+
+  assert.deepEqual(allowedConversions('brainstorm', 'app'), ['sprint', 'research']);
+  assert.deepEqual(allowedConversions('research', 'app'), ['sprint']);
+  assert.deepEqual(allowedConversions('brainstorm', 'data-analysis'), ['analysis', 'research']);
+  assert.deepEqual(allowedConversions('research', 'data-analysis'), ['analysis']);
+  for (const rt of ROOM_TYPES) {
+    assert.deepEqual(allowedConversions('sprint', rt), []);
+    assert.deepEqual(allowedConversions('workbench', rt), []);
+    assert.deepEqual(allowedConversions('analysis', rt), []);
+  }
+  assert.equal(canConvert('brainstorm', 'analysis', 'app'), false);
+  assert.equal(canConvert('brainstorm', 'analysis', 'data-analysis'), true);
+  assert.equal(canConvert('research', 'sprint', 'data-analysis'), false);
+  assert.equal(canConvert('research', 'sprint', 'app'), true);
+});
+
+test('boardKindFromState resolves flags with deterministic priority', () => {
+  assert.equal(boardKindFromState({}), 'sprint');
+  assert.equal(boardKindFromState({ brainstorm: true }), 'brainstorm');
+  assert.equal(boardKindFromState({ workbench: true }), 'workbench');
+  assert.equal(boardKindFromState({ research: true }), 'research');
+  assert.equal(boardKindFromState({ analysis: true }), 'analysis');
+  assert.equal(boardKindFromState({ research: true, analysis: true }), 'research');
+});
+
+test('Close, Cancel, Peek and Delete eligibility reflect board-kind rules and approved fixes', () => {
+  assert.equal(isDefaultEmptyBoard({ kind: 'sprint', roomType: 'app', started: false }), true);
+  assert.equal(isDefaultEmptyBoard({ kind: 'analysis', roomType: 'data-analysis', started: false }), true);
+  assert.equal(isDefaultEmptyBoard({ kind: 'sprint', roomType: 'data-analysis', started: false }), false);
+
+  // Close current board
+  assert.equal(canCloseCurrent({ kind: 'sprint', roomType: 'app', active: false, multi: true, openCount: 1 }), false);
+  assert.equal(canCloseCurrent({ kind: 'brainstorm', roomType: 'app', active: false, multi: true, openCount: 1 }), true);
+  assert.equal(canCloseCurrent({ kind: 'analysis', roomType: 'data-analysis', active: false, multi: true, openCount: 1 }), false);
+  assert.equal(canCloseCurrent({ kind: 'sprint', roomType: 'app', active: true, multi: false, openCount: 1 }), false);
+
+  // Fix 4(a): Cancel is NOT offered for an unstarted sprint in a data-analysis room when it is the only board.
+  assert.equal(canCancelSingle('sprint', 'app'), false);
+  assert.equal(canCancelSingle('sprint', 'data-analysis'), false);
+  assert.equal(canCancelSingle('analysis', 'data-analysis'), false);
+  assert.equal(canCancelSingle('brainstorm', 'data-analysis'), true);
+  assert.equal(canCancelSingle('research', 'data-analysis'), true);
+  assert.equal(canCancelCurrent({ kind: 'sprint', roomType: 'data-analysis', active: false, multi: true, openCount: 1 }), false);
+  assert.equal(canCancelCurrent({ kind: 'sprint', roomType: 'data-analysis', active: false, multi: true, openCount: 2 }), true);
+  assert.equal(canCancelCurrent({ kind: 'brainstorm', roomType: 'data-analysis', active: false, multi: true, openCount: 1 }), true);
+  assert.equal(canCancelCurrent({ kind: 'brainstorm', roomType: 'data-analysis', active: true, multi: true, openCount: 2 }), false);
+
+  // Fix 4(b): Peek chat & files is offered for closed research and analysis boards too.
+  assert.equal(canPeekChatRow({ kind: 'sprint', closed: true, archived: false }), true);
+  assert.equal(canPeekChatRow({ kind: 'research', closed: true, archived: false }), true);
+  assert.equal(canPeekChatRow({ kind: 'analysis', closed: true, archived: false }), true);
+  assert.equal(canPeekChatRow({ kind: 'research', closed: false, archived: false }), false);
+  assert.equal(canPeekChatRow({ kind: 'brainstorm', closed: true, archived: false }), false);
+  assert.equal(canPeekChatRow({ kind: 'brainstorm', closed: true, archived: true }), true);
+
+  // Delete row eligibility
+  assert.deepEqual(deleteRowEligibility({ kind: 'brainstorm', archived: false, current: false, open: true, closed: false }), { shown: true, disabled: true });
+  assert.deepEqual(deleteRowEligibility({ kind: 'brainstorm', archived: false, current: false, open: false, closed: true }), { shown: true, disabled: false });
+  assert.deepEqual(deleteRowEligibility({ kind: 'research', archived: false, current: false, open: false, closed: false }), { shown: true, disabled: true });
+  assert.deepEqual(deleteRowEligibility({ kind: 'analysis', archived: false, current: false, open: false, closed: true }), { shown: true, disabled: false });
+  assert.deepEqual(deleteRowEligibility({ kind: 'sprint', archived: false, current: false, open: false, closed: true }), { shown: false, disabled: false });
+  assert.deepEqual(deleteRowEligibility({ kind: 'sprint', archived: true, current: false, open: false, closed: true }), { shown: true, disabled: false });
+
+  // Close row eligibility
+  assert.deepEqual(closeRowEligibility({ kind: 'brainstorm', closed: true, archived: false, current: false, open: false }), { shown: true, disabled: true });
+  assert.deepEqual(closeRowEligibility({ kind: 'brainstorm', closed: false, archived: false, current: true, open: false }), { shown: true, disabled: false });
+  assert.deepEqual(closeRowEligibility({ kind: 'sprint', closed: true, archived: false, current: false, open: false }), { shown: false, disabled: false });
+  assert.deepEqual(closeRowEligibility({ kind: 'sprint', closed: false, archived: false, current: true, open: false }), { shown: true, disabled: false });
+});
+
+test('boardPolicyFor builds serialized browser policy without leaking derivation', () => {
+  const appPolicy = boardPolicyFor({ kind: 'brainstorm', roomType: 'app', active: true, multi: true, openCount: 1 });
+  assert.deepEqual(appPolicy.creatable, ['sprint', 'workbench', 'research', 'brainstorm']);
+  assert.equal(appPolicy.current.kind, 'brainstorm');
+  assert.equal(appPolicy.current.hasWorker, false);
+  assert.equal(appPolicy.current.hasWorkerTab, true);
+  assert.equal(appPolicy.current.canClose, true);
+  assert.equal(appPolicy.current.canCancel, false);
+  assert.deepEqual(appPolicy.current.conversions, ['sprint', 'research']);
+  assert.equal(appPolicy.kinds.research.peekChat, 'closed');
+  assert.equal(appPolicy.kinds.analysis.peekChat, 'closed');
+
+  const daUnstartedSprint = boardPolicyFor({ kind: 'sprint', roomType: 'data-analysis', active: false, multi: true, openCount: 1 });
+  assert.equal(daUnstartedSprint.current.canCancel, false);
+  assert.equal(daUnstartedSprint.current.canClose, true);
+  assert.deepEqual(daUnstartedSprint.current.conversions, []);
+});

@@ -55,8 +55,33 @@ export interface StopWorkerRequest { mode: 'after' | 'now' }
 export interface Member { provider: AgentSettings['provider']; name: string; model: string; modelLabel: string; enabled: boolean }
 export interface CliSession { name: string; provider: string; id: string | null }
 export interface CliSessions { agents: CliSession[]; worker: CliSession | null }
+export type BoardKind = 'sprint' | 'brainstorm' | 'workbench' | 'research' | 'analysis';
+export type RoomType = 'app' | 'data-analysis';
+export interface BoardKindPolicy {
+  hasWorker: boolean;
+  hasAgents: boolean;
+  hasWorkerTab: boolean;
+  conversions: BoardKind[];
+  peekChat: 'closed' | 'archived-closed';
+  deleteWhen: 'not-open' | 'closed' | 'archived-closed';
+  closeWhen: 'not-closed' | 'active-brainstorm';
+}
+export interface BoardPolicy {
+  creatable: BoardKind[];
+  current: {
+    kind: BoardKind;
+    hasWorker: boolean;
+    hasAgents: boolean;
+    hasWorkerTab: boolean;
+    canSummarize: boolean;
+    canClose: boolean;
+    canCancel: boolean;
+    conversions: BoardKind[];
+  };
+  kinds: Record<BoardKind, BoardKindPolicy>;
+}
 export interface Room {
-  folder: string; roomType?: 'app' | 'data-analysis'; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
+  folder: string; roomType?: RoomType; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
