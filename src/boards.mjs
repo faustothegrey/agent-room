@@ -1,12 +1,12 @@
 // Board lifecycle and checkpoint persistence, bound to the current room code on Reload.
 import * as defaultInstructions from './instructions.mjs';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir, hostname, tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
 export function createBoards({
-  boardKinds,
+  boardKinds, checkpointsStore,
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule, siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker, laneOf, lanePlace, workerPlace, workerHold, WORKER_BRANCH,
@@ -569,74 +569,18 @@ function briefing(ctx) {
 // discussion part is the copy taken at the end of the latest round (ctx.lastRound), when it is
 // consistent; its worker part is current. Start fresh leaves a small one instead (fresh: true),
 // holding only the summary its fresh session is briefed with, until that session's first round.
-// Local application data, never in the discussion's replicated files. The folder keeps its former
-// name, paused/: checkpoints saved by the former Pause are read as they are.
-const checkpointDirectory = (ctx) => join(homedir(), '.local', 'state', 'agent-room', 'paused',
-  createHash('sha256').update(realpathSync(ctx.cwd)).digest('hex'));
-const checkpointFile = (ctx, name) => join(checkpointDirectory(ctx), createHash('sha256').update(name).digest('hex') + '.json');
-// Explicit closes are local lifecycle state, separate from checkpoints (which keep changing as
-// detached worker tasks finish). Missing markers, including discussions from older versions, mean paused.
-const closedDirectory = (ctx) => join(checkpointDirectory(ctx), 'closed');
-const closedFile = (ctx, name) => join(closedDirectory(ctx), createHash('sha256').update(name).digest('hex'));
-function closedEntries(ctx) {
-  const dir = closedDirectory(ctx);
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((f) => /^[a-f0-9]{64}$/.test(f)).flatMap((f) => {
-    try {
-      const text = readFileSync(join(dir, f), 'utf8');
-      return [text.startsWith('{') ? JSON.parse(text) : { name: text }];
-    } catch { return []; }
-  });
-}
-const closedBoards = (ctx) => closedEntries(ctx).map((entry) => entry.name);
-function setClosed(ctx, name, closed, snapshot = null) {
-  const file = closedFile(ctx, name);
-  if (closed) {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const temp = `${file}.${process.pid}.tmp`;
-    try {
-      writeFileSync(temp, snapshot ? JSON.stringify({ name, snapshot: { discussion: snapshot.board ?? snapshot.discussion, commit: snapshot.commit, parent: snapshot.parent } }) : name, { mode: 0o600 });
-      renameSync(temp, file);
-    } finally { if (existsSync(temp)) unlinkSync(temp); }
-  } else {
-    try { unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
-  }
-}
-const listedCheckpoints = new Map(); // file → { stamp, entry }: the header lists them often
-// [{ name, at, kind: 'full' | 'fresh', title }], for the page's Resume tooltips and row titles.
-// A brainstorm's name is its key, "brainstorms/<name>".
-function checkpoints(ctx) {
-  const dir = checkpointDirectory(ctx);
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((f) => f.endsWith('.json')).flatMap((f) => {
-    const file = join(dir, f);
-    try {
-      const { mtimeMs, size } = statSync(file), stamp = `${mtimeMs}:${size}`;
-      const had = listedCheckpoints.get(file);
-      if (had?.stamp === stamp) return had.entry;
-      const saved = JSON.parse(readFileSync(file, 'utf8'));
-      const entry = saved.version === 1 && saved.root === realpathSync(ctx.cwd) && typeof saved.discussion?.name === 'string'
-        ? [{ name: (saved.brainstorm ? `${BRAINSTORMS}/` : '') + saved.discussion.name, at: saved.at, kind: saved.fresh ? 'fresh' : 'full',
-          ...(saved.fresh && { summary: !!saved.summary }),
-          title: typeof saved.discussion.title === 'string' ? saved.discussion.title : saved.discussion.name }] : [];
-      listedCheckpoints.set(file, { stamp, entry });
-      return entry;
-    } catch { return []; }
-  });
-}
-function writeCheckpoint(ctx, name, data) {
-  const file = checkpointFile(ctx, name);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
-    renameSync(temp, file); // replaces the previous one at once
-  } finally { if (existsSync(temp)) unlinkSync(temp); }
-}
+// Local checkpoint and closed-board storage lives in src/checkpoints.mjs (takes plain room root).
+const checkpointDirectory = (ctx) => checkpointsStore.checkpointDirectory(ctx.cwd);
+const checkpointFile = (ctx, name) => checkpointsStore.checkpointFile(ctx.cwd, name);
+const closedDirectory = (ctx) => checkpointsStore.closedDirectory(ctx.cwd);
+const closedFile = (ctx, name) => checkpointsStore.closedFile(ctx.cwd, name);
+const closedEntries = (ctx) => checkpointsStore.closedEntries(ctx.cwd);
+const closedBoards = (ctx) => checkpointsStore.closedBoards(ctx.cwd);
+const setClosed = (ctx, name, closed, snapshot = null) => checkpointsStore.setClosed(ctx.cwd, name, closed, snapshot);
+const checkpoints = (ctx) => checkpointsStore.checkpoints(ctx.cwd);
+const writeCheckpoint = (ctx, name, data) => checkpointsStore.writeCheckpoint(ctx.cwd, name, data);
 function readCheckpoint(ctx, name) {
-  const file = checkpointFile(ctx, name);
-  if (!existsSync(file)) return null;
-  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return { invalid: true }; }
+  return checkpointsStore.readCheckpoint(ctx.cwd, name);
 }
 const logSize = (ctx) => { try { return statSync(ctx.logPath).size; } catch { return undefined; } };
 // A started discussion or brainstorm, with its agents' and worker's specs (a room built by hand,
@@ -1312,7 +1256,7 @@ async function convertBrainstormToNoWorker(ctx, ref, target) {
   try { unlinkSync(checkpointFile(ctx, ref)); } catch (err) {
     if (err.code !== 'ENOENT') cleanupWarning = ` (Warning: couldn't remove the old brainstorm checkpoint ${ref}: ${err.message}.)`;
   }
-  listedCheckpoints.clear();
+  checkpointsStore.clearCheckpointListCache();
   for (const c of siblings(ctx)) {
     if (!c.screen) continue;
     if (c.screen.doc?.startsWith(`${BRAINSTORMS}/${name}/`)) {
@@ -1392,7 +1336,7 @@ async function convertResearchTo(ctx, ref, target) {
     open.freshSummary = summary;
     if (!isAnalysis) refreshWorker(open).catch(() => {});
   }
-  listedCheckpoints.clear();
+  checkpointsStore.clearCheckpointListCache();
   if (linked.length) broadcastSchedule(ctx);
   showHeader(ctx);
   note(ctx, `Turned research board ${name} into ${kindLabel}: the same agents start fresh with ${isAnalysis ? 'analyzing' : 'sprint'} rules, reading the research notes, transcripts and latest summary.${linked.length ? ` Turned off ${linked.length} recurring scheduled task${linked.length === 1 ? '' : 's'} linked to this board.` : ''}`);
@@ -1445,7 +1389,7 @@ async function convertBrainstorm(ctx, ref) {
       state: { ...saved.state, brainstorm: false, brainstormId: undefined, restored: { text: notice, pending: agents } } });
   }
   try { unlinkSync(checkpointFile(ctx, ref)); } catch (err) { if (err.code !== 'ENOENT') note(ctx, `✗ Couldn't remove the brainstorm's old checkpoint: ${err.message}`, true); }
-  listedCheckpoints.clear();
+  checkpointsStore.clearCheckpointListCache();
   for (const c of siblings(ctx)) {
     if (!c.screen) continue;
     // A page showing a file in it follows the move.
@@ -1471,7 +1415,7 @@ function deleteBrainstorm(ctx, ref) {
   if (siblings(ctx).some((c) => !c.stopped && isBrainstorm(c, name))) return note(ctx, `✗ ${name} is open: close it before deleting it. Nothing was deleted.`, true);
   try { rmSync(dir, { recursive: true }); } catch (err) { return note(ctx, `✗ Couldn't delete ${name}: ${err.message}`, true); }
   try { unlinkSync(checkpointFile(ctx, key)); } catch (err) { if (err.code !== 'ENOENT') note(ctx, `✗ Couldn't remove ${name}'s checkpoint: ${err.message}`, true); }
-  listedCheckpoints.clear();
+  checkpointsStore.clearCheckpointListCache();
   for (const c of siblings(ctx)) {
     if (!c.screen) continue;
     if (c.screen.peek?.path === fromRel) {
@@ -1545,7 +1489,7 @@ async function deleteResearch(ctx, ref) {
   try { unlinkSync(checkpointFile(ctx, d.name)); } catch (err) { if (err.code !== 'ENOENT') note(ctx, `✗ Couldn't remove ${d.name}'s checkpoint: ${err.message}`, true); }
   setClosed(ctx, d.name, false);
   shop.rollbacks?.delete(d.name);
-  listedCheckpoints.clear();
+  checkpointsStore.clearCheckpointListCache();
   for (const c of siblings(ctx)) {
     if (!c.screen) continue;
     if (c.screen.peek?.path === fromRel) {

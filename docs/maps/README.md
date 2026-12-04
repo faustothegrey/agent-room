@@ -16,6 +16,7 @@ flowchart LR
       Worker["Worker<br/>Queues, auto dev & holds"]
     end
     DocsServer["DocsServer<br/>HTTP routes, doc rendering & SSE"]
+    Checkpoints["Checkpoints<br/>Local checkpoint & closed store"]
     Replication["Replication<br/>Publishes & receives snapshots"]
     LocalServices["LocalServices<br/>Notes, Terminal & MCP"]
   end
@@ -37,6 +38,7 @@ flowchart LR
   RoomWiring <-->|shares ctx & callbacks with| Core
   RoomWiring -->|emits state & boardPolicy to| DocsServer
   DocsServer <-->|"streams SSE & takes HTTP/WS commands"| RoomPage
+  Boards -->|stores checkpoints & closed state in| Checkpoints
   Boards -->|publishes closed snapshots to| Replication
   RoomPage -->|opens Notes & Terminal via| LocalServices
   LocalServices -->|lists rooms & boards from| Boards
@@ -52,7 +54,8 @@ Use these links to open each domain's map:
 - [RoomWiring](RoomWiring.md) — joins every reloadable domain, routes commands and HTTP requests, combines `attentionItems`, owns the schedule timer wiring, and publishes assembled state.
 - [Conversation](Conversation.md) — runs one discussion round and summary agreement using the prompt catalog and layered rulebooks (still holds per-kind lap limits).
 - [Providers](Providers.md) — runs provider CLIs (`claude`, `codex`, `agy`, `hermes`), owns provider model catalogs, tracks live programs, token totals, quota gauges and provider health.
-- [Boards](Boards.md) — owns board-kind policy (`board-kinds.mjs`), board folders, lifecycle, checkpoints, conversions, rollback requests, research lap stats, and Schedule's, LaneActions', and Workshop's narrow Boards ports.
+- [Boards](Boards.md) — owns board-kind policy (`board-kinds.mjs`), board folders, lifecycle, session capture/restore, conversions, rollback requests, research lap stats, and Schedule's, LaneActions', and Workshop's narrow Boards ports.
+- [Checkpoints](Checkpoints.md) — stores and lists local board checkpoints and separate closed-board markers (`src/checkpoints.mjs`, takes plain room roots).
 - [Worker](Worker.md) — owns per-board worker queues, auto dev cycles, `waitingState`/`waitingAttention`, Git worktrees, branch diagrams, and `LaneActions` (`src/lanes.mjs`, connected via narrow Boards and Workshop ports).
 - [Schedule](Schedule.md) — stores scheduled research tasks, checks prompt health and the quota guard, and requests runs through Boards' narrow interface.
 - [RoomPage](RoomPage.md) — covers both `DocsServer` (server-side HTTP routes, document rendering, SSE) and the browser React shell (`web/`), joined by `contract.d.ts`.

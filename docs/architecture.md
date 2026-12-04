@@ -41,7 +41,8 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure. |
 | `src/ui.mjs` | Room setup, command routing and screen coordination. |
 | `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, rulebooks, worker/agent/summary/schedule/replication flags, creation, conversions and browser eligibility). |
-| `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing and checkpoints; reloaded with the room. |
+| `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing, and session capture/restore; reloaded with the room. |
+| `src/checkpoints.mjs` | Local checkpoint and closed-board storage under `~/.local/state/agent-room/paused/`; reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard, execution and workshop timer. |
 | `src/monitor.mjs` | Quota, provider and process monitoring, health and prompt tests. |
 | `src/workshop.mjs` | Worker queues, recovery and task execution, workbench instructions, auto dev and summary checks; reloaded with the room. |
@@ -62,7 +63,8 @@ The server coordinator loads each area with the current Reload tag and binds exp
 ```mermaid
 flowchart LR
   CLI[cli.mjs: rooms and input] --> UI[ui.mjs: coordinator]
-  UI --> B[boards.mjs: lifecycle and checkpoints]
+  UI --> B[boards.mjs: lifecycle and session capture]
+  B --> CP[checkpoints.mjs: local checkpoint & closed store]
   UI --> W[workshop.mjs: worker queues and auto dev]
   UI --> L[lanes.mjs: worktrees and Git actions]
   UI --> S[scheduler.mjs: schedule and quota guard]

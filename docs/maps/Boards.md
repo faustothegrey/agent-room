@@ -6,7 +6,7 @@
 flowchart LR
   BoardKinds["BoardKinds<br/>Table of kinds & room-type policy"]
   Lifecycle["Lifecycle<br/>Open, resume, fresh, peek & close"]
-  Checkpoints["Checkpoints<br/>Save & restore sessions and chat"]
+  SessionSnap["SessionSnap<br/>captureRound, save & loadCheckpoint"]
   ArchiveMove["ArchiveMove<br/>Move active, archive, deferred & delete"]
   Conversions["Conversions<br/>Brainstorm & research conversions"]
   RollbackStats["RollbackStats<br/>Rollback archive & research lap stats"]
@@ -18,24 +18,25 @@ flowchart LR
   BoardKinds -->|gates| Conversions
   BoardKinds -->|classifies refs for| ScheduleBridge
   BoardKinds -->|supplies eligibility to| WorkshopPort
-  Lifecycle -->|persists via| Checkpoints
+  Lifecycle -->|persists via| SessionSnap
   Lifecycle -->|triggers close/delete in| ArchiveMove
-  Conversions -->|rewrites markers & checkpoints in| Checkpoints
+  Conversions -->|rewrites markers & state via| SessionSnap
   ArchiveMove -->|checks holds & rollback in| RollbackStats
   ScheduleBridge -->|starts or resumes via| Lifecycle
-  ScheduleBridge -->|reads titles & agents from| Checkpoints
+  ScheduleBridge -->|reads titles & agents via| SessionSnap
   LaneActionsPort -->|closes & clears sessions via| Lifecycle
-  LaneActionsPort -->|strips worker sessions in| Checkpoints
+  LaneActionsPort -->|strips worker sessions via| SessionSnap
 ```
 
 ## Source files
 
 - `src/board-kinds.mjs` — single authoritative table of board kinds (`sprint`, `brainstorm`, `workbench`, `research`, `analysis`) per room type (`app`, `data-analysis`) and `boardPolicyFor()` for the browser contract.
-- `src/boards.mjs` — board lifecycle, checkpoints, conversions, archive/defer/delete, rollback requests, research lap stats, Schedule's narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runScheduledResearchBoard`), LaneActions' narrow Boards port (`laneActionsBoards`), and Workshop's narrow Boards port (`workshopBoards`: `boardFacts`, `markStarted`, `hasBoard`, `isWorkbenchBoard`, `leftBehind`, `rollbackReport`, `saveWorkerProgress`).
+- `src/boards.mjs` — board lifecycle, session capture/restore (`captureRound`, `saveCheckpoint`, `loadCheckpoint`, delegating disk storage to `src/checkpoints.mjs`), conversions, archive/defer/delete, rollback requests, research lap stats, Schedule's narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runScheduledResearchBoard`), LaneActions' narrow Boards port (`laneActionsBoards`), and Workshop's narrow Boards port (`workshopBoards`: `boardFacts`, `markStarted`, `hasBoard`, `isWorkbenchBoard`, `leftBehind`, `rollbackReport`, `saveWorkerProgress`).
+- Local checkpoint and closed-board file storage lives in [Checkpoints](Checkpoints.md) (`src/checkpoints.mjs`).
 
 ## Boundaries & what remains hard to draw
 
 - **Lap limits boundary:** per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) stay in `src/room.mjs` (`Conversation`) for now.
 - `boards.mjs` still tells several stories in one factory and shares mutable `ctx` and callback bags with `workshop.mjs` through `ui.mjs` (remaining Step 5 slices).
 
-Use the links below to navigate: [Top map](README.md) · [Schedule](Schedule.md) · [Worker](Worker.md) · [Conversation](Conversation.md) · Details in [docs/architecture.md](../architecture.md).
+Use the links below to navigate: [Top map](README.md) · [Checkpoints](Checkpoints.md) · [Schedule](Schedule.md) · [Worker](Worker.md) · [Conversation](Conversation.md) · Details in [docs/architecture.md](../architecture.md).

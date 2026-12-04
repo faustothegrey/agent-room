@@ -1107,7 +1107,8 @@ agent-room's source.
 | `src/room.mjs` | Discussion turns, unseen messages, passes and summary agreement. |
 | `src/ui.mjs` | Room setup, persistent defaults, command routing, logging and launch integration. |
 | `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, rulebooks, worker/agent/summary/schedule/replication flags, creation, conversions and browser eligibility). |
-| `src/boards.mjs` | Board lifecycle, checkpoints, closing and restoration. |
+| `src/boards.mjs` | Board lifecycle, closing, session capture/restore, and conversions. |
+| `src/checkpoints.mjs` | Local checkpoint and closed-board file storage (`~/.local/state/agent-room/paused/`), reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard, task execution and workshop timer. |
 | `src/monitor.mjs` | Quota refresh, provider and process monitoring, health and prompt tests. |
 | `src/workshop.mjs` | Worker queues, recovery, task execution, workbench instructions, auto dev and summary checks. |
@@ -1154,7 +1155,7 @@ import that carries a fresh query string, `await import('./ui.mjs?v=<millis>')`:
 each load a different module to the loader. The tag is `Date.now()` at every Reload (and each
 room's first load), so each reload is a fresh module. `ui.mjs`'s `load()` then imports the other
 modules with the same tag — `instructions.mjs`, `agents.mjs`, `room.mjs`, `docs.mjs`, `usage.mjs`,
-and `replicate.mjs` under `--node` — so the whole set comes in fresh together. `load()` also loads `boards.mjs`, `lanes.mjs`, `workshop.mjs`, `scheduler.mjs` and `monitor.mjs` with the same tag. `docs.mjs` forwards its tag to `screen-events.mjs`, `docs-files.mjs`, `docs-routes.mjs`, `docs-http.mjs` and `docs-next.mjs`, so those helpers and routes reload too. The runtime path
+and `replicate.mjs` under `--node` — so the whole set comes in fresh together. `load()` also loads `boards.mjs`, `checkpoints.mjs`, `lanes.mjs`, `workshop.mjs`, `scheduler.mjs` and `monitor.mjs` with the same tag. `docs.mjs` forwards its tag to `screen-events.mjs`, `docs-files.mjs`, `docs-routes.mjs`, `docs-http.mjs` and `docs-next.mjs`, so those helpers and routes reload too. The runtime path
 never uses a static import for these, because a static import of a local module stays cached and a
 reload would silently miss it.
 

@@ -18,6 +18,7 @@ import { formattedTurn as defaultFormattedTurn } from './room.mjs';
 const { run: runCommand, LAUNCH_CAPABILITIES, agyModelCatalog, agyModels, codexModelCatalog, codexModels, claudeModels, modelChoices, modelAlignment, modelLabel } = await import(`./agents.mjs${new URL(import.meta.url).search}`);
 export { agyModelCatalog, codexModelCatalog, modelChoices, modelAlignment };
 const boardKinds = await import(`./board-kinds.mjs${new URL(import.meta.url).search}`);
+const checkpointsModule = await import(`./checkpoints.mjs${new URL(import.meta.url).search}`);
 const laneModule = await import(`./lanes.mjs${new URL(import.meta.url).search}`);
 const workshopModule = await import(`./workshop.mjs${new URL(import.meta.url).search}`);
 const boardsModule = await import(`./boards.mjs${new URL(import.meta.url).search}`);
@@ -244,6 +245,7 @@ export async function load(ctx, v) {
   const lanes = await import(`./lanes.mjs${v}`);
   const workshopModule = await import(`./workshop.mjs${v}`);
   const boardsModule = await import(`./boards.mjs${v}`);
+  const checkpointsModule = await import(`./checkpoints.mjs${v}`);
   const monitorModule = await import(`./monitor.mjs${v}`);
   const schedulerModule = await import(`./scheduler.mjs${v}`);
   const usage = await import(`./usage.mjs${v}`);
@@ -1538,7 +1540,7 @@ const { refreshQuota, watchMonitor, healthView, checkProviderHealth, showMonitor
 
 // Board callbacks are rebound with each UI version; running operations keep their original set.
 const boards = boardsModule.createBoards({
-  boardKinds,
+  boardKinds, checkpointsStore: checkpointsModule,
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule: (...args) => readSchedule(...args), siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker: (...args) => refreshWorker(...args),
