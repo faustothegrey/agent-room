@@ -145,8 +145,23 @@ test('Close, Cancel, Peek and Delete eligibility reflect board-kind rules and ap
   assert.deepEqual(closeRowEligibility({ kind: 'sprint', closed: false, archived: false, current: true, open: false }), { shown: true, disabled: false });
 });
 
-test('boardPolicyFor builds serialized browser policy without leaking derivation', () => {
-  const appPolicy = boardPolicyFor({ kind: 'brainstorm', roomType: 'app', active: true, multi: true, openCount: 1 });
+test('boardPolicyFor builds serialized browser policy with server-computed per-row decisions', () => {
+  const appPolicy = boardPolicyFor({
+    kind: 'brainstorm',
+    roomType: 'app',
+    active: true,
+    multi: true,
+    openCount: 1,
+    boards: [
+      { path: 'brainstorms/2026-11-01-idea', kind: 'brainstorm', archived: false, current: true, open: false, closed: false },
+      { path: 'brainstorms/2026-11-02-closed-idea', kind: 'brainstorm', archived: false, current: false, open: false, closed: true },
+      { path: 'brainstorms/archive/2026-10-01-old-idea', kind: 'brainstorm', archived: true, current: false, open: false, closed: true },
+      { path: 'discussions/2026-11-03-study', kind: 'research', archived: false, current: false, open: false, closed: true },
+      { path: 'discussions/2026-11-04-budget', kind: 'analysis', archived: false, current: false, open: false, closed: true },
+      { path: 'discussions/2026-11-05-sprint', kind: 'sprint', archived: false, current: false, open: false, closed: true },
+      { path: 'discussions/archive/2026-10-02-old-sprint', kind: 'sprint', archived: true, current: false, open: false, closed: true },
+    ],
+  });
   assert.deepEqual(appPolicy.creatable, ['sprint', 'workbench', 'research', 'brainstorm']);
   assert.equal(appPolicy.current.kind, 'brainstorm');
   assert.equal(appPolicy.current.hasWorker, false);
@@ -154,8 +169,46 @@ test('boardPolicyFor builds serialized browser policy without leaking derivation
   assert.equal(appPolicy.current.canClose, true);
   assert.equal(appPolicy.current.canCancel, false);
   assert.deepEqual(appPolicy.current.conversions, ['sprint', 'research']);
-  assert.equal(appPolicy.kinds.research.peekChat, 'closed');
-  assert.equal(appPolicy.kinds.analysis.peekChat, 'closed');
+  assert.equal(appPolicy.kinds.sprint.allowsWorkReady, true);
+  assert.equal(appPolicy.kinds.workbench.allowsWorkReady, false);
+  assert.equal(appPolicy.kinds.brainstorm.allowsWorkReady, false);
+
+  // Per-row server-computed decisions (no rule-mode fields left for the browser to evaluate).
+  assert.deepEqual(appPolicy.rows['brainstorms/2026-11-01-idea'], {
+    kind: 'brainstorm', hasWorker: false, canPeekChat: false,
+    close: { shown: true, disabled: false }, delete: { shown: true, disabled: true },
+    conversions: ['sprint', 'research'],
+  });
+  assert.deepEqual(appPolicy.rows['brainstorms/2026-11-02-closed-idea'], {
+    kind: 'brainstorm', hasWorker: false, canPeekChat: false,
+    close: { shown: true, disabled: true }, delete: { shown: true, disabled: false },
+    conversions: ['sprint', 'research'],
+  });
+  assert.deepEqual(appPolicy.rows['brainstorms/archive/2026-10-01-old-idea'], {
+    kind: 'brainstorm', hasWorker: false, canPeekChat: true,
+    close: { shown: false, disabled: true }, delete: { shown: true, disabled: false },
+    conversions: [],
+  });
+  assert.deepEqual(appPolicy.rows['discussions/2026-11-03-study'], {
+    kind: 'research', hasWorker: false, canPeekChat: true,
+    close: { shown: false, disabled: false }, delete: { shown: true, disabled: false },
+    conversions: ['sprint'],
+  });
+  assert.deepEqual(appPolicy.rows['discussions/2026-11-04-budget'], {
+    kind: 'analysis', hasWorker: false, canPeekChat: true,
+    close: { shown: false, disabled: false }, delete: { shown: true, disabled: false },
+    conversions: [],
+  });
+  assert.deepEqual(appPolicy.rows['discussions/2026-11-05-sprint'], {
+    kind: 'sprint', hasWorker: true, canPeekChat: true,
+    close: { shown: false, disabled: false }, delete: { shown: false, disabled: false },
+    conversions: [],
+  });
+  assert.deepEqual(appPolicy.rows['discussions/archive/2026-10-02-old-sprint'], {
+    kind: 'sprint', hasWorker: true, canPeekChat: true,
+    close: { shown: false, disabled: false }, delete: { shown: true, disabled: false },
+    conversions: [],
+  });
 
   const daUnstartedSprint = boardPolicyFor({ kind: 'sprint', roomType: 'data-analysis', active: false, multi: true, openCount: 1 });
   assert.equal(daUnstartedSprint.current.canCancel, false);

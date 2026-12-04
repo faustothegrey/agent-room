@@ -42,7 +42,7 @@ export interface WorkerPending { lane: string | null; branch: string; ahead: num
 export interface MergeReadiness { canMerge: boolean; catchUp: boolean; disabledReason?: string | null; targetBranch?: string | null; behind?: number }
 export interface WorkerLane { summary: string; lines: string[]; own?: boolean; diagram?: { note?: string; graph?: string } }
 export interface WorkerInfo { lines: string[]; disabled?: boolean; error?: boolean; lanes?: WorkerLane[]; pending?: WorkerPending[]; discardable?: string[]; mergeable?: Record<string, MergeReadiness>; merged?: string[] }
-export interface OpenBoard { url: string; current: boolean; title: string; active: string | null; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean; started: boolean; working: boolean; workerBusy: boolean; ongoing: boolean; waitingForInput?: boolean; waitingReason?: string | null; readyForAutoDev?: boolean; workReady?: boolean }
+export interface OpenBoard { url: string; current: boolean; title: string; active: string | null; kind?: BoardKind; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean; started: boolean; working: boolean; workerBusy: boolean; ongoing: boolean; waitingForInput?: boolean; waitingReason?: string | null; readyForAutoDev?: boolean; workReady?: boolean }
 export interface BoardCheckpoint { name: string; title?: string; at?: string; kind?: string; summary?: boolean }
 export interface BoardRollback { name: string; status: string; report?: string | null; commit?: string | null }
 // A research board's kind (both false: Feasibility), chosen once when it is created.
@@ -61,10 +61,15 @@ export interface BoardKindPolicy {
   hasWorker: boolean;
   hasAgents: boolean;
   hasWorkerTab: boolean;
+  allowsWorkReady: boolean;
+}
+export interface BoardRowEligibility {
+  kind: BoardKind;
+  hasWorker: boolean;
+  canPeekChat: boolean;
+  close: { shown: boolean; disabled: boolean };
+  delete: { shown: boolean; disabled: boolean };
   conversions: BoardKind[];
-  peekChat: 'closed' | 'archived-closed';
-  deleteWhen: 'not-open' | 'closed' | 'archived-closed';
-  closeWhen: 'not-closed' | 'active-brainstorm';
 }
 export interface BoardPolicy {
   creatable: BoardKind[];
@@ -79,6 +84,7 @@ export interface BoardPolicy {
     conversions: BoardKind[];
   };
   kinds: Record<BoardKind, BoardKindPolicy>;
+  rows: Record<string, BoardRowEligibility>;
 }
 export interface Room {
   folder: string; roomType?: RoomType; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;

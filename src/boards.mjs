@@ -50,6 +50,29 @@ function markedBoardNames(ctx, match) {
 const workbenchNames = (ctx) => markedBoardNames(ctx, isWorkbenchDir);
 const isResearchDir = (dir) => !!dir && existsSync(join(dir, RESEARCH_MARKER));
 const isAnalysisDir = (dir) => !!dir && existsSync(join(dir, ANALYSIS_MARKER));
+function listedBoards(ctx) {
+  const rows = [];
+  for (const root of ['discussions', BRAINSTORMS]) {
+    const parent = join(ctx.cwd, root);
+    if (!existsSync(parent)) continue;
+    for (const section of [null, ...SECTIONS]) {
+      const dir = section ? join(parent, section) : parent;
+      if (!existsSync(dir)) continue;
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (!e.isDirectory() || !DATED.test(e.name)) continue;
+        const full = join(dir, e.name);
+        const path = section ? `${root}/${section}/${e.name}` : `${root}/${e.name}`;
+        const kind = root === BRAINSTORMS ? 'brainstorm'
+          : isWorkbenchDir(full) ? 'workbench'
+          : isResearchDir(full) ? 'research'
+          : isAnalysisDir(full) ? 'analysis'
+          : 'sprint';
+        rows.push({ path, name: e.name, kind, archived: !!section });
+      }
+    }
+  }
+  return rows;
+}
 const ROOM_FILE = 'room.md';
 const DATA_ANALYSIS_ROOM_TEMPLATE = `---
 type: data-analysis
@@ -1960,5 +1983,5 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } 
 }
 
 
-return { SECTIONS, DATED, BRAINSTORMS, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile };
+return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile };
 }

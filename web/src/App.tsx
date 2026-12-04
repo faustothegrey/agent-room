@@ -910,7 +910,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if (previousBoard.current !== shownBoard) { setCaptures([]); setCapturing(false); setResearchKind({ deep: false, theoretical: false }); previousBoard.current = shownBoard; }
   }, [shownBoard]);
   useEffect(() => { if (focusWorker.current) { document.getElementById('wbox')?.focus(); focusWorker.current = false; } });
-  const workerInputDisabled = ended || !!peek || !!viewLayout || !!room?.brainstorm || !!workerInfo?.disabled;
+  const workerInputDisabled = ended || !!peek || !!viewLayout || !room?.boardPolicy?.current.hasWorker || !!workerInfo?.disabled;
   const sendWork = async () => {
     const message = workText.trim();
     const attachments = room?.workbench ? workFiles : [];
@@ -1329,8 +1329,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         // The startup checks' summary, kept by the server for pages that connect after it was sent.
         const startup = event.startup;
         if (startup) setStatus((lines) => lines.some((l) => l.text === startup) ? lines : [...lines, { text: startup, error: true }].slice(-2));
-        if (event.peek ? event.peek.kind === 'workbench' : event.room?.workbench) { tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); }
-        else if ((event.peek ? event.peek.kind === 'research' || event.peek.kind === 'analysis' : event.room?.research || event.room?.analysis || roomRef.current?.workbench) && tabRef.current === 'worker') { tabRef.current = 'discussion'; setTab('discussion'); }
+        const nextPolicy = event.room?.boardPolicy;
+        const nextKindPolicy = event.peek ? nextPolicy?.kinds[event.peek.kind] : nextPolicy?.current;
+        const prevNoAgents = roomRef.current?.boardPolicy ? !roomRef.current.boardPolicy.current.hasAgents : false;
+        if (nextKindPolicy && !nextKindPolicy.hasAgents) { tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); }
+        else if (((nextKindPolicy && !nextKindPolicy.hasWorkerTab) || prevNoAgents) && tabRef.current === 'worker') { tabRef.current = 'discussion'; setTab('discussion'); }
         viewing.current = remoteRef.current ?? event.viewing;
         setViewLayout(remoteRef.current ? { name: remoteRef.current.name ?? undefined, board: remoteRef.current.board } : event.viewing && typeof event.viewing === 'object' ? event.viewing as { name?: string; board?: string } : null);
         setReplica(event.replica ?? null); setReplicaOff(event.replicaOff ?? null); setNewRoom(!!event.newRoom);
@@ -1422,14 +1425,15 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         }
       } else if (event.type === 'room') {
         const changed = roomRef.current && roomRef.current.active !== event.room.active;
-        const wasWorkbench = !!roomRef.current?.workbench;
+        const wasNoAgents = roomRef.current?.boardPolicy ? !roomRef.current.boardPolicy.current.hasAgents : false;
         if (changed && peekRef.current) {
           peekRef.current = null; setPeek(null); setMessages([]); liveMessages.current = []; offerEpoch.current++; setOffers([]);
         }
         if (changed) { setFilePeek(null); setPassedAgents([]); }
         roomRef.current = event.room; setRoom(event.room); setRetryBusy(null); if (event.room.folder) void loadDetails();
-        if (event.room.workbench && !peekRef.current) { tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); }
-        else if ((event.room.research || event.room.analysis || wasWorkbench && !event.room.workbench) && tabRef.current === 'worker' && !peekRef.current) { tabRef.current = 'discussion'; setTab('discussion'); }
+        const nextCur = event.room.boardPolicy?.current;
+        if (nextCur && !nextCur.hasAgents && !peekRef.current) { tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); }
+        else if (nextCur && (!nextCur.hasWorkerTab || (wasNoAgents && nextCur.hasAgents)) && tabRef.current === 'worker' && !peekRef.current) { tabRef.current = 'discussion'; setTab('discussion'); }
       } else if (event.type === 'files') {
         setSubtab('explorer'); void loadDetails();
       } else if (event.type === 'moved') {
@@ -1516,15 +1520,16 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const kind: BoardKind = brainstorm ? 'brainstorm' : room?.workbenches?.includes(name) ? 'workbench' : room?.researches?.includes(name) ? 'research' : room?.analyses?.includes(name) ? 'analysis' : 'sprint';
     const label = boardTitle(name, path, brainstorm);
     const work = workerInfo?.pending?.find((item) => item.lane === name);
+    const rowPolicy = policy?.rows[path];
     const kp = policy?.kinds[kind];
-    const hasWorker = !!kp?.hasWorker;
+    const hasWorker = !!(rowPolicy ? rowPolicy.hasWorker : kp?.hasWorker);
     const isResearch = kind === 'research', isAnalysis = kind === 'analysis', isNoWorker = !hasWorker && !brainstorm, isSprint = hasWorker;
     const kindLabel = isResearch ? 'research board' : isAnalysis ? 'analysis board' : brainstorm ? 'brainstorm' : 'sprint';
     const kindPossessive = isResearch ? 'research board’s' : isAnalysis ? 'analysis board’s' : brainstorm ? 'brainstorm’s' : 'sprint’s';
     const closing = brainstorm ? null : room?.closingBoards?.[name];
     const workerBusy = isSprint && !!(entry?.working || entry?.workerBusy || room?.busyWorkers?.includes(name));
     const conflicts = isSprint ? work?.conflicts ?? [] : [];
-    const state = entry?.ongoing || entry?.working || closing || workerBusy ? 'ongoing' : closed ? 'closed' : conflicts.length ? 'waiting for input' : entry ? !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && !entry.workbench && !entry.brainstorm ? 'work ready' : 'idle' : current && !room?.started ? 'not started' : 'idle';
+    const state = entry?.ongoing || entry?.working || closing || workerBusy ? 'ongoing' : closed ? 'closed' : conflicts.length ? 'waiting for input' : entry ? !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && kp?.allowsWorkReady ? 'work ready' : 'idle' : current && !room?.started ? 'not started' : 'idle';
     const merge = workerInfo?.mergeable?.[name];
     const suffix = state === 'work ready' && isSprint && merge ? merge.canMerge ? ' · mergeable' : merge.catchUp ? ' · needs catch-up' : ' · merge blocked' : '';
     const conflictText = conflicts.length ? 'Worker conflict: ' + conflicts.join(', ') : '';
@@ -1543,13 +1548,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const resumeTitle = archived ? (brainstorm ? 'Resume: makes it active first' : (closed ? 'Resume' : 'Continue') + ': makes it active first') : brainstorm ? open ? 'Show this open brainstorm: its agents carry on' : saved?.kind === 'full' ? 'Continue where it stopped: the same agent sessions, and its chat.' : 'No saved session: a fresh one starts, from its latest summary or its transcripts.' : resumeTip;
     const freshTitle = brainstorm ? (archived ? 'Makes it active first. ' : '') + 'New agent sessions, briefed from its latest summary or, with none, pointed at its transcripts. Its saved sessions and chat are discarded.' : 'New agent and worker sessions, from its handoff and notes and its latest saved summary. Its saved sessions and chat are discarded.';
     const freshWarning = brainstorm ? 'Click again: its saved sessions and chat are discarded' : 'Click again: its saved sessions and chat are discarded; it starts from its handoff';
-    const deleteMode = kp?.deleteWhen;
-    const canDelete = deleteMode === 'not-open' || deleteMode === 'closed' || (deleteMode === 'archived-closed' && archived && closed);
-    const deleteDisabled = deleteMode === 'not-open' ? !archived && (current || !!open) : deleteMode === 'closed' ? !closed || (!archived && (current || !!open)) : false;
-    const canPeekChat = kp?.peekChat === 'closed' ? closed : kp?.peekChat === 'archived-closed' ? closed && archived : false;
-    const showRowClose = kp?.closeWhen === 'active-brainstorm' ? !archived : kp?.closeWhen === 'not-closed' ? !closed : false;
-    const rowCloseDisabled = kp?.closeWhen === 'active-brainstorm' && !(current || open);
-    const rowConversions = !archived ? (kp?.conversions ?? []) : [];
+    const canDelete = !!rowPolicy?.delete.shown;
+    const deleteDisabled = !!rowPolicy?.delete.disabled;
+    const canPeekChat = !!rowPolicy?.canPeekChat;
+    const showRowClose = !!rowPolicy?.close.shown;
+    const rowCloseDisabled = !!rowPolicy?.close.disabled;
+    const rowConversions = rowPolicy?.conversions ?? [];
     const deleteTitle = brainstorm ? deleteDisabled ? 'Close this brainstorm before deleting it' : 'Delete its folder (transcripts, drawings) and its checkpoint' : isNoWorker && deleteDisabled ? `Close this ${kindLabel} before deleting it` : 'Delete its folder and checkpoint';
     const deleteWarning = brainstorm ? 'Click again: its folder (transcripts, drawings) and checkpoint are removed; uncommitted files are lost for good' : isNoWorker ? 'Click again: its folder and checkpoint are removed; uncommitted files are lost for good' : `Delete this ${kind} from this room? Previous Git commits and copies already received by peers may still contain it.`;
     const action = () => {
@@ -1624,7 +1628,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const unstartedOf = (section: 'sprints' | 'analysis' | 'research' | 'brainstorms') => unstarted.filter((entry) =>
     section === 'research' ? !!entry.research : section === 'analysis' ? !!entry.analysis : section === 'brainstorms' ? !!entry.brainstorm : !entry.research && !entry.analysis && !entry.brainstorm);
   const openUnstarted = (section: 'sprints' | 'analysis' | 'research' | 'brainstorms') => unstartedOf(section).map((entry) => {
-    const state = entry.ongoing || entry.working ? 'ongoing' : !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && !entry.workbench && !entry.brainstorm ? 'work ready' : 'idle';
+    const state = entry.ongoing || entry.working ? 'ongoing' : !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && (entry.kind ? policy?.kinds[entry.kind]?.allowsWorkReady : false) ? 'work ready' : 'idle';
     return <div className="board-row row discussion-row" key={entry.url}><a href={entry.url}>{entry.workbench ? '🔧 ' : entry.research ? '🔬 ' : entry.analysis ? '📊 ' : ''}{entry.title}</a><div className="local-label" title={state === 'waiting for input' ? entry.waitingReason || undefined : undefined}>{state}{entry.working && section === 'sprints' ? ' · worker working' : ''}</div>{section === 'research' && <div className="local-label">Laps: 0 · Last: — · Next: —</div>}</div>;
   });
   const remoteOnly = replica ? replica.received.filter((line) => !line.local && !foundSprints.some((name) => replica.own[name]?.board === line.board)) : [];

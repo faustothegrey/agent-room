@@ -9,17 +9,18 @@ class Source {
   onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; }
   close() {}
-  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data)) } as MessageEvent)); }
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data, currentFiles)) } as MessageEvent)); }
 }
 const live = '2026-11-01-live', closed = '2026-11-02-closed', idea = '2026-11-03-idea', research = '2026-11-04-study', archived = '2026-10-01-old';
 const files = [`discussions/${live}/notes.md`, `discussions/${closed}/notes.md`, `brainstorms/${idea}/notes.md`, `discussions/${research}/notes.md`, `discussions/archive/${archived}/notes.md`];
+let currentFiles = files;
 const room = { folder: '/room', active: `discussions/${live}`, board: 'Live', started: true, multi: true, brainstorm: false, research: false, workbench: false, workbenches: [], researches: [research], closedBoards: [closed, research, archived], checkpoints: [], open: [], rollbacks: [], autoDev: { status: null } };
 const fetchMock = vi.fn();
 const says = () => fetchMock.mock.calls.filter(([url]) => url === '__say').map(([, init]) => JSON.parse(init.body).text);
 const menu = (name: string) => screen.getByLabelText(`Board actions for ${name}`).parentElement!;
 const reset = (extra: object = {}) => Source.current.send({ type: 'reset', room: { ...room, ...extra }, messages: [], input: true, peek: null, doc: null });
 const setup = (extra: object = {}) => { render(<App version="one" refresh={() => {}} />); reset(extra); };
-beforeEach(() => { localStorage.clear(); fetchMock.mockReset(); fetchMock.mockImplementation(async (url: string) => ({ ok: true, text: async () => '', json: async () => url.includes('detail=1') ? { files, unviewable: [], branch: null } : [] })); vi.stubGlobal('fetch', fetchMock); vi.stubGlobal('EventSource', Source); });
+beforeEach(() => { currentFiles = files; localStorage.clear(); fetchMock.mockReset(); fetchMock.mockImplementation(async (url: string) => ({ ok: true, text: async () => '', json: async () => url.includes('detail=1') ? { files: currentFiles, unviewable: [], branch: null } : [] })); vi.stubGlobal('fetch', fetchMock); vi.stubGlobal('EventSource', Source); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('requires confirmation for Start fresh and sends the correct discussion and brainstorm references', async () => {
@@ -98,7 +99,7 @@ it('uses archived rollback references and does not permit confirming archive for
 it('shows Delete with the sprint/workbench warning for archived and deferred sprints and workbenches, and hides it for active sprints', async () => {
   const deferred = '2026-10-02-later', bench = '2026-10-03-fix';
   const extraFiles = [...files, `discussions/deferred/${deferred}/notes.md`, `discussions/archive/${bench}/notes.md`];
-  fetchMock.mockImplementation(async (url: string) => ({ ok: true, text: async () => '', json: async () => url.includes('detail=1') ? { files: extraFiles, unviewable: [], branch: null } : [] }));
+  currentFiles = extraFiles;
   setup({ workbenches: [bench], closedBoards: [closed, research, archived, deferred, bench] });
   const user = userEvent.setup();
 

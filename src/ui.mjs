@@ -504,7 +504,15 @@ function header(ctx) {
   const active = folderOf(ctx);
   const open = openList(ctx);
   const isMulti = multi(ctx);
-  return { folder: ctx.cwd, roomType, boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length }),
+  const closed = closedBoards(ctx);
+  const closedSet = new Set(closed);
+  const rows = listedBoards(ctx).map((b) => {
+    const isCurrent = active === b.path;
+    const isOpen = open.some((entry) => entry.active === b.path && !entry.current);
+    const isClosed = b.kind === 'brainstorm' ? !isCurrent && !isOpen : closedSet.has(b.name);
+    return { path: b.path, kind: b.kind, archived: b.archived, current: isCurrent, open: isOpen, closed: isClosed };
+  });
+  return { folder: ctx.cwd, roomType, boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, boards: rows }),
     ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
     workerModel: workerSpec ? modelLabel(workerSpec.provider, workerSpec.model) : null, // for the Worker tab's title
     cliSessions: sessionView(ctx),
@@ -526,7 +534,7 @@ function header(ctx) {
     autoDev: autoDevView(ctx), workerStop: workerStopView(ctx), retryId: ctx.retryFailure?.available ? ctx.retryFailure.id : null,
     transcript: ctx.logPath ? relative(ctx.cwd, ctx.logPath).split(sep).join('/') : null,
     checkpoints: checkpoints(ctx), // the saved discussions, for Explorer's Resume (see "Checkpoints")
-    closedBoards: closedBoards(ctx),
+    closedBoards: closed,
     closingBoards: Object.fromEntries([...(shopOf(ctx).closing?.entries() ?? [])].map(([name, c]) => [name, c.waiting ? 'waiting' : 'writing'])),
     busyWorkers: [...new Set([...runningTasks(shopOf(ctx)), ...queuedTasks(shopOf(ctx))].map((t) => t.owner).filter(Boolean))],
     back: ctx.previous ?? null, // the discussion before the last switch, until the next one starts
@@ -682,7 +690,7 @@ function openList(ctx) {
     const waiting = waitingState(c);
     waitingAttention(c, waiting);
     return { url: pageOf(c), current: c === ctx, title: openBoardTitle(c),
-      active: folderOf(c), brainstorm: !!c.state.brainstorm, workbench: !!c.state.workbench, research: !!c.state.research, analysis: !!c.state.analysis, started: !!c.logPath, working: !!c.screen.working,
+      active: folderOf(c), kind: boardKinds.boardKindFromState(c.state), brainstorm: !!c.state.brainstorm, workbench: !!c.state.workbench, research: !!c.state.research, analysis: !!c.state.analysis, started: !!c.logPath, working: !!c.screen.working,
       workerBusy: hasWorkerTask(c), ongoing: isOngoing(c), ...waiting };
   });
 }
@@ -1670,7 +1678,7 @@ const boards = boardsModule.createBoards({
   mainRef, modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({

@@ -5,6 +5,7 @@
 /** @typedef {import("./contract.d.ts").BoardKind} BoardKind */
 /** @typedef {import("./contract.d.ts").RoomType} RoomType */
 /** @typedef {import("./contract.d.ts").BoardKindPolicy} BoardKindPolicy */
+/** @typedef {import("./contract.d.ts").BoardRowEligibility} BoardRowEligibility */
 /** @typedef {import("./contract.d.ts").BoardPolicy} BoardPolicy */
 
 export const WORKBENCH_MARKER = '.workbench';
@@ -309,11 +310,35 @@ export function closeRowEligibility({ kind, closed, archived, current, open }) {
 }
 
 /**
+ * Computes per-row action eligibility for one board row.
+ * @param {{ kind: BoardKind; roomType: string | null | undefined; archived: boolean; current: boolean; open: boolean; closed: boolean }} opts
+ * @returns {BoardRowEligibility}
+ */
+export function boardRowEligibility({ kind, roomType, archived, current, open, closed }) {
+  const rt = normalizeRoomType(roomType);
+  return {
+    kind,
+    hasWorker: hasWorker(kind),
+    canPeekChat: canPeekChatRow({ kind, closed, archived }),
+    close: closeRowEligibility({ kind, closed, archived, current, open }),
+    delete: deleteRowEligibility({ kind, archived, current, open, closed }),
+    conversions: archived ? [] : allowedConversions(kind, rt),
+  };
+}
+
+/**
  * Builds the serialized board-policy payload emitted to the browser on Room.
- * @param {{ kind: BoardKind; roomType: string | null | undefined; active: boolean; multi: boolean; openCount: number }} opts
+ * @param {{
+ *   kind: BoardKind;
+ *   roomType: string | null | undefined;
+ *   active: boolean;
+ *   multi: boolean;
+ *   openCount: number;
+ *   boards?: { path: string; kind: BoardKind; archived: boolean; current: boolean; open: boolean; closed: boolean }[];
+ * }} opts
  * @returns {BoardPolicy}
  */
-export function boardPolicyFor({ kind, roomType, active, multi, openCount }) {
+export function boardPolicyFor({ kind, roomType, active, multi, openCount, boards = [] }) {
   const rt = normalizeRoomType(roomType);
   const spec = kindSpec(kind);
   /** @type {Record<BoardKind, BoardKindPolicy>} */
@@ -324,11 +349,13 @@ export function boardPolicyFor({ kind, roomType, active, multi, openCount }) {
       hasWorker: s.hasWorker,
       hasAgents: s.hasAgents,
       hasWorkerTab: s.hasWorkerTab,
-      conversions: allowedConversions(k, rt),
-      peekChat: s.peekChat,
-      deleteWhen: s.deleteWhen,
-      closeWhen: s.closeWhen,
+      allowsWorkReady: s.autoDev,
     };
+  }
+  /** @type {Record<string, BoardRowEligibility>} */
+  const rows = {};
+  for (const b of boards) {
+    rows[b.path] = boardRowEligibility({ ...b, roomType: rt });
   }
   return {
     creatable: creatableKinds(rt),
@@ -343,5 +370,6 @@ export function boardPolicyFor({ kind, roomType, active, multi, openCount }) {
       conversions: active ? allowedConversions(kind, rt) : [],
     },
     kinds,
+    rows,
   };
 }

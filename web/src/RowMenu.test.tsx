@@ -9,15 +9,16 @@ class Source {
   onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(_url: string) { Source.current = this; }
   close() {}
-  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data)) } as MessageEvent)); }
+  send(data: object) { act(() => this.onmessage?.({ data: JSON.stringify(withBoardPolicy(data, currentPaths)) } as MessageEvent)); }
 }
 const a = '2026-11-01-live', b = '2026-11-02-closed', idea = '2026-11-03-idea';
 const paths = [`discussions/${a}/notes.md`, `discussions/${b}/notes.md`, `brainstorms/${idea}/notes.md`];
+let currentPaths = paths;
 const room = { folder: '/room', active: `discussions/${a}`, board: 'Live', started: true, multi: true, brainstorm: false, research: false, workbench: false, workbenches: [], researches: [], closedBoards: [b], checkpoints: [], open: [], autoDev: { status: null } };
 const fetchMock = vi.fn();
 const says = () => fetchMock.mock.calls.filter(([url]) => url === '__say').map(([, init]) => JSON.parse(init.body).text);
 const setup = () => { render(<App version="one" refresh={() => {}} />); Source.current.send({ type: 'reset', room, messages: [], input: true, peek: null, doc: null }); };
-beforeEach(() => { localStorage.clear(); fetchMock.mockReset(); fetchMock.mockImplementation(async (url: string) => ({ ok: true, text: async () => '', json: async () => url.includes('detail=1') ? { files: paths, unviewable: [], branch: null } : [] })); vi.stubGlobal('EventSource', Source); vi.stubGlobal('fetch', fetchMock); });
+beforeEach(() => { currentPaths = paths; localStorage.clear(); fetchMock.mockReset(); fetchMock.mockImplementation(async (url: string) => ({ ok: true, text: async () => '', json: async () => url.includes('detail=1') ? { files: currentPaths, unviewable: [], branch: null } : [] })); vi.stubGlobal('EventSource', Source); vi.stubGlobal('fetch', fetchMock); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('refreshes once on opening, keeps the menu open on workerinfo, and closes when another menu opens', async () => {
@@ -51,10 +52,7 @@ it('sends Close only when selected and disables Close on a closed brainstorm', a
 
 it('offers Peek chat & files in the row menu for closed research and analysis boards', async () => {
   const res = '2026-11-04-study', an = '2026-11-05-budget';
-  fetchMock.mockImplementation(async (url: string) => ({
-    ok: true, text: async () => '',
-    json: async () => url.includes('detail=1') ? { files: [...paths, `discussions/${res}/notes.md`, `discussions/${an}/notes.md`], unviewable: [], branch: null } : [],
-  }));
+  currentPaths = [...paths, `discussions/${res}/notes.md`, `discussions/${an}/notes.md`];
   render(<App version="one" refresh={() => {}} />);
   Source.current.send({
     type: 'reset',
