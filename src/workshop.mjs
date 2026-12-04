@@ -1,7 +1,7 @@
 // Worker queue and auto dev; callbacks are bound by each reloaded room module.
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 
 export function createWorkshop({
   boardKinds,
@@ -11,7 +11,6 @@ export function createWorkshop({
   isWorkbenchDir, isDataAnalysisRoom, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
-  baseKey, openBoardTitle, pageOf, readSchedule, readCheckpoint, isBoard,
 }) {
 // The folder's workshop: its lanes (each with its own queue and hold), the discussions' directories
 // a running task writes to, and the Worker tab's log.
@@ -987,57 +986,11 @@ function waitingAttention(ctx, waiting) {
   if (prior?.kind === kind && prior.source === source && prior.reason === reason) return prior;
   return ctx.waitingAttention = { kind, source, reason, at: new Date().toISOString() };
 }
-function attentionItems(rooms) {
-  const groups = new Map();
-  for (const ctx of rooms) {
-    if (ctx.stopped || !ctx.state) continue;
-    const key = baseKey(ctx);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(ctx);
-  }
-  const items = [];
-  for (const [folder, contexts] of groups) {
-    const root = contexts.find((ctx) => !ctx.context) ?? contexts[0];
-    const room = { title: basename(root.cwd), folder: root.cwd };
-    const add = (identity, board, kind, text, at) => {
-      items.push({ id: JSON.stringify([folder, kind, ...identity, at]), room, board, kind, text: firstLine(text), at });
-    };
-    const liveBoard = (ctx) => ({ title: openBoardTitle(ctx), name: ctx.board?.name ?? null, url: pageOf(ctx) });
-    for (const ctx of contexts) {
-      const waiting = waitingAttention(ctx, waitingState(ctx));
-      if (waiting) {
-        add([ctx.id, ctx.board?.name ?? null], liveBoard(ctx), waiting.kind,
-          waiting.reason || 'Summary has a next step for your review', waiting.at);
-        continue;
-      }
-      const round = ctx.roundAttention;
-      if (round && ctx.board && boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state)) && ctx.state.transcript[round.index] === round.opening && !isOngoing(ctx)) {
-        add([ctx.id, ctx.board.name, round.index], liveBoard(ctx), 'round-ended', round.text, round.at);
-      }
-    }
-    for (const task of readSchedule(root).tasks) {
-      const run = task.lastRun;
-      if (!run?.at) continue;
-      const kind = run.status === 'ran' ? 'scheduled-done' : run.status === 'skipped' ? 'scheduled-skipped'
-        : ['failed', 'stopped'].includes(run.status) ? 'scheduled-failed' : null;
-      if (!kind) continue;
-      const name = run.board || task.board || null;
-      const open = name && contexts.find((ctx) => isBoard(ctx, name));
-      const board = open ? liveBoard(open) : {
-        title: (name && readCheckpoint(root, name)?.discussion?.title) || task.title || name || firstLine(task.prompt || 'Scheduled research'),
-        name, url: pageOf(root),
-      };
-      add([task.id], board, kind, `Scheduled research ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
-    }
-  }
-  return items;
-}
-
 return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTasks, visibleWorker,
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
   AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
   startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, decide, workNotice,
   retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
-  hasWorkerTask, isOngoing, waitingState, waitingAttention, attentionItems };
+  hasWorkerTask, isOngoing, waitingState, waitingAttention };
 }

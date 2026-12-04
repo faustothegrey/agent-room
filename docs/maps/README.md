@@ -9,10 +9,10 @@ flowchart LR
     RoomWiring["RoomWiring<br/>Joins domains & routes commands"]:::join
     Conversation["Conversation<br/>Runs rounds & summaries"]
     Providers["Providers<br/>Runs CLIs, usage & health"]
-    subgraph Core["Shared ctx & callbacks (tangled today)"]
+    Schedule["Schedule<br/>Timed research & quota guard"]
+    subgraph Core["Shared ctx & callbacks (remaining tangle)"]
       Boards["Boards<br/>Kind policy, lifecycle & checkpoints"]
       Worker["Worker<br/>Queues, auto dev & lanes"]
-      Schedule["Schedule<br/>Timed research & quota guard"]
     end
     DocsServer["DocsServer<br/>HTTP routes, doc rendering & SSE"]
     Replication["Replication<br/>Publishes & receives snapshots"]
@@ -26,6 +26,9 @@ flowchart LR
   ServerHost -->|loads & queues input for| RoomWiring
   RoomWiring -->|runs rounds via| Conversation
   RoomWiring -->|runs turns & checks via| Providers
+  RoomWiring -->|ticks & routes /__schedule to| Schedule
+  Schedule -->|starts or resumes research via| Boards
+  Schedule -->|checks prompt health & quota via| Providers
   RoomWiring <-->|shares ctx & callbacks with| Core
   RoomWiring -->|emits state & boardPolicy to| DocsServer
   DocsServer <-->|"streams SSE & takes HTTP/WS commands"| RoomPage
@@ -41,12 +44,12 @@ flowchart LR
 Use these links to open each domain's map:
 
 - [ServerHost](ServerHost.md) — boots the server, holds room contexts and input queues, and runs Reload, Restart, Quit, Shutdown and web builds.
-- [RoomWiring](RoomWiring.md) — joins every reloadable domain, routes commands and HTTP requests, and publishes assembled state (no domain rules of its own).
+- [RoomWiring](RoomWiring.md) — joins every reloadable domain, routes commands and HTTP requests, combines `attentionItems`, owns the schedule timer wiring, and publishes assembled state.
 - [Conversation](Conversation.md) — runs one discussion round and summary agreement using the prompt catalog and layered rulebooks (still holds per-kind lap limits).
 - [Providers](Providers.md) — runs provider CLIs (`claude`, `codex`, `agy`, `hermes`), owns provider model catalogs, tracks live programs, token totals, quota gauges and provider health.
-- [Boards](Boards.md) — owns board-kind policy (`board-kinds.mjs`), board folders, lifecycle, checkpoints, conversions, rollback requests and research lap stats.
-- [Worker](Worker.md) — owns per-board worker queues, auto dev cycles, `waitingState`/attention rules, Git worktrees, merge/discard/catch-up actions and branch diagrams.
-- [Schedule](Schedule.md) — stores scheduled research tasks, checks the quota guard and fires workshop timers.
+- [Boards](Boards.md) — owns board-kind policy (`board-kinds.mjs`), board folders, lifecycle, checkpoints, conversions, rollback requests, research lap stats, and Schedule's narrow Boards interface.
+- [Worker](Worker.md) — owns per-board worker queues, auto dev cycles, `waitingState`/`waitingAttention`, Git worktrees, merge/discard/catch-up actions and branch diagrams.
+- [Schedule](Schedule.md) — stores scheduled research tasks, checks prompt health and the quota guard, and requests runs through Boards' narrow interface.
 - [RoomPage](RoomPage.md) — covers both `DocsServer` (server-side HTTP routes, document rendering, SSE) and the browser React shell (`web/`), joined by `contract.d.ts`.
 - [Replication](Replication.md) — captures closed non-workbench boards into an immutable Git store, pairs peers and serves read-only snapshots.
 - [LocalServices](LocalServices.md) — provides three independent local-only services: personal notes, host terminal shell and read-only MCP bridge.

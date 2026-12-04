@@ -50,6 +50,13 @@ function markedBoardNames(ctx, match) {
 const workbenchNames = (ctx) => markedBoardNames(ctx, isWorkbenchDir);
 const isResearchDir = (dir) => !!dir && existsSync(join(dir, RESEARCH_MARKER));
 const isAnalysisDir = (dir) => !!dir && existsSync(join(dir, ANALYSIS_MARKER));
+function boardKindAt(dir, root = 'discussions') {
+  if (root === BRAINSTORMS) return 'brainstorm';
+  if (isWorkbenchDir(dir)) return 'workbench';
+  if (isResearchDir(dir)) return 'research';
+  if (isAnalysisDir(dir)) return 'analysis';
+  return 'sprint';
+}
 function listedBoards(ctx) {
   const rows = [];
   for (const root of ['discussions', BRAINSTORMS]) {
@@ -64,11 +71,7 @@ function listedBoards(ctx) {
         if (!e.isDirectory() || !DATED.test(e.name)) continue;
         const full = join(dir, e.name);
         const path = section ? `${root}/${section}/${e.name}` : `${root}/${e.name}`;
-        const kind = root === BRAINSTORMS ? 'brainstorm'
-          : isWorkbenchDir(full) ? 'workbench'
-          : isResearchDir(full) ? 'research'
-          : isAnalysisDir(full) ? 'analysis'
-          : 'sprint';
+        const kind = boardKindAt(full, root);
         rows.push({ path, name: e.name, kind, archived: !!section });
       }
     }
@@ -1984,5 +1987,139 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } 
 }
 
 
-return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile };
+// Narrow Schedule-facing interface owned by Boards: lists non-workbench boards, resolves a board
+// ref's kind, inspects a research board's status/agents, and starts or resumes a scheduled run.
+function listSchedulableBoards(ctx) {
+  const parent = join(ctx.cwd, 'discussions');
+  if (!existsSync(parent)) return [];
+  const savedTitles = new Map(checkpoints(ctx).map((c) => [c.name, c.title]));
+  const titleFor = (name) => savedTitles.get(name) ?? name.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/-/g, ' ');
+  const scan = (dir, section) => {
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && DATED.test(e.name) && boardKindAt(join(dir, e.name)) !== 'workbench')
+      .map((e) => ({ ref: section ? `${section}/${e.name}` : e.name, name: e.name, title: titleFor(e.name), section }))
+      .sort((a, b) => b.name.localeCompare(a.name));
+  };
+  return [
+    ...scan(parent, null),
+    ...SECTIONS.flatMap((s) => scan(join(parent, s), s)),
+  ];
+}
+
+function boardKindOfRef(ctx, ref) {
+  if (!ref) return null;
+  const parent = join(ctx.cwd, 'discussions');
+  const d = boardRef(parent, ref);
+  if (!d) return null;
+  return boardKindAt(join(parent, d.section ?? '', d.name));
+}
+
+function resolveDiscussionRef(ctx, boardName) {
+  if (!boardName) return null;
+  const parent = join(ctx.cwd, 'discussions');
+  const ref = [boardName, ...SECTIONS.map((section) => `${section}/${boardName}`)]
+    .find((candidate) => boardRef(parent, candidate));
+  return ref ? { parent, ref, dir: join(parent, ref) } : null;
+}
+
+function inspectResearchBoard(ctx, boardName) {
+  const located = resolveDiscussionRef(ctx, boardName);
+  const open = boardName ? siblings(ctx).find((c) => !c.stopped && isBoard(c, boardName)) : null;
+  const saved = boardName ? readCheckpoint(ctx, boardName) : null;
+  const specs = open?.agentSpecs ?? saved?.agentSpecs ?? roomDefaults(ctx).agents ?? ctx.agentSpecs ?? '';
+  const configured = specs.split(',').filter(Boolean).map((s) => parseSpec(s));
+  const disabled = (open ? open.state : saved?.state)?.disabledAgents ?? [];
+  const agents = (open?.room.agents ?? configured)
+    .filter(({ name }) => !disabled.includes(name))
+    .map(({ name, provider }) => ({
+      name,
+      provider,
+      model: configured.find((a) => a.name === name && a.provider === provider)?.model ?? '',
+    }));
+  return {
+    exists: !boardName || !!located,
+    isResearch: !boardName || (!!located && boardKindAt(located.dir) === 'research'),
+    busy: !!open?.busy,
+    title: boardName ? (open?.board?.title || saved?.discussion?.title || boardName) : null,
+    agents,
+  };
+}
+
+async function runScheduledResearchBoard(ctx, { board, title, prompt, researchKind, loadRoom = load, onBoardCreated, onFirstTurn, beforeLap }) {
+  const shop = shopOf(ctx);
+  let runCtx = null;
+  let createdBeside = false;
+  try {
+    const located = resolveDiscussionRef(ctx, board);
+    if (board && (!located || boardKindAt(located.dir) !== 'research')) {
+      throw new Error(`Research board ${board} is no longer research.`);
+    }
+    const open = board && siblings(ctx).find((c) => !c.stopped && isBoard(c, board));
+    if (open?.busy) {
+      return { status: 'skipped', reason: `${board} has a round or summary in progress`, boardName: open.board?.name ?? board, boardTitle: open.board?.title ?? null };
+    }
+    if (open) {
+      runCtx = open;
+    } else if (ctx.hub?.addRoom) {
+      runCtx = await openBeside(ctx);
+      createdBeside = true;
+      if (board) {
+        await resumeBoard(runCtx, located.ref, { loadRoom });
+        if (!isBoard(runCtx, board)) throw new Error(`Could not resume research board ${board}.`);
+      } else await newResearch(runCtx);
+    } else {
+      const state = { transcript: [], seen: new Map(), research: true }, sessions = new Map();
+      runCtx = { ...ctx, state, sessions, board: null, programs: { running: new Set(), stopping: false },
+        screen: { clients: new Set(), transcript: state.transcript, worker: shop.log }, lastRound: null, logPath: null,
+        checkpointError: null, hub: null, noScreen: true };
+      Object.assign(runCtx, await loadRoom(runCtx, `?sched=${Date.now()}`), { state, sessions, usage: ctx.usage });
+      wire(runCtx);
+      if (board) {
+        await resumeBoard(runCtx, located.ref, { loadRoom });
+        if (!isBoard(runCtx, board)) throw new Error(`Could not resume research board ${board}.`);
+      }
+    }
+    if (runCtx.busy) {
+      return { status: 'skipped', reason: `${board} has a round or summary in progress`, boardName: runCtx.board?.name ?? board ?? null, boardTitle: runCtx.board?.title ?? null };
+    }
+    if (!runCtx.logPath) {
+      const suggestTitle = runCtx.suggestTitle;
+      if (!board && title) runCtx.suggestTitle = async () => ({ title });
+      chooseResearchKind(runCtx, researchKind);
+      let opened;
+      try { opened = await openBoard(runCtx, prompt); } finally { runCtx.suggestTitle = suggestTitle; }
+      if (!opened) throw new Error('Could not create the research board or transcript.');
+    }
+    if (!board && runCtx.board?.name) onBoardCreated?.(runCtx.board.name);
+    const result = await runRound(prompt, runCtx, {
+      speaker: 'Scheduler',
+      onFirstTurn() {
+        onFirstTurn?.({ boardName: runCtx.board.name, boardTitle: runCtx.board.title || runCtx.board.name });
+      },
+      beforeLap: async (lap) => {
+        const activeProviders = [...new Set(runCtx.room.agents.filter((a) => !(runCtx.state.disabledAgents ?? []).includes(a.name)).map((a) => a.provider))];
+        return beforeLap?.({
+          lap,
+          activeProviders,
+          fetchQuota: async () => {
+            const q = await runCtx.usage.fetchQuota();
+            refreshQuota(runCtx, q).catch(() => {});
+            return q;
+          },
+          checkQuotaFloor: (q, providers, floor, opts) => runCtx.usage.checkQuotaFloor(q, providers, floor, opts),
+        }) ?? null;
+      },
+    });
+    const status = result?.stoppedReason ? 'stopped' : result?.failedError ? 'failed' : 'ran';
+    const reason = result?.stoppedReason ?? result?.failedError ?? null;
+    saveCheckpoint(runCtx);
+    return { status, reason, boardName: runCtx.board?.name ?? board ?? null, boardTitle: runCtx.board?.title ?? null };
+  } catch (err) {
+    if (createdBeside && runCtx && !runCtx.stopped && fresh(runCtx)) closeContext(runCtx);
+    return { status: 'failed', reason: err.message, boardName: runCtx?.board?.name ?? null, boardTitle: runCtx?.board?.title ?? null };
+  }
+}
+
+return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard };
 }

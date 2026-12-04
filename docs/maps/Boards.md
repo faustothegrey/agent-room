@@ -1,6 +1,6 @@
 # Boards
 
-**Promise:** Own every board kind's policy per room type (markers, rulebook choice, worker/agent/summary/schedule/replication flags, creation, conversions, Close/Cancel/Peek/Delete eligibility) as well as board folders, session lifecycle, checkpoints, conversions, rollback requests and research lap stats.
+**Promise:** Own every board kind's policy per room type (markers, rulebook choice, worker/agent/summary/schedule/replication flags, creation, conversions, Close/Cancel/Peek/Delete eligibility) as well as board folders, session lifecycle, checkpoints, conversions, rollback requests, research lap stats, and the narrow Schedule-facing interface for starting or resuming scheduled research boards.
 
 ```mermaid
 flowchart LR
@@ -10,23 +10,27 @@ flowchart LR
   ArchiveMove["ArchiveMove<br/>Move active, archive, deferred & delete"]
   Conversions["Conversions<br/>Brainstorm & research conversions"]
   RollbackStats["RollbackStats<br/>Rollback archive & research lap stats"]
+  ScheduleBridge["ScheduleBridge<br/>Narrow Schedule-facing board ops"]
 
   BoardKinds -->|gates| Lifecycle
   BoardKinds -->|gates| Conversions
+  BoardKinds -->|classifies refs for| ScheduleBridge
   Lifecycle -->|persists via| Checkpoints
   Lifecycle -->|triggers close/delete in| ArchiveMove
   Conversions -->|rewrites markers & checkpoints in| Checkpoints
   ArchiveMove -->|checks holds & rollback in| RollbackStats
+  ScheduleBridge -->|starts or resumes via| Lifecycle
+  ScheduleBridge -->|reads titles & agents from| Checkpoints
 ```
 
 ## Source files
 
 - `src/board-kinds.mjs` — single authoritative table of board kinds (`sprint`, `brainstorm`, `workbench`, `research`, `analysis`) per room type (`app`, `data-analysis`) and `boardPolicyFor()` for the browser contract.
-- `src/boards.mjs` — board lifecycle, checkpoints, conversions, archive/defer/delete, rollback requests and research lap stats (`createBoards`).
+- `src/boards.mjs` — board lifecycle, checkpoints, conversions, archive/defer/delete, rollback requests, research lap stats, and Schedule's narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runScheduledResearchBoard`).
 
 ## Boundaries & what remains hard to draw
 
 - **Lap limits boundary:** per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) stay in `src/room.mjs` (`Conversation`) for now.
-- `boards.mjs` still tells several stories in one 1,960-line factory and depends on callbacks from `ui.mjs` plus shared mutable `ctx`.
+- `boards.mjs` still tells several stories in one factory and shares mutable `ctx` and callback bags with `workshop.mjs` and `lanes.mjs` through `ui.mjs` (remaining Step 5 slices).
 
-Use the links below to navigate: [Top map](README.md) · [Conversation](Conversation.md) · Details in [docs/architecture.md](../architecture.md).
+Use the links below to navigate: [Top map](README.md) · [Schedule](Schedule.md) · [Conversation](Conversation.md) · Details in [docs/architecture.md](../architecture.md).

@@ -1,17 +1,17 @@
 # Schedule
 
-**Promise:** Store per-room scheduled research tasks on disk, check the quota floor and provider health before and between laps, and run one-shot or recurring research boards on a workshop timer.
+**Promise:** Store per-room scheduled research tasks on disk, decide when a task is due (time, prompt health, quota floor), ask Boards to start or resume a scheduled research board through a narrow interface, and record run outcomes for the UI and attention list.
 
 ```mermaid
 flowchart LR
   ScheduleStore["ScheduleStore<br/>Reads & validates schedule.json"]
-  WorkshopTimer["WorkshopTimer<br/>Minute tick per room folder"]
+  DueCheck["DueCheck<br/>Matches local time & prevents catch-up"]
   QuotaGuard["QuotaGuard<br/>Checks prompt health & quota floor"]
-  TaskRunner["TaskRunner<br/>Opens or resumes research board"]
-  OutcomeLog["OutcomeLog<br/>Records lastRun for UI & attention"]
+  TaskRunner["TaskRunner<br/>Requests research run via Boards"]
+  OutcomeLog["OutcomeLog<br/>Records lastRun & notifies screens"]
 
-  ScheduleStore -->|lists due tasks for| WorkshopTimer
-  WorkshopTimer -->|triggers| TaskRunner
+  ScheduleStore -->|lists due tasks for| DueCheck
+  DueCheck -->|triggers| TaskRunner
   TaskRunner -->|checks before & between laps| QuotaGuard
   TaskRunner -->|saves run status in| OutcomeLog
   OutcomeLog -->|writes back to| ScheduleStore
@@ -19,10 +19,12 @@ flowchart LR
 
 ## Source files
 
-- `src/scheduler.mjs` — `createScheduler` (363 lines): `getSchedule`, `saveSchedule`, `runScheduledTask`, timer lifecycle, and quota-guard integration.
+- `src/scheduler.mjs` — `createScheduler`: `scheduleFile`, `readSchedule`, `writeSchedule`, `broadcastSchedule`, `getSchedule`, `saveSchedule`, `runScheduledTask`, `checkSchedule`.
 
-## What makes this hard to draw on its own
+## Interface boundary
 
-- `scheduler.mjs` takes 28 callbacks from `ui.mjs` and depends on `boards.mjs` markers/sessions and `hub.addRoom` through shared `ctx` rather than a narrow boards interface.
+- Receives only a plain `{ root, scheduleFile }` room descriptor (never mutable `ctx` or `shop`), `boardKinds.isSchedulable`, a narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runResearchBoard`) owned by `src/boards.mjs`, provider hooks (`testPrompt`, `fetchQuota`, `checkQuotaFloor`), and optional screen notifications (`onChange`, `onNotice`).
+- `src/ui.mjs` owns the per-workshop interval timer (`startScheduler`, `stopSchedulerIfLast`) and calls `checkSchedule` on each tick.
+- Tested directly without `ui.mjs` or `ctx` in `test/scheduler.test.mjs`.
 
-Back to [Top map](README.md) · Details in [docs/architecture.md](../architecture.md).
+Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).

@@ -8080,8 +8080,10 @@ test('Reload preserves per-context quota, per-workshop schedule and server monit
     assert.ok(mon.includes('  hub.monitor.cli ??= {};'));
     writeFileSync(monitorFile, mon.replace('  hub.monitor.cli ??= {};', "  hub.monitor.cli ??= {}; hub.monitor.versionProbe = 'new';"));
     const schedulerFile = join(root, 'src/scheduler.mjs'), sched = readFileSync(schedulerFile, 'utf8');
-    assert.ok(sched.includes('  shop.schedulerCtx = ctx;'));
-    writeFileSync(schedulerFile, sched.replace('  shop.schedulerCtx = ctx;', "  shop.schedulerCtx = ctx; shop.schedulerVersionProbe = 'new';"));
+    const tickMarker = '  async function checkSchedule(room, now = null, opts = {}) {\n    const data = readSchedule(room);';
+    assert.ok(sched.includes(tickMarker));
+    globalThis.__schedulerTickProbes = [];
+    writeFileSync(schedulerFile, sched.replace(tickMarker, `${tickMarker}\n    globalThis.__schedulerTickProbes?.push(room.root);`));
     const nextUi = await import(pathToFileURL(uiFile).href + '?v=second');
     for (const ctx of [a, b, c]) {
       Object.assign(ctx, await nextUi.load(ctx, '?v=second'));
@@ -8090,7 +8092,10 @@ test('Reload preserves per-context quota, per-workshop schedule and server monit
       await nextUi.reloaded(ctx);
     }
     assert.notEqual(a.monitorModule, oldMonitor); assert.notEqual(a.schedulerModule, oldScheduler);
-    assert.equal(hub.monitor.versionProbe, 'new'); assert.equal(a.shop.schedulerVersionProbe, 'new'); assert.equal(c.shop.schedulerVersionProbe, 'new');
+    assert.equal(hub.monitor.versionProbe, 'new');
+    assert.deepEqual(globalThis.__schedulerTickProbes, []); // probe fires on a tick, not merely on load
+    schedules[0].fn(); schedules[1].fn();
+    assert.deepEqual(globalThis.__schedulerTickProbes, [roomA, roomB]);
     assert.notEqual(a.refreshQuota, oldQuota); assert.notEqual(hub.checkLogins, oldLogin);
     assert.notEqual(hub.checkLeftovers, oldLeftovers); assert.notEqual(a.shop.checkSchedule, oldSchedule);
     assert.deepEqual([a.quotaTimer, b.quotaTimer, c.quotaTimer], quotas);
@@ -8106,6 +8111,7 @@ test('Reload preserves per-context quota, per-workshop schedule and server monit
     c.stopped = true; nextUi.ended(c); assert.ok(!active.has(schedules[1]));
     assert.deepEqual(new Set(active), new Set([...timers, hub.quotaCacheTimer])); // server-wide timers outlive rooms
   } finally {
+    delete globalThis.__schedulerTickProbes;
     globalThis.setInterval = originalSet; globalThis.clearInterval = originalClear;
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }

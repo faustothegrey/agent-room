@@ -1258,6 +1258,53 @@ export function route(hub, req, res) {
     return ctx.docs.handle(req, res, ctx.cwd, ctx.screen, roomPath(ctx));
   }
   if (monitorModule.handleCapabilityProbe(hub, req, res, url)) return;
+// Joins Worker's waiting decisions with Schedule's run outcomes and Boards' titles for /__attention.
+function attentionItems(rooms) {
+  const groups = new Map();
+  for (const ctx of rooms) {
+    if (ctx.stopped || !ctx.state) continue;
+    const key = baseKey(ctx);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(ctx);
+  }
+  const items = [];
+  for (const [folder, contexts] of groups) {
+    const root = contexts.find((ctx) => !ctx.context) ?? contexts[0];
+    const room = { title: basename(root.cwd), folder: root.cwd };
+    const add = (identity, board, kind, text, at) => {
+      items.push({ id: JSON.stringify([folder, kind, ...identity, at]), room, board, kind, text: firstLine(text), at });
+    };
+    const liveBoard = (ctx) => ({ title: openBoardTitle(ctx), name: ctx.board?.name ?? null, url: pageOf(ctx) });
+    for (const ctx of contexts) {
+      const waiting = waitingAttention(ctx, waitingState(ctx));
+      if (waiting) {
+        add([ctx.id, ctx.board?.name ?? null], liveBoard(ctx), waiting.kind,
+          waiting.reason || 'Summary has a next step for your review', waiting.at);
+        continue;
+      }
+      const round = ctx.roundAttention;
+      if (round && ctx.board && boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state)) && ctx.state.transcript[round.index] === round.opening && !isOngoing(ctx)) {
+        add([ctx.id, ctx.board.name, round.index], liveBoard(ctx), 'round-ended', round.text, round.at);
+      }
+    }
+    for (const task of readSchedule(root).tasks) {
+      const run = task.lastRun;
+      if (!run?.at) continue;
+      const kind = run.status === 'ran' ? 'scheduled-done' : run.status === 'skipped' ? 'scheduled-skipped'
+        : ['failed', 'stopped'].includes(run.status) ? 'scheduled-failed' : null;
+      if (!kind) continue;
+      const name = run.board || task.board || null;
+      const open = name && contexts.find((ctx) => isBoard(ctx, name));
+      const board = open ? liveBoard(open) : {
+        title: (name && readCheckpoint(root, name)?.discussion?.title) || task.title || name || firstLine(task.prompt || 'Scheduled research'),
+        name, url: pageOf(root),
+      };
+      add([task.id], board, kind, `Scheduled research ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
+    }
+  }
+  return items;
+}
+
   if (url.pathname === '/__attention') {
     if (req.method !== 'GET') {
       res.writeHead(405, { allow: 'GET' });
@@ -1508,7 +1555,7 @@ const boards = boardsModule.createBoards({
   mainRef, modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
@@ -1520,7 +1567,6 @@ const workshop = workshopModule.createWorkshop({
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),
   worktreeFingerprint: (...args) => worktreeFingerprint(...args), recordTested: (...args) => recordTested(...args),
-  baseKey, openBoardTitle, pageOf, readSchedule: (...args) => readSchedule(...args), readCheckpoint, isBoard,
 });
 export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, stopWorker,
   AUTO_DEV_CYCLES, summaryInstruction, summaryOutcome, summarySteps, summaryHasNextStep, checkSummary,
@@ -1528,7 +1574,7 @@ export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorker
 const { newShop, shopOf, laneState, lanesOf, runningTasks, queuedTasks, visibleWorker, toShop, leftovers,
   pump, dropTask, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, autoDevTask, pausedTask, autoDevOffer, autoDevView,
   startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, decide, workNotice,
-  sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention, attentionItems } = workshop;
+  sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention } = workshop;
 
 // A new callback set is bound for each reloaded ui module. In-flight actions keep their own set.
 const laneActions = laneModule.createLaneActions({
@@ -1540,10 +1586,71 @@ export const { discardPreview, closeAndDiscard, mergeReadiness, closeMergePrevie
   catchUpWithBranch, closeAndMerge, refreshWorker } = laneActions;
 const { laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested } = laneActions;
 
-// Scheduler callbacks are rebound after the board and worker factories for each UI version.
-const scheduler = schedulerModule.createScheduler({ boardKinds, siblings, toScreen, showHeader, checkpoints, DATED, isWorkbenchDir,
-  SECTIONS, shopOf, boardRef, day, pad, load, isResearchDir, isBoard, readCheckpoint,
-  roomDefaults, parseSpec, refreshQuota, openBeside, resumeBoard, newResearch, wire,
-  openBoard, runRound, saveCheckpoint, fresh, closeContext, chooseResearchKind, firstLine });
-export const { scheduleFile, readSchedule, getSchedule, saveSchedule, runScheduledTask, checkSchedule } = scheduler;
-const { writeSchedule, broadcastSchedule, startScheduler, stopSchedulerIfLast } = scheduler;
+// Schedule receives only a plain { root, scheduleFile } descriptor and narrow domain interfaces;
+// ui.mjs maps each room descriptor back to its live ctx privately and owns the workshop timer.
+const scheduleContexts = new WeakMap();
+function scheduleRoom(ctx) {
+  const room = { root: ctx.cwd, scheduleFile: ctx.scheduleFile };
+  scheduleContexts.set(room, ctx);
+  return room;
+}
+const ctxForRoom = (room) => scheduleContexts.get(room);
+const scheduler = schedulerModule.createScheduler({
+  boardKinds,
+  boards: {
+    listSchedulableBoards: (room) => listSchedulableBoards(ctxForRoom(room)),
+    boardKindOfRef: (room, ref) => boardKindOfRef(ctxForRoom(room), ref),
+    inspectResearchBoard: (room, boardName) => inspectResearchBoard(ctxForRoom(room), boardName),
+    runResearchBoard: (room, req) => runScheduledResearchBoard(ctxForRoom(room), req),
+  },
+  providers: {
+    testPrompt: (room, provider, model) => {
+      const ctx = ctxForRoom(room);
+      return ctx.testPrompt(ctx, provider, model, { scheduled: true });
+    },
+    fetchQuota: async (room) => {
+      const ctx = ctxForRoom(room);
+      const quota = await ctx.usage.fetchQuota();
+      refreshQuota(ctx, quota).catch(() => {});
+      return quota;
+    },
+    checkQuotaFloor: (room, quota, providers, floor, opts) => ctxForRoom(room).usage.checkQuotaFloor(quota, providers, floor, opts),
+  },
+  notify: {
+    onChange(room) {
+      const ctx = ctxForRoom(room);
+      for (const c of siblings(ctx)) if (!c.stopped && c.screen) toScreen(c, { type: 'schedule' });
+      showHeader(ctx);
+    },
+    onNotice(room, text, error = false) {
+      const ctx = ctxForRoom(room);
+      for (const c of siblings(ctx)) if (!c.stopped && c.screen) toScreen(c, { type: 'note', text, error });
+    },
+  },
+  runningTasksFor: (room) => (shopOf(ctxForRoom(room)).schedulerRunningTasks ??= new Set()),
+});
+export const scheduleFile = (ctx) => scheduler.scheduleFile(scheduleRoom(ctx));
+export const readSchedule = (ctx) => scheduler.readSchedule(scheduleRoom(ctx));
+export const getSchedule = (ctx) => scheduler.getSchedule(scheduleRoom(ctx));
+export const saveSchedule = (ctx, body) => scheduler.saveSchedule(scheduleRoom(ctx), body);
+export const runScheduledTask = (ctx, taskId, opts) => scheduler.runScheduledTask(scheduleRoom(ctx), taskId, opts);
+export const checkSchedule = (ctx, now, opts) => scheduler.checkSchedule(scheduleRoom(ctx), now, opts);
+const writeSchedule = (ctx, data) => scheduler.writeSchedule(scheduleRoom(ctx), data);
+const broadcastSchedule = (ctx) => scheduler.broadcastSchedule(scheduleRoom(ctx));
+function startScheduler(ctx) {
+  const shop = shopOf(ctx);
+  shop.schedulerCtx = ctx;
+  shop.checkSchedule = () => {
+    const live = siblings(shop.schedulerCtx).find((c) => !c.stopped && c.room && c.usage);
+    if (live) checkSchedule(live).catch(() => {});
+  };
+  shop.schedulerTimer ??= setInterval(() => shop.checkSchedule?.(), schedulerModule.SCHEDULE_EVERY_MS).unref();
+}
+function stopSchedulerIfLast(ctx) {
+  const shop = ctx.shop;
+  if (!shop?.schedulerTimer) return;
+  if (!siblings(ctx).some((c) => c !== ctx && !c.stopped)) {
+    clearInterval(shop.schedulerTimer);
+    shop.schedulerTimer = null;
+  }
+}

@@ -1,19 +1,19 @@
 # Worker
 
-**Promise:** Run per-board worker instructions in isolated Git worktrees, drive auto dev's summary-to-worker cycle, compute waiting/attention state (`waitingState`, `attentionItems`), and manage lane holds, stop/retry controls, merge/discard/catch-up actions and branch diagrams.
+**Promise:** Run per-board worker instructions in isolated Git worktrees, drive auto dev's summary-to-worker cycle, compute per-room waiting state (`waitingState`, `waitingAttention`), and manage lane holds, stop/retry controls, merge/discard/catch-up actions and branch diagrams.
 
 ```mermaid
 flowchart LR
   WorkQueue["WorkQueue<br/>Per-lane queues, concurrency & holds"]
   AutoDev["AutoDev<br/>Summary parsing, relay & pause/finish"]
-  Attention["Attention<br/>waitingState & attentionItems rules"]
+  Waiting["Waiting<br/>waitingState & waitingAttention rules"]
   StopRetry["StopRetry<br/>Stop now/after, retry & report check"]
   GitLanes["GitLanes<br/>Worktrees, status & ownership records"]
   CloseActions["CloseActions<br/>Merge, discard & catch-up previews"]
   BranchDiagram["BranchDiagram<br/>Mermaid gitGraph & mergeable status"]
 
   AutoDev -->|enqueues instructions in| WorkQueue
-  AutoDev -->|feeds offer & pause state to| Attention
+  AutoDev -->|feeds offer & pause state to| Waiting
   StopRetry -->|cancels or retries in| WorkQueue
   WorkQueue -->|prepares & inspects| GitLanes
   CloseActions -->|reads snapshots & cleans| GitLanes
@@ -22,7 +22,7 @@ flowchart LR
 
 ## Source files
 
-- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`), `waitingState`/`waitingAttention`/`attentionItems`, stop/retry, and worker/summary format checks.
+- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`), `waitingState`/`waitingAttention` (no longer reads checkpoints or the schedule; `attentionItems` lives in `src/ui.mjs`), stop/retry, and worker/summary format checks.
 - `src/lanes.mjs` — `createLaneActions`, Git helpers, shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `workerInfo`, `branchDiagram`, and `closeAndMerge` / `closeAndDiscard` / `catchUpWithBranch`.
 
 ## What makes this hard to draw as one story
