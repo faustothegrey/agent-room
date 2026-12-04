@@ -2121,5 +2121,33 @@ async function runScheduledResearchBoard(ctx, { board, title, prompt, researchKi
   }
 }
 
-return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard };
+// Narrow LaneActions-facing port owned by Boards: resolves sprints, checks closed state,
+// maps a room context to its lane, locates open boards, counts active rounds, clears worker
+// sessions (live + checkpoint), and closes named boards.
+const laneActionsBoards = {
+  resolveSprint: (ctx, name) => boardRef(join(ctx.cwd, 'discussions'), name),
+  isClosed: (ctx, name) => closedBoards(ctx).includes(name),
+  laneOf: (ctx) => (ctx.board && !ctx.state?.brainstorm ? ctx.board.name : null),
+  openBoardHandle: (ctx, name) => siblings(ctx).find((c) => !c.stopped && isBoard(c, name)) ?? null,
+  countOtherActiveRounds: (ctx, name) => siblings(ctx).filter((c) => !c.stopped && c.board?.name !== name && !!c.screen?.thinking).length,
+  clearWorkerSession(ctx, name) {
+    const opened = siblings(ctx).find((c) => !c.stopped && isBoard(c, name));
+    if (opened) {
+      const wName = parseSpec(opened.workerSpec ?? 'claude', true).name;
+      const ws = opened.sessions?.get(`worker:${wName}`);
+      if (ws) for (const k of Object.keys(ws)) delete ws[k];
+      opened.workerBriefed = false;
+      opened.workerTree = null;
+      opened.workerLabel = null;
+      if (opened.workerDir) opened.workerDir.path = null;
+    }
+    const cp = readCheckpoint(ctx, name);
+    if (cp && !cp.invalid && Array.isArray(cp.sessions)) {
+      writeCheckpoint(ctx, name, { ...cp, sessions: cp.sessions.filter(([k]) => !String(k).startsWith('worker:')) });
+    }
+  },
+  closeBoard: (ctx, name, opts) => closeNamedBoard(ctx, name, opts),
+};
+
+return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards };
 }

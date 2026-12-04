@@ -1555,7 +1555,7 @@ const boards = boardsModule.createBoards({
   mainRef, modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
@@ -1574,13 +1574,12 @@ export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorker
 const { newShop, shopOf, laneState, lanesOf, runningTasks, queuedTasks, visibleWorker, toShop, leftovers,
   pump, dropTask, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, autoDevTask, pausedTask, autoDevOffer, autoDevView,
   startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, decide, workNotice,
-  sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention } = workshop;
+  sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop } = workshop;
 
-// A new callback set is bound for each reloaded ui module. In-flight actions keep their own set.
+// Lane actions receive only the narrow Boards and Workshop ports; ctx is opaque inside lanes.mjs.
 const laneActions = laneModule.createLaneActions({
-  shopOf, laneState, siblings, isBoard, parseSpec, readCheckpoint, writeCheckpoint,
-  note, boardRef, closedBoards, runningTasks, queuedTasks, firstLine,
-  closeNamedBoard, queueWork, toScreen, workNote,
+  boards: laneActionsBoards,
+  workshop: laneActionsWorkshop,
 });
 export const { discardPreview, closeAndDiscard, mergeReadiness, closeMergePreview,
   catchUpWithBranch, closeAndMerge, refreshWorker } = laneActions;

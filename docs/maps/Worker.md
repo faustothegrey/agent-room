@@ -1,6 +1,6 @@
 # Worker
 
-**Promise:** Run per-board worker instructions in isolated Git worktrees, drive auto dev's summary-to-worker cycle, compute per-room waiting state (`waitingState`, `waitingAttention`), and manage lane holds, stop/retry controls, merge/discard/catch-up actions and branch diagrams.
+**Promise:** Run per-board worker instructions in isolated Git worktrees, drive auto dev's summary-to-worker cycle, compute per-room waiting state (`waitingState`, `waitingAttention`), and manage lane holds, stop/retry controls, merge/discard/catch-up actions (`LaneActions`) and branch diagrams.
 
 ```mermaid
 flowchart LR
@@ -8,25 +8,29 @@ flowchart LR
   AutoDev["AutoDev<br/>Summary parsing, relay & pause/finish"]
   Waiting["Waiting<br/>waitingState & waitingAttention rules"]
   StopRetry["StopRetry<br/>Stop now/after, retry & report check"]
+  WorkshopPort["WorkshopPort<br/>Narrow locks, holds & refresh port"]
+  LaneActions["LaneActions<br/>Merge, discard, catch-up & workerInfo"]
   GitLanes["GitLanes<br/>Worktrees, status & ownership records"]
-  CloseActions["CloseActions<br/>Merge, discard & catch-up previews"]
   BranchDiagram["BranchDiagram<br/>Mermaid gitGraph & mergeable status"]
 
   AutoDev -->|enqueues instructions in| WorkQueue
   AutoDev -->|feeds offer & pause state to| Waiting
   StopRetry -->|cancels or retries in| WorkQueue
   WorkQueue -->|prepares & inspects| GitLanes
-  CloseActions -->|reads snapshots & cleans| GitLanes
+  WorkshopPort -->|mediates locks, holds & broadcasts for| WorkQueue
+  LaneActions -->|calls locks, tasks & broadcasts via| WorkshopPort
+  LaneActions -->|reads snapshots & runs Git ops via| GitLanes
   GitLanes -->|feeds status to| BranchDiagram
 ```
 
 ## Source files
 
-- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`), `waitingState`/`waitingAttention` (no longer reads checkpoints or the schedule; `attentionItems` lives in `src/ui.mjs`), stop/retry, and worker/summary format checks.
-- `src/lanes.mjs` — `createLaneActions`, Git helpers, shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `workerInfo`, `branchDiagram`, and `closeAndMerge` / `closeAndDiscard` / `catchUpWithBranch`.
+- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, and `laneActionsWorkshop` (the narrow Workshop port for `createLaneActions`).
+- `src/lanes.mjs` — Git helpers, shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `branchDiagram`, and `createLaneActions({ boards, workshop })` (`discardPreview`, `closeAndDiscard`, `mergeReadiness`, `closeMergePreview`, `catchUpWithBranch`, `closeAndMerge`, `refreshWorker`, `cleanupMergedOnClose`, `worktreeFingerprint`, `recordTested`).
 
-## What makes this hard to draw as one story
+## Boundaries & what remains hard to draw
 
-- `workshop.mjs` and `lanes.mjs` still share mutable `ctx` and `shop` state with `boards.mjs` through callback bags from `ui.mjs`, while `lanes.mjs` mixes low-level Git primitives, branch-diagram rendering and destructive close workflows in one file.
+- `createLaneActions` connects only through the narrow `Boards` (`laneActionsBoards`) and `Workshop` (`laneActionsWorkshop`) ports, treats `ctx` as an opaque handle, and is tested directly without `ui.mjs` or `ctx` in `test/lanes.test.mjs`.
+- `workshop.mjs` still shares mutable `ctx` and callback bags with `boards.mjs` through `ui.mjs` (remaining Step 5 slices), while `lanes.mjs` still holds Git primitives, branch-diagram rendering and close workflows in one file (Step 6).
 
-Use the links below to navigate: [Top map](README.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).
+Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).

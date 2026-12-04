@@ -986,11 +986,76 @@ function waitingAttention(ctx, waiting) {
   if (prior?.kind === kind && prior.source === source && prior.reason === reason) return prior;
   return ctx.waitingAttention = { kind, source, reason, at: new Date().toISOString() };
 }
+// Narrow LaneActions-facing port owned by Workshop: manages close locks, lane holds, task counts,
+// catch-up queueing, workerDir path updates, and refreshWorker sequence/broadcasting without
+// exposing shop or siblings to lanes.mjs.
+const laneActionsWorkshop = {
+  lanePlace: (ctx, lane) => lanePlace(ctx, lane),
+  currentCloseLock: (ctx) => shopOf(ctx).merging ?? null,
+  acquireCloseLock(ctx, label) {
+    const shop = shopOf(ctx);
+    if (shop.merging) return { ok: false, holder: shop.merging };
+    shop.merging = label;
+    return {
+      ok: true,
+      release() {
+        if (shop.merging === label) shop.merging = null;
+      },
+    };
+  },
+  isBoardClosing: (ctx, name) => (shopOf(ctx).closing ??= new Map()).has(name),
+  boardTasks: (ctx, name) => {
+    const shop = shopOf(ctx);
+    return [...runningTasks(shop), ...queuedTasks(shop)]
+      .filter((t) => t.owner === name)
+      .map((t) => ({ text: t.text, owner: t.owner, lane: t.lane }));
+  },
+  otherTasks: (ctx, name) => {
+    const shop = shopOf(ctx);
+    return {
+      running: runningTasks(shop).filter((t) => t.owner !== name).map((t) => ({ owner: t.owner, lane: t.lane })),
+      queued: queuedTasks(shop).filter((t) => t.owner !== name).map((t) => ({ owner: t.owner, lane: t.lane })),
+    };
+  },
+  clearLaneHold(ctx, name) {
+    const lane = laneState(shopOf(ctx), name);
+    lane.blockedBy = null;
+    lane.holdContext = null;
+    lane.inspectionError = null;
+    if (lane.recheck) { clearTimeout(lane.recheck); lane.recheck = null; }
+  },
+  queueCatchUp: (handle, text) => queueWork(handle, text, null, null, null, { catchUp: true }),
+  setWorkerDirPath(ctx, path) {
+    (ctx.workerDir ??= { path: null }).path = path;
+  },
+  beginRefresh(ctx) {
+    const open = siblings(ctx).filter((c) => c.screen);
+    const shop = open.length ? shopOf(open[0]) : null;
+    const seq = shop ? (shop.refreshSeq = (shop.refreshSeq ?? 0) + 1) : 0;
+    return {
+      isCurrent: () => !shop || seq === shop.refreshSeq,
+      handles: () => siblings(ctx).filter((c) => c.screen),
+    };
+  },
+  broadcastWorkerInfo(ctx, info) {
+    for (const c of siblings(ctx)) if (c.screen) { c.screen.workerInfo = info; toScreen(c, { type: 'workerinfo', info }); }
+  },
+  applyWorkerInfoUpdates(updates) {
+    for (const [c, info] of updates) {
+      if (!c.screen) continue;
+      c.screen.workerInfo = info;
+      toScreen(c, { type: 'workerinfo', info });
+    }
+  },
+  notify: (ctx, text, error = false) => note(ctx, text, error),
+  workNote: (ctx, text, error, label, owner) => workNote(ctx, text, error, label, owner),
+};
+
 return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTasks, visibleWorker,
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
   AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
   startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, decide, workNotice,
   retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
-  hasWorkerTask, isOngoing, waitingState, waitingAttention };
+  hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop };
 }

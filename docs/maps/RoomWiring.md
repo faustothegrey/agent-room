@@ -9,10 +9,12 @@ flowchart LR
   HttpRouter["HttpRouter<br/>Routes /r/room & /__attention"]
   AttentionJoin["AttentionJoin<br/>Joins waiting & schedule outcomes"]
   ScheduleAdapter["ScheduleAdapter<br/>Binds narrow Boards & timer hooks"]
-  CallbackBags["CallbackBags<br/>Binds Boards & Worker callbacks"]
+  LanePorts["LanePorts<br/>Passes Boards & Workshop ports"]
+  CallbackBags["CallbackBags<br/>Binds Boards & Workshop callbacks"]
 
   Loader -->|wires| CallbackBags
   Loader -->|wires| ScheduleAdapter
+  Loader -->|wires| LanePorts
   Loader -->|binds| CommandRouter
   Loader -->|binds| HttpRouter
   CommandRouter -->|calls domains via| CallbackBags
@@ -22,10 +24,10 @@ flowchart LR
 
 ## Source files
 
-- `src/ui.mjs` — room setup (`load`, `reloaded`), `handleLine`, `route`, `attentionItems` (joining Worker's `waitingState`/`waitingAttention` with Schedule's `readSchedule` and Boards' titles), `startScheduler`/`stopSchedulerIfLast` timer wiring, `header` (delegating to `screen-events.mjs`'s typed `roomView`), `openList`, and thin re-exports of moved symbols for tests.
+- `src/ui.mjs` — room setup (`load`, `reloaded`), `handleLine`, `route`, `attentionItems` (joining Worker's `waitingState`/`waitingAttention` with Schedule's `readSchedule` and Boards' titles), `startScheduler`/`stopSchedulerIfLast` timer wiring, `laneModule.createLaneActions({ boards: laneActionsBoards, workshop: laneActionsWorkshop })`, `header` (delegating to `screen-events.mjs`'s typed `roomView`), `openList`, and thin re-exports of moved symbols for tests.
 
 ## What remains hard to draw
 
-- `Schedule` now connects through a narrow interface (`{ root, scheduleFile }`, Boards ops, Providers hooks, notify), and `ui.mjs` holds no domain rules of its own, but it still mediates shared mutable `ctx` and callback bags between `boards`, `workshop` and `lanes` (remaining Step 5 slices).
+- `Schedule` and `LaneActions` now connect through narrow domain ports (`ui.mjs` passes no callback bag to either), and `ui.mjs` holds no domain rules of its own, but it still mediates shared mutable `ctx` and callback bags between `boards` and `workshop` (remaining Step 5 slices).
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Worker](Worker.md) · [Schedule](Schedule.md) · [Providers](Providers.md) · Details in [docs/architecture.md](../architecture.md).

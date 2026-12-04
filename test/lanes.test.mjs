@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createLaneActions, ensureWorktree, workerPlace } from '../src/lanes.mjs';
+
+function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'lanes-unit-'));
+  t.after(() => {
+    rmSync(`${root}.worker`, { recursive: true, force: true });
+    rmSync(`${root}.workers`, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  });
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]).toString().trim();
+  git(root, 'init', '-q', '-b', 'main');
+  writeFileSync(join(root, 'base.txt'), 'base\n');
+  git(root, 'add', 'base.txt');
+  git(root, 'commit', '-q', '-m', 'init');
+  mkdirSync(join(root, 'discussions', name), { recursive: true });
+
+  // Opaque handle (a Symbol): proves createLaneActions never reads or writes fields on ctx.
+  const handle = Symbol('opaque-room');
+  let activeLock = null;
+  let refreshSeq = 0;
+  const closed = new Set();
+  const clearedSessions = [];
+  const clearedHolds = [];
+  const closeCalls = [];
+  const queuedCatchUps = [];
+  const notifications = [];
+  const workerDirPaths = [];
+  const workerInfoUpdates = [];
+  let otherRounds = 0;
+  let otherRunning = [];
+  let otherQueued = [];
+  let boardTaskList = [];
+
+  const boards = {
+    resolveSprint: (_h, n) => (existsSync(join(root, 'discussions', n)) ? { name: n, section: null } : null),
+    isClosed: (_h, n) => closed.has(n),
+    laneOf: () => name,
+    openBoardHandle: (_h, n) => (n === name ? handle : null),
+    countOtherActiveRounds: () => otherRounds,
+    clearWorkerSession: (_h, n) => { clearedSessions.push(n); },
+    closeBoard: async (_h, n, opts) => { closed.add(n); closeCalls.push({ name: n, opts }); },
+  };
+
+  const workshop = {
+    lanePlace: (_h, lane) => workerPlace(root, lane ?? null),
+    currentCloseLock: () => activeLock,
+    acquireCloseLock(_h, label) {
+      if (activeLock) return { ok: false, holder: activeLock };
+      activeLock = label;
+      return { ok: true, release() { if (activeLock === label) activeLock = null; } };
+    },
+    isBoardClosing: () => false,
+    boardTasks: () => boardTaskList,
+    otherTasks: () => ({ running: otherRunning, queued: otherQueued }),
+    clearLaneHold: (_h, n) => { clearedHolds.push(n); },
+    queueCatchUp: (h, text) => { queuedCatchUps.push({ h, text }); },
+    setWorkerDirPath: (_h, p) => { workerDirPaths.push(p); },
+    beginRefresh() {
+      const seq = ++refreshSeq;
+      return { isCurrent: () => seq === refreshSeq, handles: () => [handle] };
+    },
+    broadcastWorkerInfo: (_h, info) => { workerInfoUpdates.push([handle, info]); },
+    applyWorkerInfoUpdates: (updates) => { workerInfoUpdates.push(...updates); },
+    notify: (_h, text, error) => { notifications.push({ text, error }); },
+    workNote: (_h, text, error) => { notifications.push({ text, error }); },
+  };
+
+  const actions = createLaneActions({ boards, workshop });
+  return {
+    root, name, handle, git, actions,
+    state: {
+      setOtherRounds: (n) => { otherRounds = n; },
+      setOtherTasks: (r, q) => { otherRunning = r; otherQueued = q; },
+      setBoardTasks: (list) => { boardTaskList = list; },
+      getLock: () => activeLock,
+      setLock: (v) => { activeLock = v; },
+    },
+    clearedSessions, clearedHolds, closeCalls, queuedCatchUps, notifications, workerDirPaths, workerInfoUpdates,
+  };
+}
+
+test('createLaneActions: Close and Discard previews, detects changes, saves discard ref, cleans up, and closes via ports', async (t) => {
+  const f = makeGitFixture(t);
+  const place = await workerPlace(f.root, f.name);
+  await ensureWorktree(place);
+  writeFileSync(join(place.path, 'feat.txt'), 'v1\n');
+  f.git(place.path, 'add', 'feat.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] work`);
+
+  const preview1 = await f.actions.discardPreview(f.handle, f.name);
+  assert.equal(preview1.ok, true);
+  assert.equal(preview1.preview.commits.length, 1);
+
+  // Lock contention is refused through Workshop port.
+  f.state.setLock('Close and Merge for other');
+  await assert.rejects(() => f.actions.closeAndDiscard(f.handle, f.name, preview1.preview.snapshot), /already in progress/);
+  f.state.setLock(null);
+
+  // Change between clicks returns changed: true with a fresh snapshot.
+  writeFileSync(join(place.path, 'extra.txt'), 'untracked\n');
+  const changed = await f.actions.closeAndDiscard(f.handle, f.name, preview1.preview.snapshot);
+  assert.equal(changed.changed, true);
+
+  // Confirm with fresh snapshot: saves discard ref, removes worktree/branch, clears hold & session, closes board.
+  const res = await f.actions.closeAndDiscard(f.handle, f.name, changed.preview.snapshot);
+  assert.equal(res.ok, true);
+  assert.match(res.savedRef, new RegExp(`^refs/discarded/${f.name}/`));
+  assert.equal(existsSync(place.path), false);
+  assert.equal(f.git(f.root, 'branch', '--list', place.branch), '');
+  assert.deepEqual(f.clearedHolds, [f.name]);
+  assert.deepEqual(f.clearedSessions, [f.name]);
+  assert.equal(f.closeCalls.length, 1);
+  assert.match(f.closeCalls[0].opts.extraLine, /Worker work discarded: 1 commit kept/);
+  assert.equal(f.state.getLock(), null);
+});
+
+test('createLaneActions: Catch up, Close and Merge, and refreshWorker work through opaque handle and narrow ports', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-04-beta' });
+  const place = await workerPlace(f.root, f.name);
+
+  // refreshWorker with prepare creates worktree and updates workerDirPath + workerInfo via Workshop port.
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  assert.equal(f.workerDirPaths.at(-1), place.cwd);
+  assert.ok(f.workerInfoUpdates.length >= 1);
+
+  // Commit on worker branch.
+  writeFileSync(join(place.path, 'feature.txt'), 'hello\n');
+  f.git(place.path, 'add', 'feature.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] add feature`);
+
+  // Move main ahead -> mergeReadiness offers catchUp, and catchUpWithBranch queues work via Workshop port.
+  writeFileSync(join(f.root, 'main-move.txt'), 'main\n');
+  f.git(f.root, 'add', 'main-move.txt');
+  f.git(f.root, 'commit', '-q', '-m', 'main moves');
+  const behindState = await f.actions.mergeReadiness(f.handle, place);
+  assert.equal(behindState.catchUp, true);
+
+  const catchUpRes = await f.actions.catchUpWithBranch(f.handle, f.name);
+  assert.deepEqual(catchUpRes, { ok: true, targetBranch: 'main' });
+  assert.equal(f.queuedCatchUps.length, 1);
+  assert.equal(f.queuedCatchUps[0].h, f.handle);
+
+  // Merge main into worker branch and record passing Tested: line.
+  f.git(place.path, 'merge', '-q', '--no-ff', 'main', '-m', `[${f.name}] catch up with main`);
+  const branchSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${branchSha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  // Preview includes activeWorkNotice assembled from Boards + Workshop ports.
+  f.state.setOtherRounds(1);
+  f.state.setOtherTasks([{ owner: 'other', lane: 'other' }], []);
+  const preview = await f.actions.closeMergePreview(f.handle, f.name);
+  assert.equal(preview.ok, true);
+  assert.match(preview.preview.activeNotice, /1 sprint in a round, 1 worker task running \(worker\/other\)/);
+
+  // Confirm merge: merges into main, removes worktree & branch, clears hold & session, closes board, releases lock.
+  const merged = await f.actions.closeAndMerge(f.handle, f.name, preview.preview.snapshot);
+  assert.equal(merged.ok, true);
+  assert.equal(existsSync(join(f.root, 'feature.txt')), true);
+  assert.equal(existsSync(place.path), false);
+  assert.equal(f.git(f.root, 'branch', '--list', place.branch), '');
+  assert.deepEqual(f.clearedHolds, [f.name]);
+  assert.deepEqual(f.clearedSessions, [f.name]);
+  assert.equal(f.closeCalls.length, 1);
+  assert.match(f.closeCalls[0].opts.extraLine, /Worker work merged into `main`/);
+  assert.equal(f.state.getLock(), null);
+});

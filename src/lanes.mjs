@@ -535,12 +535,26 @@ export async function mergePreview(place, main) {
 }
 
 
-// Callbacks belong to the current ui version; this factory stores no shared room state.
-export function createLaneActions({
-  shopOf, laneState, siblings, isBoard, parseSpec, readCheckpoint, writeCheckpoint,
-  note, boardRef, closedBoards, runningTasks, queuedTasks, firstLine,
-  closeNamedBoard, queueWork, toScreen, workNote,
-}) {
+// Lane actions receive only the narrow Boards and Workshop ports; `ctx` is an opaque handle
+// passed to those ports and never read or written field by field inside this factory.
+const firstLine = (text) => String(text ?? '').trim().split(/\r?\n/, 1)[0].trim();
+
+export function createLaneActions({ boards, workshop }) {
+const placeFor = (ctx, lane) => workshop.lanePlace(ctx, lane ?? null);
+async function existingLanesFor(ctx) {
+  const base = await placeFor(ctx, null);
+  if (base.disabled) return [];
+  const found = [];
+  for (const w of await worktrees(base.top)) {
+    if (w.path === real(base.path) && w.branch === WORKER_BRANCH) found.push(base);
+    else if (dirname(w.path) === real(join(dirname(base.top), `${basename(base.top)}.workers`)) && w.branch === `worker/${basename(w.path)}`) {
+      const place = await workerPlace(base.root, basename(w.path));
+      if (!place.disabled) found.push(place);
+    }
+  }
+  return found;
+}
+
 async function checkLaneCleanMerged(place) {
   const worktreeExists = existsSync(place.path) && (await worktrees(place.top)).some((w) => w.path === real(place.path));
   const branchHead = await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null);
@@ -559,22 +573,20 @@ async function checkLaneCleanMerged(place) {
 }
 
 async function cleanupMergedOnClose(ctx, name) {
-  const place = await lanePlace(ctx, name);
+  const place = await placeFor(ctx, name);
   if (place.disabled) return null;
   const pre = await checkLaneCleanMerged(place);
   if (!pre.exists || pre.hasLoss) return null;
-  const shop = shopOf(ctx);
-  if (shop.merging) {
-    const msg = `Worker worktree and branch not removed (${shop.merging} was in progress): nothing removed.`;
-    note(ctx, msg, true);
+  const lock = workshop.acquireCloseLock(ctx, `Close cleanup for ${name}`);
+  if (!lock.ok) {
+    const msg = `Worker worktree and branch not removed (${lock.holder} was in progress): nothing removed.`;
+    workshop.notify(ctx, msg, true);
     return msg;
   }
-  const lock = `Close cleanup for ${name}`;
-  shop.merging = lock;
   const done = [];
   const partial = (err, notDone) => {
     const msg = `Worker worktree/branch cleanup failed (${err.message}). Removed: ${done.length ? done.join('; ') : 'nothing'}. Not removed: ${notDone.join('; ')}.`;
-    note(ctx, `✗ ${msg}`, true);
+    workshop.notify(ctx, `✗ ${msg}`, true);
     return msg;
   };
   try {
@@ -604,7 +616,7 @@ async function cleanupMergedOnClose(ctx, name) {
     await refreshWorker(ctx).catch(() => {});
     return 'Worker worktree and branch removed (already merged).';
   } finally {
-    if (shop.merging === lock) shop.merging = null;
+    lock.release();
   }
 }
 
@@ -723,47 +735,29 @@ async function collectWorktreeSnapshot(place, branchHead, worktreeExists, { incl
 }
 
 function clearLaneAndWorkerSession(ctx, name) {
-  const shop = shopOf(ctx);
-  const lane = laneState(shop, name);
-  lane.blockedBy = null;
-  lane.holdContext = null;
-  lane.inspectionError = null;
-  if (lane.recheck) { clearTimeout(lane.recheck); lane.recheck = null; }
-  const opened = siblings(ctx).find((c) => !c.stopped && isBoard(c, name));
-  if (opened) {
-    const wName = parseSpec(opened.workerSpec ?? 'claude', true).name;
-    const ws = opened.sessions?.get(`worker:${wName}`);
-    if (ws) for (const k of Object.keys(ws)) delete ws[k];
-    opened.workerBriefed = false;
-    opened.workerTree = null;
-    opened.workerLabel = null;
-    if (opened.workerDir) opened.workerDir.path = null;
-  }
-  const cp = readCheckpoint(ctx, name);
-  if (cp && !cp.invalid && Array.isArray(cp.sessions)) {
-    writeCheckpoint(ctx, name, { ...cp, sessions: cp.sessions.filter(([k]) => !String(k).startsWith('worker:')) });
-  }
+  workshop.clearLaneHold(ctx, name);
+  boards.clearWorkerSession(ctx, name);
 }
 
 function failActionReport(ctx, action, name, step, err, done, notDone, extra = '') {
   const summary = `${action} for ${name} stopped at "${step}": ${err.message}. Done: ${done.length ? done.join('; ') : 'nothing'}. Not done: ${notDone.join('; ')}.${extra ? ` ${extra}` : ''} The sprint was left open.`;
-  note(ctx, `✗ ${summary}`, true);
+  workshop.notify(ctx, `✗ ${summary}`, true);
   throw new Error(summary);
 }
 
 async function inspectDiscard(ctx, name, { selfLock = null } = {}) {
-  const d = boardRef(join(ctx.cwd, 'discussions'), name);
+  const d = boards.resolveSprint(ctx, name);
   if (!d) throw new Error(`No sprint "${name}".`);
-  const shop = shopOf(ctx), closing = shop.closing ??= new Map();
-  if (closing.has(d.name)) throw new Error(`${d.name} is already closing.`);
-  if (closedBoards(ctx).includes(d.name)) throw new Error(`${d.name} is already closed.`);
-  if (shop.merging && shop.merging !== selfLock) throw new Error(`Cannot Close and Discard ${d.name}: ${shop.merging} is already in progress in this room.`);
-  const tasks = [...runningTasks(shop), ...queuedTasks(shop)].filter((t) => t.owner === d.name);
+  if (workshop.isBoardClosing(ctx, d.name)) throw new Error(`${d.name} is already closing.`);
+  if (boards.isClosed(ctx, d.name)) throw new Error(`${d.name} is already closed.`);
+  const activeLock = workshop.currentCloseLock(ctx);
+  if (activeLock && activeLock !== selfLock) throw new Error(`Cannot Close and Discard ${d.name}: ${activeLock} is already in progress in this room.`);
+  const tasks = workshop.boardTasks(ctx, d.name);
   if (tasks.length) {
     const names = tasks.map((t) => `"${firstLine(t.text)}"`).join(', ');
     throw new Error(`Cannot Close and Discard ${d.name}: ${plural(tasks.length, 'worker task')} running or queued (${names}).`);
   }
-  const place = await lanePlace(ctx, d.name);
+  const place = await placeFor(ctx, d.name);
   if (place.disabled) throw new Error(place.disabled);
   const worktreeExists = existsSync(place.path) && (await worktrees(place.top)).some((w) => w.path === real(place.path));
   const branchHead = await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null);
@@ -820,12 +814,11 @@ async function discardPreview(ctx, name) {
 }
 
 async function closeAndDiscard(ctx, name, snapshot) {
-  const shop = shopOf(ctx);
-  if (shop.merging) throw new Error(`Cannot Close and Discard ${name}: ${shop.merging} is already in progress in this room.`);
-  const lock = `Close and Discard for ${name}`;
-  shop.merging = lock;
+  const lockLabel = `Close and Discard for ${name}`;
+  const lock = workshop.acquireCloseLock(ctx, lockLabel);
+  if (!lock.ok) throw new Error(`Cannot Close and Discard ${name}: ${lock.holder} is already in progress in this room.`);
   try {
-    const info = await inspectDiscard(ctx, name, { selfLock: lock });
+    const info = await inspectDiscard(ctx, name, { selfLock: lockLabel });
     if (!snapshot || info.preview.snapshot !== snapshot) {
       return { changed: true, preview: info.preview };
     }
@@ -878,13 +871,13 @@ async function closeAndDiscard(ctx, name, snapshot) {
       ? `Worker work discarded: ${plural(preview.commits.length, 'commit')} kept at \`${savedRef}\`.`
       : 'Worker work discarded: nothing committed.';
     try {
-      await closeNamedBoard(ctx, d.name, { extraLine: discardLine, rethrow: true });
+      await boards.closeBoard(ctx, d.name, { extraLine: discardLine, rethrow: true });
     } catch (err) {
       failReport('close sprint', err, ['sprint not closed']);
     }
     return { ok: true, savedRef };
   } finally {
-    if (shop.merging === lock) shop.merging = null;
+    lock.release();
   }
 }
 
@@ -895,7 +888,6 @@ async function closeAndDiscard(ctx, name, snapshot) {
 // deletes the branch with `git branch -d`, clears hold/session, and closes.
 async function mergeReadiness(ctx, place) {
   const name = place.lane;
-  const shop = shopOf(ctx);
   const [roomBranch, roomHead, roomGitDir] = await Promise.all([
     git(place.top, 'rev-parse', '--abbrev-ref', 'HEAD'),
     git(place.top, 'rev-parse', 'HEAD'),
@@ -907,7 +899,7 @@ async function mergeReadiness(ctx, place) {
   if (!ahead) return { show: false };
 
   const targetBranch = roomBranch === 'HEAD' ? null : roomBranch;
-  const tasks = [...runningTasks(shop), ...queuedTasks(shop)].filter((t) => t.owner === name);
+  const tasks = workshop.boardTasks(ctx, name);
   const worktreeExists = existsSync(place.path) && (await worktrees(place.top)).some((w) => w.path === real(place.path));
   let worktreeOp = null, worktreeDirty = false;
   if (worktreeExists) {
@@ -957,10 +949,8 @@ async function mergeReadiness(ctx, place) {
 }
 
 async function activeWorkNotice(ctx, name, place, targetBranch) {
-  const shop = shopOf(ctx);
-  const otherRounds = siblings(ctx).filter((c) => !c.stopped && c.board?.name !== name && !!c.screen?.thinking).length;
-  const otherRunning = runningTasks(shop).filter((t) => t.owner !== name);
-  const otherQueued = queuedTasks(shop).filter((t) => t.owner !== name);
+  const otherRounds = boards.countOtherActiveRounds(ctx, name);
+  const { running: otherRunning, queued: otherQueued } = workshop.otherTasks(ctx, name);
   const taskBranch = (t) => (t.lane ? `worker/${t.lane}` : WORKER_BRANCH);
 
   const branchRefs = await git(place.top, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/worker/').catch(() => '');
@@ -988,13 +978,13 @@ async function activeWorkNotice(ctx, name, place, targetBranch) {
 }
 
 async function inspectCloseMerge(ctx, name, { selfLock = null } = {}) {
-  const d = boardRef(join(ctx.cwd, 'discussions'), name);
+  const d = boards.resolveSprint(ctx, name);
   if (!d) throw new Error(`No sprint "${name}".`);
-  const shop = shopOf(ctx), closing = shop.closing ??= new Map();
-  if (closing.has(d.name)) throw new Error(`${d.name} is already closing.`);
-  if (closedBoards(ctx).includes(d.name)) throw new Error(`${d.name} is already closed.`);
-  if (shop.merging && shop.merging !== selfLock) throw new Error(`Cannot Close and Merge ${d.name}: ${shop.merging} is already in progress in this room.`);
-  const place = await lanePlace(ctx, d.name);
+  if (workshop.isBoardClosing(ctx, d.name)) throw new Error(`${d.name} is already closing.`);
+  if (boards.isClosed(ctx, d.name)) throw new Error(`${d.name} is already closed.`);
+  const activeLock = workshop.currentCloseLock(ctx);
+  if (activeLock && activeLock !== selfLock) throw new Error(`Cannot Close and Merge ${d.name}: ${activeLock} is already in progress in this room.`);
+  const place = await placeFor(ctx, d.name);
   if (place.disabled) throw new Error(place.disabled);
   const state = await mergeReadiness(ctx, place);
   if (!state.show) throw new Error(`${d.name} has no commits not in the room's current branch to merge.`);
@@ -1039,11 +1029,11 @@ async function closeMergePreview(ctx, name) {
 }
 
 async function catchUpWithBranch(ctx, name) {
-  const d = boardRef(join(ctx.cwd, 'discussions'), name);
+  const d = boards.resolveSprint(ctx, name);
   if (!d) throw new Error(`No sprint "${name}".`);
-  const opened = siblings(ctx).find((c) => !c.stopped && isBoard(c, d.name));
+  const opened = boards.openBoardHandle(ctx, d.name);
   if (!opened) throw new Error(`Continue ${d.name} first so its worker can catch up.`);
-  const place = await lanePlace(opened, d.name);
+  const place = await placeFor(opened, d.name);
   if (place.disabled) throw new Error(place.disabled);
   const state = await mergeReadiness(opened, place);
   if (!state.show) throw new Error(`${d.name} has no unmerged commits.`);
@@ -1053,17 +1043,16 @@ async function catchUpWithBranch(ctx, name) {
   }
   const target = state.targetBranch;
   const text = `Catch up with ${target}: merge ${target} into ${place.branch} with a normal merge (git merge ${target}). Label any merge commit "[${d.name}] catch up with ${target}". If it clashes, only if every conflict is purely additive (both sides only added independent lines or blocks with no overlapping edits or deletions), resolve it by keeping both additions, stage and commit the merge with the same label, and note what you resolved; for any other conflict, do not force it: leave the state intact and report the conflict. After a successful merge, run the project's tests (npm test, if it has them), report their real output, and end your reply with the line "Tested: <full commit ID of ${place.branch}> with ${target} <full commit ID of ${target}>: tests passed" (or "tests failed"). Never merge into ${target} or push.`;
-  queueWork(opened, text, null, null, null, { catchUp: true });
+  workshop.queueCatchUp(opened, text);
   return { ok: true, targetBranch: target };
 }
 
 async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null } = {}) {
-  const shop = shopOf(ctx);
-  if (shop.merging) throw new Error(`Cannot Close and Merge ${name}: ${shop.merging} is already in progress in this room.`);
-  const lock = `Close and Merge for ${name}`;
-  shop.merging = lock;
+  const lockLabel = `Close and Merge for ${name}`;
+  const lock = workshop.acquireCloseLock(ctx, lockLabel);
+  if (!lock.ok) throw new Error(`Cannot Close and Merge ${name}: ${lock.holder} is already in progress in this room.`);
   try {
-    const info = await inspectCloseMerge(ctx, name, { selfLock: lock });
+    const info = await inspectCloseMerge(ctx, name, { selfLock: lockLabel });
     if (info.catchUp) return { catchUp: true, targetBranch: info.state.targetBranch, behind: info.state.behind, message: info.message };
     if (!snapshot || info.preview.snapshot !== snapshot) {
       return { changed: true, preview: info.preview };
@@ -1093,7 +1082,7 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null } = {}) 
       } else {
         report = `Merge of ${place.branch} into ${targetBranch} failed (${err.message}). No merge was left in progress; the branch, worktree and sprint were left open.`;
       }
-      note(ctx, `✗ ${report}`, true);
+      workshop.notify(ctx, `✗ ${report}`, true);
       throw new Error(report);
     }
 
@@ -1134,14 +1123,14 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null } = {}) 
     // 5. Close discussion with closing-statement line.
     const mergeLine = `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`.`;
     try {
-      await closeNamedBoard(ctx, d.name, { extraLine: mergeLine, rethrow: true });
+      await boards.closeBoard(ctx, d.name, { extraLine: mergeLine, rethrow: true });
     } catch (err) {
       failAfterMerge('close sprint', err, ['sprint not closed']);
     }
-    if (restart.length) note(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
+    if (restart.length) workshop.notify(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
     return { ok: true, mergeCommit, targetBranch, restart };
   } finally {
-    if (shop.merging === lock) shop.merging = null;
+    lock.release();
   }
 }
 
@@ -1152,47 +1141,37 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null } = {}) 
 // tab of each open discussion shows its own lane first, then every other lane with something to
 // review, each with its checks (laneChecks), recomputed here: after each task, and when the tab is shown.
 async function refreshWorker(ctx, { prepare = false, fastForward = true, place = null, _beforeBroadcast = null } = {}) {
-  place ??= await lanePlace(ctx, laneOf(ctx));
-  const holder = siblings(ctx).find((c) => c.screen);
-  const shop = holder ? shopOf(holder) : null;
-  const nextSeq = () => (shop ? (shop.refreshSeq = (shop.refreshSeq ?? 0) + 1) : 0);
+  place ??= await placeFor(ctx, laneOf(ctx));
   if (prepare && !place.disabled) {
     try {
       await ensureWorktree(place); await ignoreNotes(place); await linkDeps(place);
       let s = await worktreeStatus(place);
       if (fastForward) s = await catchUp(place, s);
-      (ctx.workerDir ??= { path: null }).path = s.exists ? place.cwd : null;
+      workshop.setWorkerDirPath(ctx, s.exists ? place.cwd : null);
     } catch (err) {
-      const seq = nextSeq();
+      const refresh = workshop.beginRefresh(ctx);
       const info = { lines: [`✗ ${err.message}`], error: true };
-      if (!shop || seq === shop.refreshSeq) {
-        for (const c of siblings(ctx)) if (c.screen) { c.screen.workerInfo = info; toScreen(c, { type: 'workerinfo', info }); }
-      }
+      if (refresh.isCurrent()) workshop.broadcastWorkerInfo(ctx, info);
       throw err;
     }
   }
-  const seq = nextSeq();
+  const refresh = workshop.beginRefresh(ctx);
   const seen = new Map(); // each lane's lines, computed once for all the open discussions
   const updates = [];
-  for (const c of siblings(ctx)) {
-    if (!c.screen) continue;
-    if (shop && seq !== shop.refreshSeq) return place;
+  for (const c of refresh.handles()) {
+    if (!refresh.isCurrent()) return place;
     const info = await workerInfo(c, seen, c === ctx && !prepare ? place : null);
     updates.push([c, info]);
   }
   if (_beforeBroadcast) await _beforeBroadcast();
-  if (shop && seq !== shop.refreshSeq) return place;
-  for (const [c, info] of updates) {
-    if (!c.screen) continue;
-    c.screen.workerInfo = info;
-    toScreen(c, { type: 'workerinfo', info });
-  }
+  if (!refresh.isCurrent()) return place;
+  workshop.applyWorkerInfoUpdates(updates);
   return place;
 }
 // A context's lane: its discussion's, or worker/main's for a brainstorm or before the first message.
-const laneOf = (ctx) => (ctx.board && !ctx.state?.brainstorm ? ctx.board.name : null);
+const laneOf = (ctx) => boards.laneOf(ctx);
 async function workerInfo(ctx, seen = new Map(), own = null) {
-  own ??= await lanePlace(ctx, laneOf(ctx));
+  own ??= await placeFor(ctx, laneOf(ctx));
   if (own.disabled) return { lines: [own.disabled], disabled: true };
   // A lane's lines, a one-line summary for the page, its branch diagram against the room's current
   // branch, and whether it has something to review: { lines, summary, review, diagram }, with
@@ -1204,7 +1183,7 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
       const [checks, diagram, merge] = s.exists
         ? await Promise.all([
           laneChecks(place),
-          (ctx.lanes?.branchDiagram ?? branchDiagram)(place).catch((err) => ({ note: `Branch diagram unavailable: ${err.message}` })),
+          branchDiagram(place).catch((err) => ({ note: `Branch diagram unavailable: ${err.message}` })),
           place.lane ? mergeReadiness(ctx, place).catch((err) => ({ show: true, canMerge: false, catchUp: false, disabledReason: err.message })) : null,
         ])
         : [{ lines: [], brief: [] }, null, null];
@@ -1217,7 +1196,7 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
   try {
     const mine = await of(own);
     const lines = [...mine.lines], lanes = [{ ...mine, own: true }];
-    if (!seen.has('lanes')) seen.set('lanes', existingLanes(ctx));
+    if (!seen.has('lanes')) seen.set('lanes', existingLanesFor(ctx));
     const existing = await seen.get('lanes');
     for (const other of existing) {
       if (other.path === own.path) continue;
@@ -1293,7 +1272,7 @@ async function recordTested(ctx, place, text, owner, label) {
     const file = await testedFile(place);
     writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, branch, main: mainId, result: m[3], at: new Date().toISOString() }) + '\n', { mode: 0o600 });
     renameSync(`${file}.tmp`, file);
-  } catch (err) { workNote(ctx, `✗ The worker's "Tested:" line was not recorded: ${err.message}.`, true, label, owner); }
+  } catch (err) { workshop.workNote(ctx, `✗ The worker's "Tested:" line was not recorded: ${err.message}.`, true, label, owner); }
 }
 
 return { discardPreview, closeAndDiscard, mergeReadiness, closeMergePreview, catchUpWithBranch,
