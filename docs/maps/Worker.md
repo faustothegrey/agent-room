@@ -17,6 +17,7 @@ flowchart LR
   AutoDev -->|feeds offer & pause state to| Waiting
   AutoDev -->|reads board facts via| BoardsPort["BoardsPort<br/>Plain board facts from Boards"]
   WorkQueue -->|reads eligibility & identity via| BoardsPort
+  WorkQueue -->|appends reports via| TranscriptPort["Conversation<br/>appendToTranscript"]
   StopRetry -->|cancels or retries in| WorkQueue
   WorkQueue -->|prepares & inspects| GitLanes
   WorkshopPort -->|mediates locks, holds & broadcasts for| WorkQueue
@@ -33,6 +34,6 @@ flowchart LR
 ## Boundaries & what remains hard to draw
 
 - `createLaneActions` connects only through the narrow `Boards` (`laneActionsBoards`) and `Workshop` (`laneActionsWorkshop`) ports, treats `ctx` as an opaque handle, and is tested directly without `ui.mjs` or `ctx` in `test/lanes.test.mjs`.
-- The summary → queued-task handoff (`autoDevOffer`, `startAutoDev`, `queueWork`, `waitingState`, `finishAutoDev`) and `runWork` read board facts and call board-owned persistence/reporting (`isWorkbenchBoard`, `leftBehind`, `rollbackReport`, `saveWorkerProgress`) only through `workshopBoards` (tested directly in `test/workshop.test.mjs`); the broader auto-dev report/cycle loop and lane recovery still share mutable `ctx` and callback bags with `boards.mjs` through `ui.mjs`, while `lanes.mjs` still holds Git primitives, branch-diagram rendering and close workflows in one file (Step 6).
+- The summary → queued-task handoff (`autoDevOffer`, `startAutoDev`, `queueWork`, `waitingState`, `finishAutoDev`) and `runWork` read board facts and call board-owned persistence/reporting (`isWorkbenchBoard`, `leftBehind`, `rollbackReport`, `saveWorkerProgress`) only through `workshopBoards` (tested directly in `test/workshop.test.mjs`), and `runWork` appends worker prompts/reports to the originating transcript through Conversation's `appendToTranscript` (`src/room.mjs`). The broader auto-dev report/cycle loop, lane recovery, and workbench sends still share mutable `ctx` and callback bags with `boards.mjs` through `ui.mjs`, while `lanes.mjs` still holds Git primitives, branch-diagram rendering and close workflows in one file.
 
-Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).
+Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Conversation](Conversation.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).

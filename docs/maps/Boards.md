@@ -9,7 +9,8 @@ flowchart LR
   SessionSnap["SessionSnap<br/>captureRound, save & loadCheckpoint"]
   ArchiveMove["ArchiveMove<br/>Move active, archive, deferred & delete"]
   Conversions["Conversions<br/>Brainstorm & research conversions"]
-  RollbackStats["RollbackStats<br/>Rollback archive & research lap stats"]
+  Rollback["Rollback<br/>Rollback requests, reports & archive"]
+  ResearchStats["ResearchStats<br/>Per-board research lap counts & next run"]
   ScheduleBridge["ScheduleBridge<br/>Narrow Schedule-facing board ops"]
   LaneActionsPort["LaneActionsPort<br/>Narrow LaneActions-facing board port"]
   WorkshopPort["WorkshopPort<br/>Plain board facts for Worker handoff"]
@@ -21,7 +22,8 @@ flowchart LR
   Lifecycle -->|persists via| SessionSnap
   Lifecycle -->|triggers close/delete in| ArchiveMove
   Conversions -->|rewrites markers & state via| SessionSnap
-  ArchiveMove -->|checks holds & rollback in| RollbackStats
+  ArchiveMove -->|checks holds & rollback in| Rollback
+  Lifecycle -->|records laps in| ResearchStats
   ScheduleBridge -->|starts or resumes via| Lifecycle
   ScheduleBridge -->|reads titles & agents via| SessionSnap
   LaneActionsPort -->|closes & clears sessions via| Lifecycle
@@ -37,6 +39,6 @@ flowchart LR
 ## Boundaries & what remains hard to draw
 
 - **Lap limits boundary:** per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) stay in `src/room.mjs` (`Conversation`) for now.
-- `boards.mjs` still tells several stories in one factory and shares mutable `ctx` and callback bags with `workshop.mjs` through `ui.mjs` (remaining Step 5 slices).
+- `boards.mjs` still combines lifecycle, conversions, rollback and research lap stats in one factory and shares mutable `ctx` and callback bags with the remaining parts of `workshop.mjs` outside the narrow ports (`ownerOf`, `originLabel`, `seat.board`, workbench sends). `listedBoards` also scans the same board folders as `docs-files.mjs`'s `boardDirs`.
 
 Use the links below to navigate: [Top map](README.md) · [Checkpoints](Checkpoints.md) · [Schedule](Schedule.md) · [Worker](Worker.md) · [Conversation](Conversation.md) · Details in [docs/architecture.md](../architecture.md).

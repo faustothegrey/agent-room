@@ -1,10 +1,12 @@
 // Worker queue and auto dev; callbacks are bound by each reloaded room module.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { appendToTranscript as defaultAppendToTranscript } from './room.mjs';
 
 export function createWorkshop({
   boards,
+  appendTranscript = defaultAppendToTranscript,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
   openBoard, refreshQuota,
@@ -740,11 +742,14 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   // A left brainstorm's task has no transcript: its reply stays in the Worker tab only.
   let saveError = null;
   const workLog = (chunk) => {
-    try {
-      const currentLogPath = boards.boardFacts(ctx).logPath;
-      if (started && started !== currentLogPath) appendFileSync(started, chunk);
-      else if (!seat) log(ctx, chunk);
-    } catch (err) { saveError ??= err; }
+    const res = appendTranscript({
+      originPath: started,
+      activePath: boards.boardFacts(ctx).logPath,
+      detached: !!seat,
+      roomLog: (part) => log(ctx, part),
+      chunk,
+    });
+    if (!res.ok) saveError ??= res.error;
   };
   const show = (entry, meta) => {
     const view = { ...(ctx.docs?.messageView ? ctx.docs.messageView(entry) : entry), ...(entry.retryId && { retryId: entry.retryId }), ...(meta && { meta }), origin: label, owner };

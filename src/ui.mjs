@@ -13,7 +13,8 @@ import { homedir, networkInterfaces } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as defaultInstructions from './instructions.mjs';
-import { formattedTurn as defaultFormattedTurn } from './room.mjs';
+const roomModule = await import(`./room.mjs${new URL(import.meta.url).search}`);
+const defaultFormattedTurn = roomModule.formattedTurn;
 // Preserve the public exports for callers that import ui.mjs directly.
 const { run: runCommand, LAUNCH_CAPABILITIES, agyModelCatalog, agyModels, codexModelCatalog, codexModels, claudeModels, modelChoices, modelAlignment, modelLabel } = await import(`./agents.mjs${new URL(import.meta.url).search}`);
 export { agyModelCatalog, codexModelCatalog, modelChoices, modelAlignment };
@@ -1562,6 +1563,7 @@ const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNa
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
   boards: workshopBoards,
+  appendTranscript: roomModule.appendToTranscript,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
   openBoard, refreshQuota,

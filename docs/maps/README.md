@@ -35,6 +35,7 @@ flowchart LR
   LaneActions -->|closes & clears sessions via| Boards
   LaneActions -->|locks, holds & broadcasts via| Worker
   Worker -->|reads board facts & saves progress via| Boards
+  Worker -->|appends worker reports via| Conversation
   RoomWiring <-->|shares ctx & callbacks with| Core
   RoomWiring -->|emits state & boardPolicy to| DocsServer
   DocsServer <-->|"streams SSE & takes HTTP/WS commands"| RoomPage

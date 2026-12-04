@@ -5,6 +5,7 @@
 // The transcript and `seen` live in `state`, owned by the caller, so they survive a code reload;
 // so does state.briefing, read when an agent gets its first prompt.
 
+import { appendFileSync } from 'node:fs';
 import * as defaultInstructions from './instructions.mjs';
 
 export const MAX_LAPS = 10;
@@ -23,6 +24,22 @@ export function isPass(text) {
 
 export function formatMessages(messages) {
   return messages.map((m) => `[${m.outcome ? `Summary, ${m.outcome}` : m.speaker}]: ${m.pass ? '(passed)' : m.text}`).join('\n\n');
+}
+
+// Appends a chunk (such as a worker task's prompt or report) to its originating transcript file,
+// preserving the destination if the room switched boards mid-task:
+// - If `originPath` is set and differs from `activePath`, appends directly to `originPath`.
+// - Otherwise, writes through `roomLog(chunk)` only when the task is not on a detached seat.
+// Never throws: returns `{ ok: true }` or `{ ok: false, error }` so callers keep the worker reply
+// and report the first write error.
+export function appendToTranscript({ originPath, activePath, detached = false, roomLog, chunk }) {
+  try {
+    if (originPath && originPath !== activePath) appendFileSync(originPath, chunk);
+    else if (!detached) roomLog?.(chunk);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error };
+  }
 }
 
 // Runs one turn of `agent`, applies `check(reply, attempt)` (returning a list of problems, empty

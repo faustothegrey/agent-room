@@ -1,6 +1,9 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
-import { closingStatement, createRoom, isPass } from '../src/room.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appendToTranscript, closingStatement, createRoom, isPass } from '../src/room.mjs';
 
 // A fake agent that records every prompt it receives and answers from a script.
 function fakeAgent(name, replies = []) {
@@ -487,4 +490,50 @@ test('round beforeLap hook checks before each subsequent lap and stops early wit
   assert.equal(a.prompts.length, 1);
   assert.equal(b.prompts.length, 1);
   assert.match(a.prompts[0], /\[Scheduler\]: check code/);
+});
+
+test('appendToTranscript routes originating-file appends, attached room logs, detached skips, and write errors', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'room-transcript-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const originPath = join(dir, 'origin.md');
+  const activePath = join(dir, 'active.md');
+  writeFileSync(originPath, '# origin\n');
+  writeFileSync(activePath, '# active\n');
+
+  const logged = [];
+  const roomLog = (chunk) => logged.push(chunk);
+
+  // 1. Captured path differs from active -> appends directly to originPath (attached or detached).
+  assert.deepEqual(appendToTranscript({ originPath, activePath, detached: false, roomLog, chunk: 'from attached\n' }), { ok: true });
+  assert.deepEqual(appendToTranscript({ originPath, activePath, detached: true, roomLog, chunk: 'from detached\n' }), { ok: true });
+  assert.equal(readFileSync(originPath, 'utf8'), '# origin\nfrom attached\nfrom detached\n');
+  assert.equal(readFileSync(activePath, 'utf8'), '# active\n');
+  assert.deepEqual(logged, []);
+
+  // 2. Attached task with same or absent path -> writes once via roomLog.
+  assert.deepEqual(appendToTranscript({ originPath: activePath, activePath, detached: false, roomLog, chunk: 'same path\n' }), { ok: true });
+  assert.deepEqual(appendToTranscript({ originPath: null, activePath, detached: false, roomLog, chunk: 'no path\n' }), { ok: true });
+  assert.deepEqual(logged, ['same path\n', 'no path\n']);
+
+  // 3. Detached seat with same or absent path -> writes nothing.
+  assert.deepEqual(appendToTranscript({ originPath: activePath, activePath, detached: true, roomLog, chunk: 'skip same\n' }), { ok: true });
+  assert.deepEqual(appendToTranscript({ originPath: null, activePath, detached: true, roomLog, chunk: 'skip none\n' }), { ok: true });
+  assert.deepEqual(logged, ['same path\n', 'no path\n']);
+  assert.equal(readFileSync(activePath, 'utf8'), '# active\n');
+
+  // 4. Write failure -> returns { ok: false, error } without throwing.
+  const badPath = join(dir, 'no-such-dir', 'missing.md');
+  const fileErr = appendToTranscript({ originPath: badPath, activePath, detached: false, roomLog, chunk: 'fail\n' });
+  assert.equal(fileErr.ok, false);
+  assert.ok(fileErr.error instanceof Error);
+
+  const logErr = appendToTranscript({
+    originPath: activePath,
+    activePath,
+    detached: false,
+    roomLog: () => { throw new Error('disk full'); },
+    chunk: 'fail\n',
+  });
+  assert.equal(logErr.ok, false);
+  assert.equal(logErr.error.message, 'disk full');
 });
