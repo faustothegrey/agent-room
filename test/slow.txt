@@ -115,3 +115,5 @@ waitingState and attention: real summary-to-offer transitions, terminal FINISH o
 room checkout: docFiles, servable, unknown text files as plain text, gitignored/binary files handling
 createLaneActions: Close and Discard previews, detects changes, saves discard ref, cleans up, and closes via ports
 createLaneActions: Catch up, Close and Merge, and refreshWorker work through opaque handle and narrow ports
+research board: .research marker, briefing, researching instructions on creation/Resume/Start fresh/Schedule, 6 laps, no auto-summary, no worker, Close and Delete
+Reload succeeds when unversioned room.mjs in cache lacks appendToTranscript and reloaded Workshop uses the new appendToTranscript
