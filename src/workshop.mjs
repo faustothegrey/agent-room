@@ -2,11 +2,10 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendToTranscript as defaultAppendToTranscript } from './room.mjs';
 
 export function createWorkshop({
   boards,
-  appendTranscript = defaultAppendToTranscript,
+  appendTranscript,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
   openBoard, refreshQuota,

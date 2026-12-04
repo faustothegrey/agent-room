@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import * as defaultInstructions from '../src/instructions.mjs';
+import { appendToTranscript } from '../src/room.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
 
 function makeWorkshopFixture(initialFacts) {
@@ -29,6 +30,7 @@ function makeWorkshopFixture(initialFacts) {
 
   const workshop = createWorkshop({
     boards,
+    appendTranscript: appendToTranscript,
     siblings: () => [],
     ownerOf: () => { throw new Error('queueWork/autoDev must use boards.boardFacts, not ownerOf'); },
     originLabel: () => { throw new Error('queueWork/autoDev must use boards.boardFacts, not originLabel'); },
@@ -299,6 +301,7 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
       rollbackReport: async () => {},
       saveWorkerProgress: (_h, info) => { savedProgress.push(info); },
     },
+    appendTranscript: appendToTranscript,
     siblings: () => [],
     ownerOf: () => { throw new Error('runWork must use boards.boardFacts, not ownerOf'); },
     originLabel: () => { throw new Error('runWork must use boards.boardFacts, not originLabel'); },
