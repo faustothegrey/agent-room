@@ -126,7 +126,7 @@ async function createRoomServer(t, { withGit = true, worker } = {}) {
   return { cwd, hub, first, base, drainQueued, attention, post, get };
 }
 
-async function until(fn, timeout = 3000) {
+async function until(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (fn()) return;

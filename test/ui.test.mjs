@@ -866,7 +866,7 @@ test('/new in the terminal doesn\'t wait: a running task finishes in the old dis
   await handleLine('second', ctx);
   queueWork(ctx, 'after');
   await ctx.workQueue;
-  assert.match(got[3], new RegExp(`^\\[your reported usage this session: [^\\]]+\\]\\n\\nThe active discussion's folder is ${ctx.board.dir}: `));
+  assert.match(got[3], new RegExp(`^\\[your reported usage this session: [^\\]]+\\]\\n\\nThe active sprint's folder is ${ctx.board.dir}: `));
   assert.ok(!readFileSync(ctx.logPath, 'utf8').includes('long done'));
 });
 
@@ -1128,7 +1128,7 @@ test('each discussion works in its own lane, <repo>.workers/<name>/ on worker/<n
   await handleLine('/brainstorm', ctx);
   await work(ctx, 'brainstorm task');
   assert.equal(got.length, 3); // not sent
-  assert.match(ctx.notes.at(-1), /Turn this brainstorm into a discussion to send work\. The instruction was not sent/);
+  assert.match(ctx.notes.at(-1), /Turn this brainstorm into a sprint to send work\. The instruction was not sent/);
 });
 
 test('a task queued before the discussion\'s first message stays on worker/main, even if it runs after the message created the discussion', async () => {
@@ -1168,7 +1168,7 @@ test('migration: a discussion\'s lane waits while worker/main has uncommitted ed
   await handleLine(`/move ${name} deferred`, ctx);
   assert.match(ctx.notes.at(-1), new RegExp(`${name} can't be deferred: commits on worker/main are not merged into main: ${kept}`));
   writeFileSync(`${shared}/wip.txt`, 'x\n');
-  await assert.rejects(ensureWorktree(lane), /\.worker \(worker\/main\) has uncommitted edits: this discussion's own worktree is not created until they are committed or resolved there/);
+  await assert.rejects(ensureWorktree(lane), /\.worker \(worker\/main\) has uncommitted edits: this sprint's own worktree is not created until they are committed or resolved there/);
   assert.equal(existsSync(lane.path), false);
   assert.equal(git('branch', '--list', `worker/${name}`), '');
   assert.equal(git('rev-parse', 'worker/main'), kept); // never moved, dropped or rewritten
@@ -1452,7 +1452,7 @@ test('a worker task keeps the discussion it started in, even if New discussion c
   await handleLine('/new', ctx); // the room's discussion changes before the task's first turn
   assert.equal(ctx.board, null);
   await until(() => finish);
-  assert.match(got[0], new RegExp(`^\\[your reported usage this session: [^\\]]+\\]\\n\\nThe active discussion's folder is ${first.dir}: `)); // its own, not "no discussion"
+  assert.match(got[0], new RegExp(`^\\[your reported usage this session: [^\\]]+\\]\\n\\nThe active sprint's folder is ${first.dir}: `)); // its own, not "no discussion"
   await markClosed(ctx.cwd, first.name);
   await handleLine(`/move ${first.name} archive`, ctx); // still locked by the task
   assert.match(ctx.notes.at(-1), /A worker task is still writing to/);
@@ -1697,7 +1697,7 @@ test('no worker sends from a brainstorm, before or after its first message, on t
   const { ctx, got } = await workerRoom();
   const git = await gitRoom(ctx.cwd);
   const root = realpathSync(ctx.cwd);
-  assert.equal(BRAINSTORM_NO_WORK, 'Turn this brainstorm into a discussion to send work.');
+  assert.equal(BRAINSTORM_NO_WORK, 'Turn this brainstorm into a sprint to send work.');
   await handleLine('/brainstorm', ctx);
   queueWork(ctx, 'before its first message');
   await handleLine('an idea', ctx);
@@ -1705,7 +1705,7 @@ test('no worker sends from a brainstorm, before or after its first message, on t
   assert.deepEqual(got, []);
   assert.equal(ctx.workQueue, undefined); // nothing was ever queued
   assert.deepEqual(workerLane(ctx, null).tasks, []);
-  assert.equal(ctx.notes.filter((n) => /^✗ Turn this brainstorm into a discussion to send work\. The instruction was not sent\.$/.test(n)).length, 2);
+  assert.equal(ctx.notes.filter((n) => /^✗ Turn this brainstorm into a sprint to send work\. The instruction was not sent\.$/.test(n)).length, 2);
   // Auto dev, which relays to the worker, doesn't start either.
   ctx.say = () => {};
   ctx.state.transcript.push({ speaker: 'Summary', text: '**Next step**\n- Send to the Worker: "go"', outcome: 'agreed', by: 'A' });
@@ -2741,8 +2741,8 @@ test('one workshop per folder: tasks labelled by origin, one worker session, lan
   assert.notEqual(workerLane(first), workerLane(second)); // a queue each
   assert.match(first.prompts[0], new RegExp(`These instructions come from \\[${first.board.name}\\]\\. When a task is complete, commit it on worker/${first.board.name} with a message starting "\\[${first.board.name}\\]" and give the commit ID in your reply`));
   assert.match(second.prompts[0], new RegExp(`come from \\[${second.board.name}\\]`));
-  assert.match(first.prompts[0], new RegExp(`The active discussion's folder is ${first.board.dir}:`)); // its own folder, its own session
-  assert.match(second.prompts[0], new RegExp(`The active discussion's folder is ${second.board.dir}:`));
+  assert.match(first.prompts[0], new RegExp(`The active sprint's folder is ${first.board.dir}:`)); // its own folder, its own session
+  assert.match(second.prompts[0], new RegExp(`The active sprint's folder is ${second.board.dir}:`));
   // The two tasks run at once (two lanes), so their entries may come in either order.
   assert.deepEqual(first.shop.log.filter((m) => m.speaker === 'User').map((m) => m.origin).sort(), [first.board.name, second.board.name].sort());
   assert.match(readFileSync(first.logPath, 'utf8'), /task for a[\s\S]*committed/); // each report goes back to its origin
@@ -2888,7 +2888,7 @@ test('leftover edits hold their own lane for their origin, which can recover the
   queueWork(first, 'make wip');
   await first.workQueue;
   assert.equal(workerLane(first).blockedBy.origin, first);
-  assert.match(first.notes.at(-1), new RegExp(`The worker left uncommitted edits from "make wip": the worker lane of \\[${first.board.name}\\] holds them until they are resolved \\(other discussions' tasks go on\\)`));
+  assert.match(first.notes.at(-1), new RegExp(`The worker left uncommitted edits from "make wip": the worker lane of \\[${first.board.name}\\] holds them until they are resolved \\(other sprints' tasks go on\\)`));
   queueWork(second, 'other work'); // another lane: not held
   await second.workQueue;
   assert.deepEqual([second.prompts.length, workerLane(second).blockedBy, workerLane(first).blockedBy.origin], [1, null, first]);
@@ -3332,7 +3332,7 @@ test('Stage 3: rollback includes merged implementation, never restores prior rol
     assert.match(p, /newest first/);
     assert.match(p, /dependencies[\s\S]*other origins/);
     assert.match(p, /Run npm test and read its real output/);
-    assert.match(p, /Do not archive the discussion/);
+    assert.match(p, /Do not archive the sprint/);
     // This scripted worker executes the requested strategy against a real disposable Git history.
     // Already-reverted targets are read from history, not selected again on a repeated request.
     if (!g('log', '--format=%B').includes(`Agent-Room-Reverted: ${implementation}`)) {
@@ -5238,7 +5238,7 @@ test('Close and Merge active-work notice and shared room lock with Close and Dis
 
   const busy = await closeMergePreview(first, nameA);
   assert.equal(busy.ok, true);
-  assert.match(busy.preview.activeNotice, /Active now: 1 discussion in a round, 1 worker task running \(worker\/[^)]+\), 1 queued \(worker\/[^)]+\)\./);
+  assert.match(busy.preview.activeNotice, /Active now: 1 sprint in a round, 1 worker task running \(worker\/[^)]+\), 1 queued \(worker\/[^)]+\)\./);
   assert.match(busy.preview.activeNotice, new RegExp(`Other branches may need Catch up with main afterwards: worker/${nameB}\\.`));
   // Active-work notice is not part of the snapshot!
   assert.equal(busy.preview.snapshot, quiet.preview.snapshot);
@@ -5515,7 +5515,7 @@ test('a detached worker from another discussion reports usage unavailable instea
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const fakeQuota = {
-    codex: { ok: true, parsed: { five_hour_limit: { used_percent: 20 }, weekly_limit: { used_percent: 3 } } },
+    codex: { ok: true, updated_at: `${today} 09:42:00`, parsed: { five_hour_limit: { used_percent: 20 }, weekly_limit: { used_percent: 3 } } },
     last_update: `${today} 09:42:00`,
   };
   ctx.screen.quota = [{ provider: 'codex', label: '5h', used: 20, resets: null }, { provider: 'codex', label: 'week', used: 3, resets: null }];

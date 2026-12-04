@@ -33,7 +33,7 @@ const makeCtx = async (context = null) => {
     sessions: new Map(),
     totals: new Map(),
     state: { transcript: [], seen: new Map(), ...(roomType === 'data-analysis' ? { analysis: true } : {}) },
-    screen: { clients: new Set(), transcript: [], worker: [], doc: null, thinking: null, status: null, busy: false, say: null, work: null },
+    screen: { clients: new Set(), transcript: [], worker: [], doc: null, thinking: null, status: null, busy: false, say: null, work: null, nextDist: dir },
     closingAgent: () => ({ name: 'W', turn: async () => 'Closed board (pending-instructions.md: none).' }),
   };
   Object.assign(ctx, await load(ctx, ''));
