@@ -8,6 +8,10 @@ justify the complexity it adds.
 
 The owner (and User in agent-room) is Fausto; agents may address Fausto by name.
 
+**Design guidelines:** how agent-room's own code is divided and mapped is in
+`docs/agent-room-design-guidelines.md`; follow it when changing the code. These guidelines apply
+only to developing agent-room itself, not to the rooms and work it hosts.
+
 Current setup, behavior and the source map are in `README.md`. Remaining decisions and
 historical material are in `discussions/` (start at `discussions/README.md`).
 
