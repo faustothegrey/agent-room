@@ -1,7 +1,7 @@
 // Worker queue and auto dev; callbacks are bound by each reloaded room module.
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 export function createWorkshop({
   boardKinds,
@@ -11,6 +11,7 @@ export function createWorkshop({
   isWorkbenchDir, isDataAnalysisRoom, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
+  baseKey, openBoardTitle, pageOf, readSchedule, readCheckpoint, isBoard,
 }) {
 // The folder's workshop: its lanes (each with its own queue and hold), the discussions' directories
 // a running task writes to, and the Worker tab's log.
@@ -931,10 +932,112 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
 }
 
 
+function hasWorkerTask(ctx) {
+  const shop = ctx.shop;
+  const owner = ownerOf(ctx);
+  return !!ctx.screen?.working || (ctx.workPending ?? 0) > 0
+    || !!(shop && (runningTasks(shop).some((t) => t.owner === owner)
+      || queuedTasks(shop).some((t) => t.owner === owner)));
+}
+function isOngoing(ctx) {
+  const shop = ctx.shop;
+  return !!ctx.busy || hasWorkerTask(ctx)
+    || !!(shop && ctx.board && !ctx.state.brainstorm && shop.closing?.has(ctx.board.name));
+}
+function waitingState(ctx) {
+  const workReady = !!ctx.workReady && boardKinds.allowsAutoDev(boardKinds.boardKindFromState(ctx.state));
+  if (ctx.autoDev?.status === 'paused') {
+    return { waitingForInput: true, waitingReason: ctx.autoDev.reason || 'Auto dev paused', readyForAutoDev: false, workReady };
+  }
+  if (ctx.retryFailure?.available) {
+    return {
+      waitingForInput: true,
+      waitingReason: ctx.retryFailure.error ? `Worker failed: ${ctx.retryFailure.error}` : 'Worker failed: Retry available',
+      readyForAutoDev: false,
+      workReady,
+    };
+  }
+  const offer = autoDevOffer(ctx);
+  if (offer?.error) {
+    return { waitingForInput: true, waitingReason: offer.error, readyForAutoDev: false, workReady };
+  }
+  const t = ctx.state?.transcript ?? [];
+  const last = t.at(-1);
+  if (t.length > (ctx.workDispatchedLen ?? 0) && last?.outcome === 'agreed' && summaryHasNextStep(last.text) && !offer?.text
+      && !(workReady && summaryOutcome(last.text) === 'FINISH')) {
+    return { waitingForInput: true, waitingReason: null, readyForAutoDev: false, workReady };
+  }
+  if (offer?.text) {
+    return { waitingForInput: false, waitingReason: null, readyForAutoDev: true, workReady };
+  }
+  return { waitingForInput: false, waitingReason: null, readyForAutoDev: false, workReady };
+}
+// Timestamp waiting transitions when the room publishes its state, or when first observed.
+function waitingAttention(ctx, waiting) {
+  if (!waiting.waitingForInput) {
+    delete ctx.waitingAttention;
+    return null;
+  }
+  const paused = ctx.autoDev?.status === 'paused';
+  const failure = !paused && ctx.retryFailure?.available;
+  const kind = paused ? 'auto-dev-paused' : failure ? 'worker-failed' : 'summary-waiting';
+  const source = paused ? ctx.autoDev : failure ? ctx.retryFailure : ctx.state.transcript.findLast((m) => m.outcome === 'agreed');
+  const reason = waiting.waitingReason;
+  const prior = ctx.waitingAttention;
+  if (prior?.kind === kind && prior.source === source && prior.reason === reason) return prior;
+  return ctx.waitingAttention = { kind, source, reason, at: new Date().toISOString() };
+}
+function attentionItems(rooms) {
+  const groups = new Map();
+  for (const ctx of rooms) {
+    if (ctx.stopped || !ctx.state) continue;
+    const key = baseKey(ctx);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(ctx);
+  }
+  const items = [];
+  for (const [folder, contexts] of groups) {
+    const root = contexts.find((ctx) => !ctx.context) ?? contexts[0];
+    const room = { title: basename(root.cwd), folder: root.cwd };
+    const add = (identity, board, kind, text, at) => {
+      items.push({ id: JSON.stringify([folder, kind, ...identity, at]), room, board, kind, text: firstLine(text), at });
+    };
+    const liveBoard = (ctx) => ({ title: openBoardTitle(ctx), name: ctx.board?.name ?? null, url: pageOf(ctx) });
+    for (const ctx of contexts) {
+      const waiting = waitingAttention(ctx, waitingState(ctx));
+      if (waiting) {
+        add([ctx.id, ctx.board?.name ?? null], liveBoard(ctx), waiting.kind,
+          waiting.reason || 'Summary has a next step for your review', waiting.at);
+        continue;
+      }
+      const round = ctx.roundAttention;
+      if (round && ctx.board && boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state)) && ctx.state.transcript[round.index] === round.opening && !isOngoing(ctx)) {
+        add([ctx.id, ctx.board.name, round.index], liveBoard(ctx), 'round-ended', round.text, round.at);
+      }
+    }
+    for (const task of readSchedule(root).tasks) {
+      const run = task.lastRun;
+      if (!run?.at) continue;
+      const kind = run.status === 'ran' ? 'scheduled-done' : run.status === 'skipped' ? 'scheduled-skipped'
+        : ['failed', 'stopped'].includes(run.status) ? 'scheduled-failed' : null;
+      if (!kind) continue;
+      const name = run.board || task.board || null;
+      const open = name && contexts.find((ctx) => isBoard(ctx, name));
+      const board = open ? liveBoard(open) : {
+        title: (name && readCheckpoint(root, name)?.discussion?.title) || task.title || name || firstLine(task.prompt || 'Scheduled research'),
+        name, url: pageOf(root),
+      };
+      add([task.id], board, kind, `Scheduled research ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
+    }
+  }
+  return items;
+}
+
 return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTasks, visibleWorker,
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
   AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
   startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, decide, workNotice,
-  retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork };
+  retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
+  hasWorkerTask, isOngoing, waitingState, waitingAttention, attentionItems };
 }

@@ -50,5 +50,48 @@ function resetEvent(screen) {
     replica: screen.replica ?? null, replicaOff: screen.replicaOff ?? null, viewing: screen.viewing ?? null, peek, startup: screen.startup ?? null };
 }
 
-return { messageView, broadcast, endAll, resetEvent };
+// Assembles the Room payload sent on reset and room events, checked against src/contract.d.ts.
+// Takes only already-computed values, never ctx, so the page domain stays independent of room internals.
+/** @param {import("./contract.d.ts").Room} room @returns {import("./contract.d.ts").Room} */
+function roomView(room) {
+  return {
+    folder: room.folder,
+    roomType: room.roomType,
+    boardPolicy: room.boardPolicy,
+    ownCheckout: room.ownCheckout,
+    agents: room.agents,
+    worker: room.worker,
+    workerModel: room.workerModel,
+    cliSessions: room.cliSessions,
+    board: room.board,
+    active: room.active,
+    started: room.started,
+    fresh: room.fresh,
+    brainstorm: room.brainstorm,
+    workbench: room.workbench,
+    research: room.research,
+    analysis: room.analysis,
+    workbenches: room.workbenches,
+    researches: room.researches,
+    analyses: room.analyses,
+    researchStats: room.researchStats,
+    members: room.members,
+    failedAgents: room.failedAgents,
+    autoDev: room.autoDev,
+    workerStop: room.workerStop,
+    retryId: room.retryId,
+    transcript: room.transcript,
+    checkpoints: room.checkpoints,
+    closedBoards: room.closedBoards,
+    closingBoards: room.closingBoards,
+    busyWorkers: room.busyWorkers,
+    back: room.back,
+    code: room.code,
+    rollbacks: room.rollbacks,
+    multi: room.multi,
+    open: room.open,
+  };
+}
+
+return { messageView, roomView, broadcast, endAll, resetEvent };
 }

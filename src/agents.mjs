@@ -529,3 +529,73 @@ export function createAgent(provider, options) {
   if (!factory) throw new Error(`Unknown provider "${provider}". Known: ${Object.keys(FACTORIES).join(', ')}`);
   return factory(options);
 }
+
+// ── Provider model catalogs ─────────────────────────────────────
+// Run detached (no controlling terminal, own process group killed on timeout) so agy cannot open a login browser.
+const runDetached = (command, args, { cwd, timeout } = {}, done) => {
+  run(command, args, { cwd, timeoutMs: timeout }).then((stdout) => done(null, stdout), (err) => done(err));
+};
+// Refresh in the background at most once every five minutes, including after a failed lookup.
+// Keep the previous list while refreshing; an unavailable catalog still allows a custom ID.
+export function agyModelCatalog(exec = runDetached, now = Date.now) {
+  let models = [], lastAttempt = -Infinity, pending = null, loaded = false, lastError = null, checked = null;
+  const start = () => {
+    lastAttempt = now();
+    let finish;
+    pending = new Promise((resolve) => { finish = resolve; });
+    const done = (err, stdout = '') => {
+      checked = new Date(now()).toISOString();
+      if (err) { loaded = false; lastError = { message: err.message ?? String(err), at: checked }; }
+      else {
+        models = String(stdout).split('\n').flatMap((line) => {
+          const [id, label] = line.trim().split('\t');
+          return label && /^[A-Za-z0-9._[\]()-]+$/.test(id) ? [{ id, label: label.trim() }] : [];
+        });
+        loaded = true;
+      }
+      pending = null;
+      finish();
+    };
+    const result = pending;
+    try { exec('agy', ['models'], { timeout: 5000 }, done); } catch (err) { done(err); }
+    return result;
+  };
+  const catalog = () => {
+    if (!pending && now() - lastAttempt >= 5 * 60_000) start();
+    return models;
+  };
+  catalog.status = () => ({ models, loaded, checked, error: lastError });
+  catalog.refresh = async () => { if (pending) await pending; await start(); };
+  return catalog;
+}
+export const agyModels = agyModelCatalog();
+export function codexModelCatalog(read = readFileSync, now = Date.now) {
+  let models = [], loaded = false, checked = null, error = null;
+  const refresh = () => {
+    checked = new Date(now()).toISOString();
+    try {
+      const cache = JSON.parse(read(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'models_cache.json'), 'utf8'));
+      models = cache.models.filter((m) => m.visibility === 'list' && typeof m.slug === 'string').map((m) => ({ id: m.slug, label: m.display_name || m.slug }));
+      loaded = true;
+    } catch (err) { loaded = false; error = { message: err.message ?? String(err), at: checked }; }
+    return loaded ? models : [];
+  };
+  refresh.status = () => ({ models, loaded, checked, error });
+  return refresh;
+}
+export const codexModels = codexModelCatalog();
+export const claudeModels = ['opus', 'sonnet', 'haiku'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
+export function modelChoices() {
+  return { claude: claudeModels, codex: codexModels(), agy: agyModels(), hermes: [] };
+}
+export function modelAlignment(model, catalog) {
+  if (!model) return 'CLI default';
+  if (!catalog) return 'custom';
+  if (!catalog.loaded) return catalog.checked ? 'list unavailable' : 'list not read yet';
+  return catalog.models.some((m) => m.id === model) ? 'in list' : 'not in list';
+}
+// A model's name for the tab titles: its label in the catalog (or its ID), "<Provider> default" for the CLI default.
+export function modelLabel(provider, model) {
+  if (!model) return `${provider[0].toUpperCase() + provider.slice(1)} default`;
+  return modelChoices()[provider]?.find((m) => m.id === model)?.label ?? model;
+}

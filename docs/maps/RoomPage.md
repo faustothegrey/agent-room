@@ -26,7 +26,7 @@ flowchart LR
 ## Source files
 
 - `src/contract.d.ts` — shared TypeScript contract for SSE events, room state and `BoardPolicy`.
-- `src/screen-events.mjs` — `messageView`, `broadcast`, `endAll`, `resetEvent` (`@ts-check`ed against `contract.d.ts`).
+- `src/screen-events.mjs` — `messageView`, `roomView`, `broadcast`, `endAll`, `resetEvent` (`@ts-check`ed against `contract.d.ts`).
 - `src/docs.mjs`, `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-next.mjs` — reloadable HTTP facade, room input routes, file serving and Vite asset serving.
 - `src/docs-files.mjs` — file listing, Markdown diff, CSV formulas, Mermaid/Vega-Lite rendering, and reviewed-version storage.
 - `web/src/App.tsx`, `RoomZones.tsx`, `ChatList.tsx`, `Services.tsx`, `Settings.tsx`, `Notes.tsx`, `Terminal.tsx`, `Office.tsx`, `WorkerInfoLine.tsx` — React room page (reads server-computed `room.boardPolicy` — including per-row action decisions — and keeps only labels and confirmation wording).

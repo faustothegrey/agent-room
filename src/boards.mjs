@@ -7,7 +7,7 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 
 export function createBoards({
   boardKinds,
-  day, hhmm, pad, slug, SCHEDULE_TIME_RE, readSchedule, siblings, multi, fresh, ownerOf, originLabel,
+  day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule, siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker, laneOf, lanePlace, workerPlace, workerHold, WORKER_BRANCH,
   worktreeStatus, worktrees, git, gitOk, labelledCommits, plural, shopOf, laneState, lanesOf, runningTasks, queuedTasks,
@@ -725,7 +725,6 @@ function restoreWork(ctx, name, saved) {
   w.queued = w.queued.filter(live);
   return w;
 }
-const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? 'at an unknown time' : `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const firstLine = (text) => { const l = String(text).trim().split('\n')[0]; return l.length > 120 ? l.slice(0, 117) + '…' : l; };
 // What an interrupted task left in the worktree, as one line of a report. `stopped`: the User
 // stopped it (Stop now) rather than Restart, Quit or a crash; `preparing`: before its worker started.

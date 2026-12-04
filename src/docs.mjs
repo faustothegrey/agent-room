@@ -16,7 +16,7 @@ export const { isTextFile, isViewable, csvTable, listFiles, urlPath, docFiles, r
 export const PAGE = '2e8ed6da2154';
 // Each facade is built from modules loaded with its version tag.
 const events = createScreenEvents(files.md, () => PAGE, (screen) => nextVersion(screen.nextDist));
-export const { messageView, broadcast, endAll, resetEvent } = events;
+export const { messageView, roomView, broadcast, endAll, resetEvent } = events;
 const next = createNextRoutes(broadcast, { createHash, lstatSync, readdirSync, readFileSync, extname, join, fileURLToPath });
 export const { nextVersion, notifyNext } = next;
 const routes = createRoutes({ broadcast, resetEvent, handleNext: next.handleNext, files });

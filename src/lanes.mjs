@@ -201,9 +201,9 @@ export async function branchDiagram(place, { limit = BRANCH_DIAGRAM_LIMIT } = {}
 }
 
 
-const baseKey = (ctx) => String(ctx.key ?? ctx.cwd).split('#')[0];
-const pad = (n) => String(n).padStart(2, '0');
-const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? 'at an unknown time' : `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+export const baseKey = (ctx) => String(ctx.key ?? ctx.cwd).split('#')[0];
+export const pad = (n) => String(n).padStart(2, '0');
+export const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? 'at an unknown time' : `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
 export function worktreeOperation(privateDir) {
   if (existsSync(join(privateDir, 'MERGE_HEAD'))) return 'merge';
@@ -228,7 +228,7 @@ export async function labelledCommits(dir, range) {
 
 export const WORKER_BRANCH = 'worker/main';
 const NO_GIT = 'Worker requires a source Git repository for its isolated worktree.';
-const real = (p) => (existsSync(p) ? realpathSync(p) : p);
+export const real = (p) => (existsSync(p) ? realpathSync(p) : p);
 
 // A discussion's folder name as the end of a branch name (worker/<name>), or null if Git refuses it.
 const branchSafe = (name) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !name.includes('..') && !/(\.lock|\.)$/.test(name);
