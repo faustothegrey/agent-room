@@ -742,14 +742,18 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   // A left brainstorm's task has no transcript: its reply stays in the Worker tab only.
   let saveError = null;
   const workLog = (chunk) => {
-    const res = appendTranscript({
-      originPath: started,
-      activePath: boards.boardFacts(ctx).logPath,
-      detached: !!seat,
-      roomLog: (part) => log(ctx, part),
-      chunk,
-    });
-    if (!res.ok) saveError ??= res.error;
+    try {
+      const res = appendTranscript({
+        originPath: started,
+        activePath: boards.boardFacts(ctx).logPath,
+        detached: !!seat,
+        roomLog: (part) => log(ctx, part),
+        chunk,
+      });
+      if (!res.ok) saveError ??= res.error;
+    } catch (err) {
+      saveError ??= err;
+    }
   };
   const show = (entry, meta) => {
     const view = { ...(ctx.docs?.messageView ? ctx.docs.messageView(entry) : entry), ...(entry.retryId && { retryId: entry.retryId }), ...(meta && { meta }), origin: label, owner };
