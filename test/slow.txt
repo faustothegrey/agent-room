@@ -113,3 +113,5 @@ background agy probes run detached without a controlling terminal (/dev/tty)
 workbench: Worker uploads save the first image before queueing and append follow-up attachments
 waitingState and attention: real summary-to-offer transitions, terminal FINISH outcome, worker failure, and paused auto dev precedence
 room checkout: docFiles, servable, unknown text files as plain text, gitignored/binary files handling
+createLaneActions: Close and Discard previews, detects changes, saves discard ref, cleans up, and closes via ports
+createLaneActions: Catch up, Close and Merge, and refreshWorker work through opaque handle and narrow ports

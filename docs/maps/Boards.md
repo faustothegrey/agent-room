@@ -1,6 +1,6 @@
 # Boards
 
-**Promise:** Own every board kind's policy per room type (markers, rulebook choice, worker/agent/summary/schedule/replication flags, creation, conversions, Close/Cancel/Peek/Delete eligibility) as well as board folders, session lifecycle, checkpoints, conversions, rollback requests, research lap stats, and the narrow Schedule-facing and LaneActions-facing ports.
+**Promise:** Own every board kind's policy per room type (markers, rulebook choice, worker/agent/summary/schedule/replication flags, creation, conversions, Close/Cancel/Peek/Delete eligibility) as well as board folders, session lifecycle, checkpoints, conversions, rollback requests, research lap stats, and the narrow Schedule-, LaneActions-, and Workshop-facing ports.
 
 ```mermaid
 flowchart LR
@@ -12,10 +12,12 @@ flowchart LR
   RollbackStats["RollbackStats<br/>Rollback archive & research lap stats"]
   ScheduleBridge["ScheduleBridge<br/>Narrow Schedule-facing board ops"]
   LaneActionsPort["LaneActionsPort<br/>Narrow LaneActions-facing board port"]
+  WorkshopPort["WorkshopPort<br/>Plain board facts for Worker handoff"]
 
   BoardKinds -->|gates| Lifecycle
   BoardKinds -->|gates| Conversions
   BoardKinds -->|classifies refs for| ScheduleBridge
+  BoardKinds -->|supplies eligibility to| WorkshopPort
   Lifecycle -->|persists via| Checkpoints
   Lifecycle -->|triggers close/delete in| ArchiveMove
   Conversions -->|rewrites markers & checkpoints in| Checkpoints
@@ -29,7 +31,7 @@ flowchart LR
 ## Source files
 
 - `src/board-kinds.mjs` — single authoritative table of board kinds (`sprint`, `brainstorm`, `workbench`, `research`, `analysis`) per room type (`app`, `data-analysis`) and `boardPolicyFor()` for the browser contract.
-- `src/boards.mjs` — board lifecycle, checkpoints, conversions, archive/defer/delete, rollback requests, research lap stats, Schedule's narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runScheduledResearchBoard`), and LaneActions' narrow Boards port (`laneActionsBoards`: `resolveSprint`, `isClosed`, `laneOf`, `openBoardHandle`, `countOtherActiveRounds`, `clearWorkerSession`, `closeBoard`).
+- `src/boards.mjs` — board lifecycle, checkpoints, conversions, archive/defer/delete, rollback requests, research lap stats, Schedule's narrow Boards interface (`listSchedulableBoards`, `boardKindOfRef`, `inspectResearchBoard`, `runScheduledResearchBoard`), LaneActions' narrow Boards port (`laneActionsBoards`), and Workshop's narrow Boards port (`workshopBoards`: `boardFacts`, `markStarted`, `hasBoard`).
 
 ## Boundaries & what remains hard to draw
 

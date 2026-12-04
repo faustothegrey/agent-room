@@ -28,6 +28,6 @@ flowchart LR
 
 ## What remains hard to draw
 
-- `Schedule` and `LaneActions` now connect through narrow domain ports (`ui.mjs` passes no callback bag to either), and `ui.mjs` holds no domain rules of its own, but it still mediates shared mutable `ctx` and callback bags between `boards` and `workshop` (remaining Step 5 slices).
+- `Schedule` and `LaneActions` connect through narrow domain ports (`ui.mjs` passes no callback bag to either), Workshop's summary → queued-task handoff reads plain board facts through `workshopBoards`, and `ui.mjs` holds no domain rules of its own, though it still mediates shared mutable `ctx` and callback bags between `boards` and the rest of `workshop` (remaining Step 5 slices).
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Worker](Worker.md) · [Schedule](Schedule.md) · [Providers](Providers.md) · Details in [docs/architecture.md](../architecture.md).

@@ -4,11 +4,11 @@ import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, write
 import { join } from 'node:path';
 
 export function createWorkshop({
-  boardKinds,
+  boards,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
-  workOf, persistWork, boardRef, firstLine, clock, log, runRound, saveSettings,
+  workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
   openBoard, leftBehind, rollbackReport, saveCheckpoint, saveLeftWorker, refreshQuota,
-  isWorkbenchDir, isDataAnalysisRoom, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
+  isWorkbenchDir, defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
 }) {
@@ -110,8 +110,7 @@ async function recordedOwner(ctx, place) {
         !/^[0-9a-f]{40,64}$/.test(r.before) || !await gitOk(place.path, 'cat-file', '-e', `${r.before}^{commit}`)) return { origin: null };
     const origin = siblings(ctx).find((c) => !c.stopped && (r.label === 'brainstorm'
       ? c.state.brainstorm && typeof r.brainstormId === 'string' && c.state.brainstormId === r.brainstormId : c.board?.name === r.label && existsSync(c.board.dir)));
-    const exists = r.label !== 'brainstorm' && [r.label, `archive/${r.label}`, `deferred/${r.label}`]
-      .some((ref) => boardRef(join(ctx.cwd, 'discussions'), ref));
+    const exists = r.label !== 'brainstorm' && boards.hasBoard(ctx, r.label);
     const owner = r.label === 'brainstorm' ? (typeof r.brainstormId === 'string' ? `brainstorm:${r.brainstormId}` : null) : r.label;
     return origin || exists ? { origin: origin ?? null, owner, label: r.label, task: r.task, before: r.before } : { origin: null };
   } catch { return { origin: null }; }
@@ -480,7 +479,8 @@ function latestAgreed(ctx) {
 // What the page offers: the latest agreed summary's instruction, unless it was sent (or a run is
 // going, or this is no saved discussion): { text } with a Start or Restart button, or { error }.
 function autoDevOffer(ctx) {
-  if (!ctx.logPath || !boardKinds.allowsAutoDev(boardKinds.boardKindFromState(ctx.state)) || ctx.autoDev?.status === 'running') return null;
+  const f = boards.boardFacts(ctx);
+  if (!f.started || !f.allowsAutoDev || ctx.autoDev?.status === 'running') return null;
   const s = latestAgreed(ctx);
   return s && !(ctx.autoDevSent ?? []).includes(s.index) ? s.instruction : null;
 }
@@ -492,18 +492,18 @@ function autoDevView(ctx) {
 // /autodev: Start or Restart from the latest agreed summary.
 function startAutoDev(ctx) {
   const s = latestAgreed(ctx);
-  const kind = boardKinds.boardKindFromState(ctx.state);
+  const f = boards.boardFacts(ctx);
   const noAutoDevReason = {
     brainstorm: 'auto dev is for sprints; a brainstorm keeps no saved record',
     workbench: 'auto dev is not used on a workbench',
     research: 'auto dev is not used on a research board',
     analysis: 'auto dev is not used on an analysis board',
   };
-  const why = !boardKinds.allowsAutoDev(kind) ? noAutoDevReason[kind]
-    : !ctx.logPath ? 'it needs a started sprint'
+  const why = !f.allowsAutoDev ? noAutoDevReason[f.kind]
+    : !f.started ? 'it needs a started sprint'
     : !ctx.say ? 'it works from the browser screen'
     : ctx.autoDev?.status === 'running' ? 'it is already running'
-    : ctx.screen.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0]
+    : ctx.screen?.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0]
     : !s ? 'there is no agreed summary yet'
     : (ctx.autoDevSent ?? []).includes(s.index) ? 'the latest agreed summary\'s instruction was already sent'
     : !s.instruction ? 'the latest agreed summary has no instruction for the worker'
@@ -526,7 +526,7 @@ function relay(ctx, s) {
   const notice = { speaker: 'Auto dev', text: `Auto dev sent the instruction "${s.instruction.text.split('\n')[0].trim()}" to the Worker (cycle ${run.cycle} of ${run.limit ?? AUTO_DEV_CYCLES}).` };
   ctx.state.transcript.push(notice);
   log(ctx, `**${notice.speaker}**\n\n${notice.text}\n\n`);
-  toScreen(ctx, { type: 'message', message: ctx.docs.messageView(notice) });
+  toScreen(ctx, { type: 'message', message: ctx.docs?.messageView ? ctx.docs.messageView(notice) : notice });
   showHeader(ctx);
   queueWork(ctx, s.instruction.text, run);
 }
@@ -582,7 +582,7 @@ async function autoDevReport(ctx) {
 }
 function finishAutoDev(ctx, run) {
   Object.assign(run, { status: 'finished', reason: null });
-  ctx.workReady = boardKinds.allowsAutoDev(boardKinds.boardKindFromState(ctx.state));
+  ctx.workReady = boards.boardFacts(ctx).allowsAutoDev;
   log(ctx, '_(auto dev finished)_\n\n');
   note(ctx, `Auto dev finished. Review and merge ${laneOf(ctx) ? `worker/${laneOf(ctx)}` : WORKER_BRANCH} yourself.`);
   showHeader(ctx);
@@ -666,33 +666,33 @@ async function sendWorkbenchInstruction(ctx, text, staged) {
   queueWork(ctx, text);
 }
 function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false } = {}) {
-  const kind = boardKinds.boardKindFromState(ctx.state);
-  if (!boardKinds.hasWorker(kind)) {
-    if (kind === 'brainstorm') {
-      const msg = isDataAnalysisRoom?.(ctx.cwd) ? 'A brainstorm has no worker.' : BRAINSTORM_NO_WORK;
+  const f = boards.boardFacts(ctx);
+  if (!f.hasWorker) {
+    if (f.kind === 'brainstorm') {
+      const msg = f.isDataAnalysis ? 'A brainstorm has no worker.' : BRAINSTORM_NO_WORK;
       return note(ctx, `✗ ${msg} The instruction was not sent.`, true);
     }
-    const hint = isDataAnalysisRoom?.(ctx.cwd) ? '' : ' Open a sprint to send work.';
-    return note(ctx, `✗ ${kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint} The instruction was not sent.`, true);
+    const hint = f.isDataAnalysis ? '' : ' Open a sprint to send work.';
+    return note(ctx, `✗ ${f.kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint} The instruction was not sent.`, true);
   }
-  if (ctx.board && shopOf(ctx).closing?.has(ctx.board.name)) return note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
-  if (ctx.screen.workerInfo?.disabled) return note(ctx, `✗ ${ctx.screen.workerInfo.lines[0]} The instruction was not sent.`, true);
+  if (f.name && shopOf(ctx).closing?.has(f.name)) return note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
+  if (ctx.screen?.workerInfo?.disabled) return note(ctx, `✗ ${ctx.screen.workerInfo.lines[0]} The instruction was not sent.`, true);
   if (ctx.stopped) return note(ctx, 'This room is ending: the instruction was not sent.', true);
-  ctx.agentsStarted = true;
+  boards.markStarted(ctx);
   if (!catchUp) ctx.workReady = false;
   const shop = shopOf(ctx);
   let done;
   const finished = new Promise((r) => { done = r; });
   // Recorded in its discussion's checkpoint (see "Work in flight"); a brainstorm sends none (see BRAINSTORM_NO_WORK).
-  const workName = ctx.board && !ctx.state.brainstorm ? ctx.board.name : null;
+  const workName = f.name;
   const record = workName ? { id: randomBytes(6).toString('hex'), task: text, at: new Date().toISOString() } : null;
   shop.sent = (shop.sent ?? 0) + 1; // the order sent, across lanes: one worker session's tasks keep it
-  const task = { origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry, catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent, worker: ctx.worker, owner: ownerOf(ctx), label: originLabel(ctx) };
+  const task = { origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry, catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent, worker: ctx.worker, owner: f.owner, label: f.label };
   const tasks = laneState(shop, workName).tasks;
   if (retry) { const i = tasks.findIndex((t) => t.sent > retry.sent); tasks.splice(i < 0 ? tasks.length : i, 0, task); }
   else tasks.push(task);
   if (record) { const queued = workOf(shop, workName).queued; if (retry) queued.unshift(record); else queued.push(record); persistWork(ctx, workName); }
-  ctx.workDispatchedLen = ctx.state.transcript.length;
+  ctx.workDispatchedLen = ctx.state?.transcript?.length ?? 0;
   ctx.workPending = (ctx.workPending ?? 0) + 1;
   showHeader(ctx);
   ctx.workQueue = Promise.all([ctx.workQueue, finished]).then(() => {});
@@ -944,7 +944,8 @@ function isOngoing(ctx) {
     || !!(shop && ctx.board && !ctx.state.brainstorm && shop.closing?.has(ctx.board.name));
 }
 function waitingState(ctx) {
-  const workReady = !!ctx.workReady && boardKinds.allowsAutoDev(boardKinds.boardKindFromState(ctx.state));
+  const f = boards.boardFacts(ctx);
+  const workReady = !!ctx.workReady && f.allowsAutoDev;
   if (ctx.autoDev?.status === 'paused') {
     return { waitingForInput: true, waitingReason: ctx.autoDev.reason || 'Auto dev paused', readyForAutoDev: false, workReady };
   }
