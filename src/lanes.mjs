@@ -1116,8 +1116,9 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSna
     if (_beforeMerge) await _beforeMerge(place);
 
     // 1. Run normal merge (--no-ff) in the room checkout.
+    const mergeTarget = expectedBranchHead || place.branch;
     try {
-      await git(place.top, 'merge', '--no-ff', '-m', `[${d.name}] Merge ${place.branch}`, place.branch);
+      await git(place.top, 'merge', '--no-ff', '-m', `[${d.name}] Merge ${place.branch}`, mergeTarget);
     } catch (err) {
       const hasMergeHead = existsSync(join(roomGitDir, 'MERGE_HEAD'));
       let report;
@@ -1138,6 +1139,38 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSna
     const mergeCommit = await git(place.top, 'rev-parse', '--short=7', 'HEAD');
     done.push(`merged ${place.branch} into ${targetBranch} as ${mergeCommit}`);
     const restart = restartOnlyChanges(place.top, (await git(place.top, 'diff', '--name-only', 'HEAD^1', 'HEAD').catch(() => '')).split('\n').filter(Boolean));
+
+    // Re-check the worker branch tip before removing the worktree: if new commits landed after
+    // expectedBranchHead, keep the worktree, branch, and sprint open while still pushing the
+    // approved merge that landed on the room's branch.
+    const currentBranchHead = expectedBranchHead
+      ? await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null)
+      : null;
+    if (expectedBranchHead && currentBranchHead && currentBranchHead !== expectedBranchHead) {
+      let pushRes = null;
+      if (push) {
+        pushRes = await pushBranch(place.top, targetBranch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+      }
+      await refreshWorker(ctx).catch(() => {});
+      const pushNote = !pushRes ? '' : pushRes.ok
+        ? ` Pushed ${targetBranch} to ${pushRes.target}.`
+        : ` Merged locally; push pending: ${pushRes.reason}`;
+      const reason = `partial merge: approved commit ${expectedBranchHead.slice(0, 7)} merged into ${targetBranch} as ${mergeCommit}, but ${place.branch} moved to ${currentBranchHead.slice(0, 7)}; newer commits remain on ${place.branch} and the worktree, branch, and sprint were left open for a fresh FINISH.${pushNote}`;
+      workshop.notify(ctx, `✗ ${reason}`, true);
+      if (restart.length) workshop.notify(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
+      return {
+        ok: false,
+        partial: true,
+        branchMovedAfterMerge: true,
+        expected: expectedBranchHead,
+        actual: currentBranchHead,
+        mergeCommit,
+        targetBranch,
+        restart,
+        reason,
+        ...(pushRes && { pushed: pushRes.ok, pushTarget: pushRes.target, pushError: pushRes.reason }),
+      };
+    }
 
     // 2. Remove worktree.
     if (state.worktreeExists) {

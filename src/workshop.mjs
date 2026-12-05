@@ -658,6 +658,9 @@ async function runAutoMergeStep(ctx, run, attempts = 0, expectedBranchHead = nul
       if (res?.branchMoved) {
         return pauseAutoDevForMerge(ctx, run, `worker branch moved from ${res.expected.slice(0, 7)} to ${res.actual.slice(0, 7)} before merge; review and agree on a fresh FINISH before merging`);
       }
+      if (res?.branchMovedAfterMerge) {
+        return pauseAutoDevForMerge(ctx, run, res.reason);
+      }
       if (res?.catchUp) {
         return await startAutoCatchUp(ctx, run, name, place, { ...state, branchHead: verifiedHead, catchUp: true, targetBranch: res.targetBranch }, attempts);
       }

@@ -74,9 +74,14 @@ This applies in sprints only (a brainstorm sends no work).
   the revised plan in the next summary and update the notes. During auto dev the run may go on
   with it without asking the User.
 - The summary that starts auto dev shows the whole plan: the User's **Start auto dev** approves
-  all its steps until completion. Routine fixes you can review and send yourselves; stop with
-  `Outcome: WAIT FOR USER` only when a problem needs the User's decision or clarification.
-  Auto dev's own pauses (a failure, a message from the User, the cycle limit) still apply.
+  all its steps until completion. Routine fixes you can review and send yourselves. With at least
+  2 enabled agents, an agreed `Outcome: FINISH` merges the sprint into the room's branch and
+  pushes it automatically, so `FINISH` is each agent's vote to merge. Use `Outcome: WAIT FOR USER`
+  only when the User must decide (scope, taste, an outward-facing action the User has not
+  approved, a failure or disagreement the agents can't resolve) or when a reviewer wants the User
+  to try or inspect the result before it is merged; never just for routine review or merge
+  approval. Auto dev's own pauses (a failure, a message from the User, the cycle limit) still
+  apply.
 
 ## How to write sprint documents
 - Keep **Decided** (by the User) separate from **Proposed** (by agents, attributed).

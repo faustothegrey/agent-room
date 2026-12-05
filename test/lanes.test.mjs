@@ -231,3 +231,57 @@ test('closeAndMerge: refuses to merge if worker branch moved after expectedBranc
   assert.equal(f.closeCalls.length, 0);
   assert.equal(f.state.getLock(), null);
 });
+
+test('closeAndMerge: merges only expectedBranchHead and keeps worktree, branch, and sprint open if branch moves during merge', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-05-partial' });
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-partial-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  f.git(f.root, 'push', '-q', '-u', 'origin', 'main');
+
+  const place = await workerPlace(f.root, f.name);
+  await ensureWorktree(place);
+  writeFileSync(join(place.path, 'approved.txt'), 'approved\n');
+  f.git(place.path, 'add', 'approved.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] approved`);
+  const approvedSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${approvedSha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  let newerSha = null;
+  const res = await f.actions.closeAndMerge(f.handle, f.name, null, {
+    skipSnapshot: true,
+    push: true,
+    expectedBranchHead: approvedSha,
+    _beforeMerge: async (p) => {
+      writeFileSync(join(p.path, 'newer.txt'), 'unapproved\n');
+      f.git(p.path, 'add', 'newer.txt');
+      f.git(p.path, 'commit', '-q', '-m', `[${f.name}] newer unapproved`);
+      newerSha = f.git(p.path, 'rev-parse', 'HEAD');
+    },
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.partial, true);
+  assert.equal(res.branchMovedAfterMerge, true);
+  assert.equal(res.expected, approvedSha);
+  assert.equal(res.actual, newerSha);
+  assert.equal(res.pushed, true);
+  assert.equal(res.pushTarget, 'origin/main');
+  assert.match(res.reason, /partial merge: approved commit/);
+
+  // Only the approved commit landed on main (and was pushed); the newer commit did NOT.
+  assert.equal(existsSync(join(f.root, 'approved.txt')), true);
+  assert.equal(existsSync(join(f.root, 'newer.txt')), false);
+  assert.equal(f.git(f.root, 'show', '-s', '--format=%s', 'main'), `[${f.name}] Merge worker/${f.name}`);
+  assert.equal(f.git(f.root, 'rev-parse', 'main^2'), approvedSha);
+  assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
+
+  // Worktree, branch, and sprint were all preserved open for a fresh FINISH.
+  assert.equal(existsSync(place.path), true);
+  assert.equal(f.git(f.root, 'rev-parse', `refs/heads/${place.branch}`), newerSha);
+  assert.equal(f.closeCalls.length, 0);
+  assert.equal(f.state.getLock(), null);
+  assert.ok(f.notifications.some((n) => n.error && n.text.includes('partial merge')));
+});

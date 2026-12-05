@@ -749,13 +749,16 @@ or `WAIT FOR USER` instead, and sends nothing. `Outcome: FINISH` means developme
 reviewed, and every reviewer agrees to merge it into the room's branch (a reviewer who wants you to
 try or inspect it first must use `WAIT FOR USER` instead). When an agreed `FINISH` ends auto dev
 (running or paused) on a sprint with at least 2 enabled discussion agents and unmerged commits on
-its worker branch, agent-room runs the **Close and Merge** path automatically with all of its checks
-and without the two-click dialog, then pushes the room's branch non-interactively (with a 60-second
-time limit, never force-pushing) to its configured upstream or `origin` before writing
-`closing-statement.md`. If the room's branch has moved ahead, it sends the built-in Catch up task
-first (at most 2 automatic attempts per merge); when the merge preview was clean before catch-up and
-the worker records a passing `Tested:` line for the new tips, it continues straight to the merge
-without another vote. If the catch-up had conflicts (even additive ones the worker resolved), tests
+its worker branch, agent-room runs the **Close and Merge** path automatically on that exact
+approved commit with all of its checks and without the two-click dialog, then pushes the room's
+branch non-interactively (with a 60-second time limit, never force-pushing) to its configured
+upstream or `origin` before writing `closing-statement.md`. If newer commits land on the worker
+branch while that merge is running, only the approved commit is merged (and pushed), while the
+worktree, worker branch, and sprint are left open and auto dev pauses for a fresh `FINISH`. If the
+room's branch has moved ahead, it sends the built-in Catch up task first (at most 2 automatic
+attempts per merge); when the merge preview was clean before catch-up, the catch-up produces only
+that single clean merge commit with no extra edits, and the worker records a passing `Tested:` line
+for the new tips, it continues straight to the merge without another vote. If the catch-up had conflicts (even additive ones the worker resolved), tests
 failed, or any merge check blocks, it does not merge and pauses auto dev with the reason shown (the
 board shows `waiting for input`), requiring a fresh agreed `FINISH` after any repair. If there is no
 remote or the push is refused or fails, the merge stays and both the room notice and
