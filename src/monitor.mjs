@@ -159,7 +159,13 @@ async function refreshQuota(ctx, quota) {
   const providers = [...new Set([...ctx.room.agents, ctx.worker].map((a) => a.provider))];
   ctx.screen.quota = quota ? ctx.usage.quotaGauges(quota, providers) : null;
   // When the meter measured these values, and when the room last asked it.
-  ctx.screen.quotaAt = { measured: quota?.last_update ?? null, providers: Object.fromEntries(providers.map((p) => [p, quota?.[p === 'agy' ? 'antigravity' : p]?.updated_at ?? null])), checked: new Date().toISOString() };
+  const failed = Object.fromEntries(providers.filter((p) => quota?.[p === 'agy' ? 'antigravity' : p]?.refreshFailed).map((p) => [p, true]));
+  ctx.screen.quotaAt = {
+    measured: quota?.last_update ?? null,
+    providers: Object.fromEntries(providers.map((p) => [p, quota?.[p === 'agy' ? 'antigravity' : p]?.updated_at ?? null])),
+    ...(Object.keys(failed).length ? { failed } : {}),
+    checked: new Date().toISOString(),
+  };
   toScreen(ctx, { type: 'quota', gauges: ctx.screen.quota, at: ctx.screen.quotaAt });
   return quota;
 }

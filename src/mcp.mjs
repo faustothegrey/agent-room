@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Read-only MCP stdio service for local clients (such as Hermes Agent).
+// MCP stdio service for local clients (such as Hermes Agent).
 // Speaks newline-delimited JSON-RPC 2.0 over stdin/stdout with no external dependencies.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -7,10 +7,15 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+const { parseSayInput } = await import('./screen-events.mjs');
+const { readCheckpoint, closedBoards } = await import('./checkpoints.mjs');
+const { meterTime } = await import('./usage.mjs');
+
 export const DEFAULT_PORT = 5566;
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const DATED = /^\d{4}-\d{2}-\d{2}-/;
 const SERVER_INFO = { name: 'agent-room', version: '0.1.0' };
+const DEFAULT_MESSAGE_LIMIT = 15;
 
 export const roomsFilePath = (home = homedir()) => join(home, '.local', 'state', 'agent-room', 'rooms.json');
 
@@ -37,6 +42,86 @@ export const TOOLS = [
         },
       },
       required: ['root'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'read_board',
+    description: 'Read a board\'s status (working, waiting for the User, or blocked/paused with its reason), recent messages, and session token totals. Reads live state from the running local server when the board is open, or saved state from disk when it is not open.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: {
+          type: 'string',
+          description: 'Path to the room root folder (containing discussions/ or brainstorms/).',
+        },
+        board: {
+          type: 'string',
+          description: 'Board reference: full ref (discussions/<name> or brainstorms/<name>) or bare folder name (refused if ambiguous).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Maximum number of recent messages to return (default 15).',
+        },
+      },
+      required: ['root', 'board'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'open_board',
+    description: 'Open a board on the running local agent-room server. If the board is already open, returns its existing context without opening a duplicate; otherwise opens it in a new context (as Resume does) without closing or switching any other open context.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: {
+          type: 'string',
+          description: 'Path to the room root folder (containing discussions/ or brainstorms/).',
+        },
+        board: {
+          type: 'string',
+          description: 'Board reference: full ref (discussions/<name> or brainstorms/<name>) or bare folder name (refused if ambiguous).',
+        },
+      },
+      required: ['root', 'board'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'send_message',
+    description: 'Send a plain message or /summary to an already-open board on the running local agent-room server (refuses if the board is not open, and refuses every other slash command). If this call times out or returns an error, check with read_board whether the message arrived before sending it again.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: {
+          type: 'string',
+          description: 'Path to the room root folder (containing discussions/ or brainstorms/).',
+        },
+        board: {
+          type: 'string',
+          description: 'Board reference: full ref (discussions/<name> or brainstorms/<name>) or bare folder name (refused if ambiguous).',
+        },
+        text: {
+          type: 'string',
+          description: 'Plain message text or /summary. Every other slash command is refused.',
+        },
+      },
+      required: ['root', 'board', 'text'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'get_usage',
+    description: 'Read the running local server\'s cached subscription quota gauges (never runs a fresh provider probe), showing percent used, time window, and reading age per provider.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -238,6 +323,351 @@ export async function listBoardsTool(args = {}, opts = {}) {
   return textResult(lines.join('\n'));
 }
 
+function resolveRoomRoot(rawRoot, home) {
+  if (typeof rawRoot !== 'string' || !rawRoot.trim()) {
+    return { error: 'Missing required argument: root' };
+  }
+  const resolved = resolve(expandHome(rawRoot.trim(), home));
+  if (!isDirectory(resolved)) {
+    return { error: `Folder does not exist or is not a directory: ${rawRoot}` };
+  }
+  const realRoot = safeRealpath(resolved) ?? resolved;
+  if (!isDirectory(join(realRoot, 'discussions')) && !isDirectory(join(realRoot, 'brainstorms'))) {
+    return { error: `Not a room folder (no discussions/ or brainstorms/ directory): ${realRoot}` };
+  }
+  return { realRoot };
+}
+
+export function resolveBoardRef(realRoot, rawBoard, runningRooms = []) {
+  if (typeof rawBoard !== 'string' || !rawBoard.trim()) {
+    return { error: 'Missing required argument: board' };
+  }
+  const cleaned = rawBoard.trim().replace(/\/+$/, '');
+  if (!cleaned || cleaned.includes('\0') || cleaned.includes('\\') || cleaned.startsWith('/')) {
+    return { error: `Invalid board reference: ${rawBoard}` };
+  }
+  const parts = cleaned.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..')) {
+    return { error: `Invalid board reference: ${rawBoard}` };
+  }
+  const openRefs = new Set(
+    runningRooms
+      .filter((r) => (safeRealpath(r.root) ?? r.root) === realRoot && typeof r.board === 'string')
+      .map((r) => r.board),
+  );
+  if (parts.length === 1) {
+    const name = parts[0];
+    const discRef = `discussions/${name}`;
+    const brainRef = `brainstorms/${name}`;
+    const hasDisc = openRefs.has(discRef) || isDirectory(join(realRoot, discRef));
+    const hasBrain = openRefs.has(brainRef) || isDirectory(join(realRoot, brainRef));
+    if (hasDisc && hasBrain) {
+      return { error: `Board "${name}" is ambiguous: it exists as both ${discRef} and ${brainRef}. Specify the full ref.` };
+    }
+    if (hasDisc) return { ref: discRef, prefix: 'discussions', section: null, name, checkpointKey: name };
+    if (hasBrain) return { ref: brainRef, prefix: 'brainstorms', section: null, name, checkpointKey: brainRef };
+    return { error: `Board not found: ${rawBoard} in ${realRoot}` };
+  }
+  const [prefix] = parts;
+  if ((prefix !== 'discussions' && prefix !== 'brainstorms')
+      || (parts.length !== 2 && !(parts.length === 3 && (parts[1] === 'archive' || parts[1] === 'deferred')))) {
+    return { error: `Invalid board reference "${rawBoard}": use discussions/<name>, brainstorms/<name>, or a bare folder name.` };
+  }
+  const name = parts.at(-1);
+  const section = parts.length === 3 ? parts[1] : null;
+  if (!openRefs.has(cleaned) && !isDirectory(join(realRoot, cleaned))) {
+    return { error: `Board not found: ${rawBoard} in ${realRoot}` };
+  }
+  const checkpointKey = prefix === 'brainstorms' ? `brainstorms/${name}` : name;
+  return { ref: cleaned, prefix, section, name, checkpointKey };
+}
+
+function fmtTokens(n) {
+  const value = Number(n ?? 0);
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
+}
+
+function formatTotalsLines(totals) {
+  if (!totals || !totals.length) return ['  none recorded'];
+  return totals.map((t) => {
+    if (!t.turns) return `  ${t.name}: no turns yet`;
+    const cost = typeof t.cost === 'number' ? ` · $${t.cost.toFixed(2)}` : '';
+    return `  ${t.name}: ${t.turns} turn${t.turns === 1 ? '' : 's'} · ${fmtTokens(t.input)} in (${fmtTokens(t.cached)} cached) · ${fmtTokens(t.output)} out${cost}`;
+  });
+}
+
+function formatMessagesSection(messages, limit) {
+  if (!messages.length) return ['Recent messages: none'];
+  const shown = messages.slice(-limit);
+  const header = shown.length < messages.length
+    ? `Recent messages (last ${shown.length} of ${messages.length}):`
+    : `Recent messages (${shown.length}):`;
+  const lines = [header];
+  for (const m of shown) {
+    const flags = [m.error && 'error', m.pass && 'pass'].filter(Boolean).join(', ');
+    const label = flags ? `${m.speaker} (${flags})` : m.speaker;
+    lines.push(`- ${label}: ${m.text ?? ''}`);
+  }
+  return lines;
+}
+
+function readBoardFromDisk(realRoot, resolved, limit, stateDir) {
+  const saved = readCheckpoint(realRoot, resolved.checkpointKey, stateDir);
+  const validSaved = saved && !saved.invalid ? saved : null;
+  const isClosed = resolved.section !== null || closedBoards(realRoot, stateDir).includes(resolved.name);
+  const statusText = isClosed
+    ? 'not open (closed)'
+    : validSaved && !validSaved.fresh
+      ? 'not open (paused)'
+      : 'not open (not started)';
+  const title = typeof validSaved?.discussion?.title === 'string' ? validSaved.discussion.title : resolved.name;
+  const rawTranscript = Array.isArray(validSaved?.state?.transcript) ? validSaved.state.transcript : [];
+  const messages = rawTranscript
+    .filter((m) => !m.summary)
+    .map((m) => ({
+      speaker: m.outcome
+        ? (m.outcome === 'agreed' ? `Summary — agreed, by ${m.by}` : `Summary — not agreed: the last version, by ${m.by}`)
+        : m.speaker,
+      text: m.text ?? '',
+      error: !!m.error,
+      pass: !!m.pass,
+    }));
+  const totalsObj = validSaved?.totals && typeof validSaved.totals === 'object' ? validSaved.totals : null;
+  const totals = totalsObj
+    ? Object.entries(totalsObj).map(([name, t]) => ({
+        name,
+        turns: t?.turns ?? 0,
+        input: t?.input ?? 0,
+        cached: t?.cached ?? 0,
+        output: t?.output ?? 0,
+        ...(typeof t?.cost === 'number' && { cost: t.cost }),
+      }))
+    : [];
+  const lines = [
+    `Board: ${resolved.ref} (${title})`,
+    `Room: ${realRoot}`,
+    `Status: ${statusText}`,
+    'Session tokens:',
+    ...formatTotalsLines(totals),
+    ...formatMessagesSection(messages, limit),
+  ];
+  if (!messages.length) {
+    const tDir = join(realRoot, resolved.ref, 'transcripts');
+    if (isDirectory(tDir)) {
+      const files = readdirSync(tDir).filter((f) => f.endsWith('.md')).sort();
+      const latest = files.at(-1);
+      if (latest) {
+        const excerpt = readFileSync(join(tDir, latest), 'utf8').trim().slice(-1500);
+        if (excerpt) lines.push(`Latest transcript file (${latest}, tail):`, excerpt);
+      }
+    }
+  }
+  return lines;
+}
+
+export async function readBoardTool(args = {}, opts = {}) {
+  const env = opts.env ?? process.env;
+  let port;
+  try { port = opts.port ?? resolvePort(env); }
+  catch (err) { return textResult(err.message, true); }
+
+  const home = opts.home ?? homedir();
+  const rootRes = resolveRoomRoot(args?.root, home);
+  if (rootRes.error) return textResult(rootRes.error, true);
+  const { realRoot } = rootRes;
+
+  const limit = Number.isInteger(args?.limit) && args.limit >= 1 && args.limit <= 100
+    ? args.limit
+    : DEFAULT_MESSAGE_LIMIT;
+
+  const fetchImpl = opts.fetch ?? fetch;
+  const { reachable, rooms: running } = await fetchRunningRooms(port, fetchImpl);
+  const boardRes = resolveBoardRef(realRoot, args?.board, running);
+  if (boardRes.error) return textResult(boardRes.error, true);
+
+  if (reachable) {
+    const open = running.find((r) => (safeRealpath(r.root) ?? r.root) === realRoot && r.board === boardRes.ref);
+    if (open) {
+      try {
+        const res = await fetchImpl(`http://127.0.0.1:${port}/r/${encodeURIComponent(open.id)}/__board`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) {
+          const msg = await res.text().catch(() => `HTTP ${res.status}`);
+          return textResult(`Could not read open board ${boardRes.ref}: ${msg}`, true);
+        }
+        const data = await res.json();
+        const st = data.status ?? {};
+        const statusLabel = st.state === 'working'
+          ? 'working'
+          : st.state === 'blocked'
+            ? 'blocked/paused'
+            : 'waiting for the User';
+        const statusLine = st.reason ? `${statusLabel} — ${st.reason}` : statusLabel;
+        const lines = [
+          `Board: ${data.board ?? boardRes.ref} (${data.title ?? boardRes.name}) [${data.kind ?? 'board'}, context ${data.id ?? open.id}]`,
+          `Room: ${realRoot}`,
+          `Status: ${statusLine}`,
+          'Session tokens:',
+          ...formatTotalsLines(data.totals ?? []),
+          ...formatMessagesSection(data.messages ?? [], limit),
+        ];
+        return textResult(lines.join('\n'));
+      } catch (err) {
+        return textResult(`Error reading open board ${boardRes.ref} from 127.0.0.1:${port}: ${err.message}`, true);
+      }
+    }
+  }
+
+  const lines = [];
+  if (!reachable) {
+    lines.push(`No agent-room server answered on 127.0.0.1:${port} (live status is unknown; reading saved state from disk).`);
+  }
+  lines.push(...readBoardFromDisk(realRoot, boardRes, limit, opts.stateDir));
+  return textResult(lines.join('\n'));
+}
+
+export async function openBoardTool(args = {}, opts = {}) {
+  const env = opts.env ?? process.env;
+  let port;
+  try { port = opts.port ?? resolvePort(env); }
+  catch (err) { return textResult(err.message, true); }
+
+  const home = opts.home ?? homedir();
+  const rootRes = resolveRoomRoot(args?.root, home);
+  if (rootRes.error) return textResult(rootRes.error, true);
+  const { realRoot } = rootRes;
+
+  const fetchImpl = opts.fetch ?? fetch;
+  const { reachable, rooms: running } = await fetchRunningRooms(port, fetchImpl);
+  if (!reachable) {
+    return textResult(`No agent-room server answered on 127.0.0.1:${port}. Start agent-room first.`, true);
+  }
+
+  const boardRes = resolveBoardRef(realRoot, args?.board, running);
+  if (boardRes.error) return textResult(boardRes.error, true);
+
+  const existing = running.find((r) => (safeRealpath(r.root) ?? r.root) === realRoot && r.board === boardRes.ref);
+  if (existing) {
+    return textResult(`Board ${boardRes.ref} is already open (context ${existing.id}, room ${realRoot}).`);
+  }
+
+  try {
+    const res = await fetchImpl(`http://127.0.0.1:${port}/__open-board`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ root: realRoot, board: boardRes.ref }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => `HTTP ${res.status}`);
+      return textResult(`Could not open ${boardRes.ref}: ${msg}`, true);
+    }
+    const opened = await res.json();
+    const verb = opened.existing ? 'is already open' : 'opened in a new context';
+    return textResult(`Board ${opened.board ?? boardRes.ref} ${verb} (context ${opened.id}, room ${realRoot}).`);
+  } catch (err) {
+    return textResult(`Error opening ${boardRes.ref} on 127.0.0.1:${port}: ${err.message}`, true);
+  }
+}
+
+export async function sendMessageTool(args = {}, opts = {}) {
+  const env = opts.env ?? process.env;
+  let port;
+  try { port = opts.port ?? resolvePort(env); }
+  catch (err) { return textResult(err.message, true); }
+
+  const home = opts.home ?? homedir();
+  const rootRes = resolveRoomRoot(args?.root, home);
+  if (rootRes.error) return textResult(rootRes.error, true);
+  const { realRoot } = rootRes;
+
+  const parsed = parseSayInput(args?.text);
+  if (parsed.empty) {
+    return textResult('Nothing to send.', true);
+  }
+  if (parsed.isCommand && parsed.text !== '/summary') {
+    return textResult(`Refused command "${parsed.command}": send_message only accepts plain messages and /summary.`, true);
+  }
+
+  const fetchImpl = opts.fetch ?? fetch;
+  const { reachable, rooms: running } = await fetchRunningRooms(port, fetchImpl);
+  if (!reachable) {
+    return textResult(`No agent-room server answered on 127.0.0.1:${port}. Start agent-room first.`, true);
+  }
+
+  const boardRes = resolveBoardRef(realRoot, args?.board, running);
+  if (boardRes.error) return textResult(boardRes.error, true);
+
+  const target = running.find((r) => (safeRealpath(r.root) ?? r.root) === realRoot && r.board === boardRes.ref);
+  if (!target) {
+    return textResult(`Board "${boardRes.ref}" is not open in ${realRoot}. Open it with open_board first.`, true);
+  }
+
+  try {
+    const res = await fetchImpl(`http://127.0.0.1:${port}/r/${encodeURIComponent(target.id)}/__say`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: parsed.text }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => `HTTP ${res.status}`);
+      return textResult(`Could not send to ${boardRes.ref}: ${msg}`, true);
+    }
+    const kind = parsed.text === '/summary' ? '/summary' : 'message';
+    return textResult(`Sent ${kind} to ${boardRes.ref} (context ${target.id}).`);
+  } catch (err) {
+    return textResult(`Error sending to ${boardRes.ref} on 127.0.0.1:${port}: ${err.message}. Check read_board before sending again.`, true);
+  }
+}
+
+export async function getUsageTool(opts = {}) {
+  const env = opts.env ?? process.env;
+  let port;
+  try { port = opts.port ?? resolvePort(env); }
+  catch (err) { return textResult(err.message, true); }
+
+  const fetchImpl = opts.fetch ?? fetch;
+  let data;
+  try {
+    const res = await fetchImpl(`http://127.0.0.1:${port}/__usage`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) {
+      return textResult(`Could not read usage from 127.0.0.1:${port}: HTTP ${res.status}`, true);
+    }
+    data = await res.json();
+  } catch {
+    return textResult(`No agent-room server answered on 127.0.0.1:${port}.`, true);
+  }
+
+  const now = opts.now ?? new Date();
+  const providers = Array.isArray(data?.providers) ? data.providers : [];
+  if (!providers.length) {
+    return textResult('Quota usage: unavailable.');
+  }
+  const lines = ['Cached subscription quota (no fresh probe):'];
+  for (const entry of providers) {
+    const gauges = Array.isArray(entry.gauges) ? entry.gauges.filter((g) => typeof g?.used === 'number') : [];
+    if (!gauges.length) {
+      const suffix = entry.lastRefreshFailed ? ' (latest refresh failed)' : '';
+      lines.push(`- ${entry.provider}: unavailable${suffix}`);
+      continue;
+    }
+    const parts = gauges.map((g) => {
+      const prefix = g.group ? `${g.group} ` : '';
+      const reset = g.resets ? `, resets ${g.resets}` : '';
+      return `${prefix}${g.used}% used (${g.label}${reset})`;
+    });
+    const age = entry.measuredAt ? meterTime(entry.measuredAt, now) : '';
+    const agePart = age ? ` — reading ${age}` : '';
+    const failPart = entry.lastRefreshFailed ? ' (last successful reading; latest refresh failed)' : '';
+    lines.push(`- ${entry.provider}: ${parts.join(', ')}${agePart}${failPart}`);
+  }
+  return textResult(lines.join('\n'));
+}
+
 export async function handleMessage(msg, opts = {}) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
@@ -284,6 +714,18 @@ export async function handleMessage(msg, opts = {}) {
     }
     if (name === 'list_boards') {
       return { jsonrpc: '2.0', id, result: await listBoardsTool(args, opts) };
+    }
+    if (name === 'read_board') {
+      return { jsonrpc: '2.0', id, result: await readBoardTool(args, opts) };
+    }
+    if (name === 'open_board') {
+      return { jsonrpc: '2.0', id, result: await openBoardTool(args, opts) };
+    }
+    if (name === 'send_message') {
+      return { jsonrpc: '2.0', id, result: await sendMessageTool(args, opts) };
+    }
+    if (name === 'get_usage') {
+      return { jsonrpc: '2.0', id, result: await getUsageTool(opts) };
     }
     return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
   }

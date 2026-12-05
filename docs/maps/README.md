@@ -61,6 +61,6 @@ Use these links to open each domain's map:
 - [Schedule](Schedule.md) — stores scheduled research tasks, checks prompt health and the quota guard, and requests runs through Boards' narrow interface.
 - [RoomPage](RoomPage.md) — covers both `DocsServer` (server-side HTTP routes, document rendering, SSE) and the browser React shell (`web/`), joined by `contract.d.ts`.
 - [Replication](Replication.md) — captures closed non-workbench boards into an immutable Git store, pairs peers and serves read-only snapshots.
-- [LocalServices](LocalServices.md) — provides three independent local-only services: personal notes, host terminal shell and read-only MCP bridge.
+- [LocalServices](LocalServices.md) — provides three independent local-only services: personal notes, host terminal shell and local MCP bridge.
 
 See [docs/architecture.md](../architecture.md) for the full design and [docs/agent-room-design-guidelines.md](../agent-room-design-guidelines.md) for the mapping rules.

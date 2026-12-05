@@ -374,6 +374,7 @@ function wire(ctx) {
   ctx.screen.replicaOff = ctx.hub?.node && !ctx.node ? replicaOff(ctx) : null;
   if (ctx.replica) wireReplica(ctx); // its peer endpoint works in terminal mode too
   ctx.screen.refreshWorker = () => refreshWorker(ctx).catch(() => {}); // when the Worker tab is shown
+  ctx.screen.boardState = () => boardStateView(ctx);
   if (ctx.noScreen) return;
   // What the User types pauses a running auto dev (as it arrives, not when its turn comes).
   ctx.screen.work = (text, staged) => {
@@ -495,6 +496,141 @@ export function sessionView(ctx) {
   return { agents: ctx.room.agents.map((a) => ({ name: a.name, provider: a.provider, id: id(a, a.name) ?? null })),
     worker: { name: ctx.worker.name, provider: ctx.worker.provider, id: id(ctx.worker, `worker:${ctx.worker.name}`) ?? null } };
 }
+function boardStateView(ctx) {
+  const waiting = waitingState(ctx);
+  const hold = workerHold(ctx);
+  const closing = !!(ctx.shop && ctx.board && !ctx.state.brainstorm && ctx.shop.closing?.has(ctx.board.name));
+  const working = isOngoing(ctx) || !!ctx.screen.working || !!ctx.screen.thinking || !!ctx.screen.busy;
+  let state, reason;
+  if (working) {
+    state = 'working';
+    if (closing) reason = 'Board is closing';
+    else if (ctx.screen.thinking) reason = `${ctx.screen.thinking} is thinking`;
+    else if (ctx.screen.working) reason = `${ctx.screen.working} is working`;
+    else if (hasWorkerTask(ctx)) reason = 'Worker task is running or queued';
+    else if (ctx.busy) reason = 'Discussion round in progress';
+    else reason = 'Command in progress';
+  } else if (ctx.autoDev?.status === 'paused' || ctx.retryFailure?.available || waiting.waitingReason || hold) {
+    state = 'blocked';
+    reason = waiting.waitingReason || hold;
+  } else {
+    state = 'waiting';
+    reason = waiting.waitingForInput
+      ? 'Summary has a next step for your review'
+      : (ctx.screen.status || 'Waiting for the User');
+  }
+  const transcript = (ctx.state?.transcript ?? [])
+    .filter((m) => !m.summary)
+    .map((m) => ({
+      speaker: m.outcome
+        ? (m.outcome === 'agreed' ? `Summary — agreed, by ${m.by}` : `Summary — not agreed: the last version, by ${m.by}`)
+        : m.speaker,
+      text: m.text ?? '',
+      ...(m.error && { error: true }),
+      ...(m.pass && { pass: true }),
+      ...(m.outcome && { outcome: m.outcome }),
+    }));
+  const messages = transcript.length || !ctx.state?.workbench
+    ? transcript
+    : (ctx.screen.workerForPage?.() ?? ctx.screen.worker ?? []).map((m) => ({
+        speaker: m.speaker ?? (m.kind === 'prompt' ? 'User' : 'Worker'),
+        text: m.text ?? '',
+        ...(m.error && { error: true }),
+      }));
+  const agents = [...(ctx.room?.agents ?? []), ...(ctx.worker ? [ctx.worker] : [])];
+  const totals = agents.map((a) => {
+    const t = ctx.totals?.[a.name];
+    return {
+      name: a.name,
+      provider: a.provider,
+      turns: t?.turns ?? 0,
+      input: t?.input ?? 0,
+      cached: t?.cached ?? 0,
+      output: t?.output ?? 0,
+      ...(typeof t?.cost === 'number' && { cost: t.cost }),
+    };
+  });
+  return {
+    id: ctx.id,
+    root: ctx.cwd,
+    board: folderOf(ctx),
+    title: openBoardTitle(ctx),
+    kind: boardKinds.boardKindFromState(ctx.state),
+    status: {
+      state,
+      reason,
+      thinking: ctx.screen.thinking ?? null,
+      working: ctx.screen.working ?? null,
+      busy: !!ctx.busy,
+      workerBusy: hasWorkerTask(ctx),
+      waitingForInput: waiting.waitingForInput,
+      waitingReason: waiting.waitingReason,
+      turnStatus: ctx.screen.status ?? null,
+      autoDev: autoDevView(ctx),
+      workerHold: hold ?? null,
+    },
+    messages,
+    totals,
+  };
+}
+
+function cachedUsageView(hub, rooms) {
+  const known = ['claude', 'codex', 'agy'];
+  const gaugesByProvider = new Map();
+  const measuredByProvider = {};
+  const failedByProvider = {};
+  let measured = null;
+  let checked = null;
+  for (const r of rooms) {
+    const qa = r.screen?.quotaAt;
+    if (qa?.measured && (!measured || qa.measured > measured)) measured = qa.measured;
+    if (qa?.checked && (!checked || qa.checked > checked)) checked = qa.checked;
+    if (qa?.providers) {
+      for (const [p, at] of Object.entries(qa.providers)) {
+        if (at && (!measuredByProvider[p] || at > measuredByProvider[p])) measuredByProvider[p] = at;
+      }
+    }
+    if (qa?.failed) {
+      for (const [p, v] of Object.entries(qa.failed)) {
+        if (v) failedByProvider[p] = true;
+      }
+    }
+    if (Array.isArray(r.screen?.quota)) {
+      for (const g of r.screen.quota) {
+        if (!g?.provider) continue;
+        if (!gaugesByProvider.has(g.provider)) gaugesByProvider.set(g.provider, []);
+        const list = gaugesByProvider.get(g.provider);
+        const key = `${g.group ?? ''}:${g.label}`;
+        if (!list.some((x) => `${x.group ?? ''}:${x.label}` === key)) list.push(g);
+      }
+    }
+  }
+  const cacheVal = hub.quotaCache?.value;
+  if (cacheVal && rooms[0]?.usage?.quotaGauges) {
+    if (cacheVal.last_update && !measured) measured = cacheVal.last_update;
+    for (const p of known) {
+      const block = cacheVal[p === 'agy' ? 'antigravity' : p];
+      if (!measuredByProvider[p] && block?.updated_at) measuredByProvider[p] = block.updated_at;
+      if (block?.refreshFailed) failedByProvider[p] = true;
+      if (!gaugesByProvider.has(p)) {
+        const gs = rooms[0].usage.quotaGauges(cacheVal, [p]);
+        if (gs.length) gaugesByProvider.set(p, gs);
+      }
+    }
+  }
+  const allProviders = [...new Set([...known, ...gaugesByProvider.keys()])];
+  return {
+    measured,
+    checked,
+    providers: allProviders.map((p) => ({
+      provider: p,
+      gauges: gaugesByProvider.get(p) ?? [],
+      measuredAt: measuredByProvider[p] ?? (gaugesByProvider.get(p)?.length ? measured : null),
+      lastRefreshFailed: !!failedByProvider[p],
+    })),
+  };
+}
+
 // Every page of the folder's open discussions: they list each other.
 function showHeader(ctx) {
   for (const c of siblings(ctx)) {
@@ -1332,6 +1468,62 @@ function attentionItems(rooms) {
     return send(200, 'application/json', JSON.stringify({ app: 'agent-room', pid: process.pid, startedAt: hub.startedAt ?? null,
       rooms: rooms.map((r) => ({ id: r.id, root: r.cwd, pages: r.screen.clients.size })) }));
   }
+  if (url.pathname === '/__usage') {
+    if (req.method !== 'GET') {
+      res.writeHead(405, { allow: 'GET' });
+      return res.end();
+    }
+    res.setHeader('cache-control', 'no-store');
+    return send(200, 'application/json', JSON.stringify(cachedUsageView(hub, rooms)));
+  }
+  if (url.pathname === '/__open-board') {
+    if (req.method !== 'POST' || !rooms[0]?.docs.fromOwnPage(req)) {
+      return send(403, 'text/plain; charset=utf-8', 'Refused: only local JSON requests can open a board.');
+    }
+    let raw = '';
+    req.on('data', (d) => { raw += d; if (raw.length > 64_000) req.destroy(); });
+    req.on('end', async () => {
+      let body;
+      try { body = JSON.parse(raw); } catch { return send(400, 'text/plain; charset=utf-8', 'Invalid JSON.'); }
+      const rawRoot = typeof body?.root === 'string' ? body.root.trim() : '';
+      const rawBoard = typeof body?.board === 'string' ? body.board.trim() : '';
+      if (!rawRoot || !rawBoard) return send(400, 'text/plain; charset=utf-8', 'root and board are required.');
+      let realRoot;
+      try { realRoot = realpathSync(rawRoot); } catch { return send(404, 'text/plain; charset=utf-8', `Folder does not exist: ${rawRoot}`); }
+      const base = rooms.find((r) => real(r.cwd) === realRoot);
+      try {
+        if (base) {
+          const { ctx: opened, existing } = await openBoardInNewContext(base, rawBoard);
+          return send(200, 'application/json', JSON.stringify({
+            id: opened.id, root: opened.cwd, board: folderOf(opened), title: openBoardTitle(opened), existing,
+          }));
+        }
+        assertRoomCreation(hub);
+        if (!hub.addRoom) return send(409, 'text/plain; charset=utf-8', 'This server cannot open another room.');
+        const isBrain = rawBoard.startsWith(`${BRAINSTORMS}/`);
+        const resumeArg = rawBoard.startsWith('discussions/') ? rawBoard.slice('discussions/'.length) : rawBoard;
+        if (!isBrain && !boardRef(join(realRoot, 'discussions'), resumeArg)) {
+          return send(404, 'text/plain; charset=utf-8', `No board "${rawBoard}" in ${join(realRoot, 'discussions')}.`);
+        }
+        if (isBrain && !existsSync(join(realRoot, rawBoard))) {
+          return send(404, 'text/plain; charset=utf-8', `No brainstorm "${rawBoard}" in ${realRoot}.`);
+        }
+        const defaults = readDefaults();
+        const { ctx: opened } = await hub.addRoom(realRoot, {
+          agents: defaults ? defaults.agents.map(specFor).join(',') : rooms[0].agentSpecs,
+          worker: defaults ? specFor(defaults.worker) : rooms[0].workerSpec ?? 'claude:Worker',
+          reopen: resumeArg,
+        });
+        if (!opened.board) return send(409, 'text/plain; charset=utf-8', `Could not open ${rawBoard}.`);
+        return send(200, 'application/json', JSON.stringify({
+          id: opened.id, root: opened.cwd, board: folderOf(opened), title: openBoardTitle(opened), existing: false,
+        }));
+      } catch (err) {
+        return send(err.status ?? 500, 'text/plain; charset=utf-8', err.message);
+      }
+    });
+    return;
+  }
   if (url.pathname === '/__next') {
     if (!rooms.length) return send(404, 'text/plain; charset=utf-8', 'This server has no room open.');
     res.writeHead(302, { location: `${roomPath(rooms[0])}__room${url.search}` });
@@ -1573,7 +1765,7 @@ const boards = boardsModule.createBoards({
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
