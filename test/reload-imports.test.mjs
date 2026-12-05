@@ -100,3 +100,46 @@ test('Reload succeeds when unversioned room.mjs in cache lacks appendToTranscrip
   assert.ok(globalThis.__reloadAppendProbe.length >= 2, 'new appendToTranscript was called by reloaded Workshop');
   assert.match(readFileSync(originLog, 'utf8'), /Reloaded report\./);
 });
+
+test('Reload succeeds and /move <sprint> deferred still checks unmerged commits via workerFacts', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'reload-worker-facts-'));
+  t.after(() => {
+    rmSync(`${root}.worker`, { recursive: true, force: true });
+    rmSync(`${root}.workers`, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  });
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]).toString().trim();
+  git(root, 'init', '-q', '-b', 'main');
+  writeFileSync(join(root, 'base.txt'), 'base\n');
+  git(root, 'add', 'base.txt');
+  git(root, 'commit', '-q', '-m', 'init');
+
+  const name = '2026-12-05-reload-defer';
+  mkdirSync(join(root, 'discussions', name), { recursive: true });
+  const cpMod = await import('../src/checkpoints.mjs');
+  cpMod.setClosed(root, name, true);
+
+  // Versioned import simulating /reload of ui.mjs -> boards.mjs + workshop.mjs + lanes.mjs.
+  const reloadedUi = await import(`../src/ui.mjs?v=reload-worker-facts-${Date.now()}`);
+  const place = await reloadedUi.workerPlace(root, name);
+  await reloadedUi.ensureWorktree(place);
+  writeFileSync(join(place.path, 'change.txt'), 'unmerged\n');
+  git(place.path, 'add', 'change.txt');
+  git(place.path, 'commit', '-q', '-m', `[${name}] pending work`);
+  const sha = git(place.path, 'rev-parse', 'HEAD');
+
+  const notes = [];
+  const ctx = {
+    cwd: root,
+    board: null,
+    state: { transcript: [], seen: new Map() },
+    sessions: new Map(),
+    screen: { clients: new Set(), transcript: [], worker: [] },
+    docs: { broadcast: (_screen, ev) => { if (ev.type === 'note') notes.push(ev.text); } },
+    noScreen: true,
+    print: () => {},
+  };
+
+  await reloadedUi.handleLine(`/move ${name} deferred`, ctx);
+  assert.match(notes.at(-1), new RegExp(`${name} can't be deferred: commits on worker/${name} are not merged into main: ${sha}`));
+});

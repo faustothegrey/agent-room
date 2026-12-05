@@ -49,6 +49,8 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
 
   const workshop = {
     lanePlace: (_h, lane) => workerPlace(root, lane ?? null),
+    roomRoot: () => root,
+    leftovers: async () => false,
     currentCloseLock: () => activeLock,
     acquireCloseLock(_h, label) {
       if (activeLock) return { ok: false, holder: activeLock };

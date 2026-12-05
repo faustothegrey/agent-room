@@ -28,7 +28,7 @@ const schedulerModule = await import(`./scheduler.mjs${new URL(import.meta.url).
 const { SCHEDULE_TIME_RE } = schedulerModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
-const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, mainRef, workerGitFacts, worktrees, baseKey, pad, clock, real } = laneModule;
+const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, workerGitFacts, baseKey, pad, clock, real } = laneModule;
 
 export const USAGE = `Usage: agent-room [--agents claude,codex] [--worker claude:Worker] [--cwd DIR] [--port 5566] [--no-screen] [--open] [--reopen NAME] [--dev]
                   [--node NAME [--peer NAME=http://ADDRESS:PORT ...]]
@@ -1542,20 +1542,28 @@ const { refreshQuota, watchMonitor, healthView, checkProviderHealth, showMonitor
 // Board callbacks are rebound with each UI version; running operations keep their original set.
 const boards = boardsModule.createBoards({
   boardKinds, checkpointsStore: checkpointsModule,
+  workerFacts: {
+    unmergedCommits: (...args) => workerFacts.unmergedCommits(...args),
+    laneUnchangedAtCommit: (...args) => workerFacts.laneUnchangedAtCommit(...args),
+    isVerifiedRollbackCommit: (...args) => workerFacts.isVerifiedRollbackCommit(...args),
+    leftBehindState: (...args) => workerFacts.leftBehindState(...args),
+    lanePresence: (...args) => workerFacts.lanePresence(...args),
+    pendingWork: (...args) => workerFacts.pendingWork(...args),
+  },
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule: (...args) => readSchedule(...args), siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker: (...args) => refreshWorker(...args),
-  laneOf: (...args) => laneOf(...args), lanePlace, workerPlace, workerHold: (...args) => workerHold(...args), WORKER_BRANCH,
-  worktreeStatus, worktrees, git, gitOk, labelledCommits, plural, shopOf: (...args) => shopOf(...args),
+  laneOf: (...args) => laneOf(...args), workerHold: (...args) => workerHold(...args),
+  plural, shopOf: (...args) => shopOf(...args),
   laneState: (...args) => laneState(...args), lanesOf: (...args) => lanesOf(...args),
   runningTasks: (...args) => runningTasks(...args), queuedTasks: (...args) => queuedTasks(...args),
   workNote: (...args) => workNote(...args), queueWork: (...args) => queueWork(...args),
-  pump: (...args) => pump(...args), leftovers: (...args) => leftovers(...args),
+  pump: (...args) => pump(...args),
   autoDevInput: (...args) => autoDevInput(...args), cleanupMergedOnClose: (...args) => cleanupMergedOnClose(...args),
   refreshQuota, pushReplica, recoverWorkerOwner: (...args) => recoverWorkerOwner(...args),
   startThinking, stopThinking, setScreenThinking, when, describe,
   writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args), pageOf,
-  mainRef, modelLabel, currentSettings, saveClosed,
+  modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
 const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards } = boards;
@@ -1587,7 +1595,7 @@ const laneActions = laneModule.createLaneActions({
 });
 export const { discardPreview, closeAndDiscard, mergeReadiness, closeMergePreview,
   catchUpWithBranch, closeAndMerge, refreshWorker } = laneActions;
-const { laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested } = laneActions;
+const { laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested, workerFacts } = laneActions;
 
 // Schedule receives only a plain { root, scheduleFile } descriptor and narrow domain interfaces;
 // ui.mjs maps each room descriptor back to its live ctx privately and owns the workshop timer.

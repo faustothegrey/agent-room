@@ -1275,6 +1275,76 @@ async function recordTested(ctx, place, text, owner, label) {
   } catch (err) { workshop.workNote(ctx, `✗ The worker's "Tested:" line was not recorded: ${err.message}.`, true, label, owner); }
 }
 
+// Narrow Boards-facing worker-facts port: reports Git branch, commit and worktree facts
+// without holding board rules or user-facing messages.
+const workerFacts = {
+  async unmergedCommits(ctx, name) {
+    const place = await placeFor(ctx, null);
+    if (place.disabled) return [];
+    const groups = [];
+    const own = await workerPlace(place.root, name);
+    if (!own.disabled && await gitOk(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${own.branch}`)) {
+      const commits = (await git(place.top, 'rev-list', '--reverse', `main..${own.branch}`)).split('\n').filter(Boolean);
+      if (commits.length) groups.push({ branch: own.branch, commits });
+    }
+    if (await gitOk(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${WORKER_BRANCH}`)) {
+      const commits = (await labelledCommits(place.top, `main..${WORKER_BRANCH}`))
+        .filter((c) => c.origin === name)
+        .map((c) => c.id);
+      if (commits.length) groups.push({ branch: WORKER_BRANCH, commits });
+    }
+    return groups;
+  },
+  async laneUnchangedAtCommit(ctx, name, commit) {
+    const place = await placeFor(ctx, name);
+    if (place.disabled || await workshop.leftovers(ctx, place) !== false) return false;
+    return await git(place.path, 'rev-parse', 'HEAD') === commit;
+  },
+  async isVerifiedRollbackCommit(ctx, name, commit) {
+    const place = await placeFor(ctx, name);
+    if (place.disabled || await workshop.leftovers(ctx, place) !== false) return false;
+    const body = await git(place.path, 'show', '-s', '--format=%B', commit).catch(() => '');
+    return await git(place.path, 'rev-parse', 'HEAD') === commit &&
+      body.startsWith(`[${name}] rollback`) &&
+      body.split('\n').includes(`Agent-Room-Rollback-Origin: ${name}`);
+  },
+  async leftBehindState(ctx, name, { lane = null, before = null, place = null } = {}) {
+    let s = null;
+    try {
+      place ??= await placeFor(ctx, lane ?? null);
+      if (!place.disabled) s = await worktreeStatus(place);
+    } catch {}
+    if (!s) return { status: null, commits: null };
+    const status = { exists: !!s.exists, dirty: !!s.treeDirty };
+    let commits = null;
+    if (before && status.exists && !status.dirty) {
+      try {
+        commits = (await labelledCommits(place.path, `${before}..HEAD`))
+          .filter((c) => c.origin === name)
+          .map(({ id, files }) => ({ id, files }));
+      } catch { commits = null; }
+    }
+    return { status, commits };
+  },
+  async lanePresence(ctx, name) {
+    const own = await workerPlace(workshop.roomRoot(ctx), name);
+    if (own.disabled) return { hasBranch: false, hasWorktree: false, branch: null, path: null };
+    const hasBranch = await gitOk(own.top, 'rev-parse', '--verify', '-q', `refs/heads/${own.branch}`);
+    const realPath = real(own.path);
+    const hasWorktree = existsSync(own.path) || (await worktrees(own.top)).some((w) => w.path === realPath || w.branch === own.branch);
+    return { hasBranch, hasWorktree, branch: own.branch, path: own.path };
+  },
+  async pendingWork(ctx, name) {
+    const place = await placeFor(ctx, name);
+    if (place.disabled) return null;
+    const s = await worktreeStatus(place);
+    if (!s.exists) return null;
+    const main = await mainRef(place.top);
+    const ahead = Number(await git(place.top, 'rev-list', '--count', `${main}..${place.branch}`));
+    return { branch: place.branch, ahead, dirty: !!s.treeDirty, path: place.path };
+  },
+};
+
 return { discardPreview, closeAndDiscard, mergeReadiness, closeMergePreview, catchUpWithBranch,
-  closeAndMerge, refreshWorker, laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested };
+  closeAndMerge, refreshWorker, laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested, workerFacts };
 }

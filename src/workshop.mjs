@@ -1009,6 +1009,8 @@ function waitingAttention(ctx, waiting) {
 // exposing shop or siblings to lanes.mjs.
 const laneActionsWorkshop = {
   lanePlace: (ctx, lane) => lanePlace(ctx, lane),
+  roomRoot: (ctx) => boards.boardFacts(ctx).root,
+  leftovers: (ctx, place) => leftovers(ctx, place),
   currentCloseLock: (ctx) => shopOf(ctx).merging ?? null,
   acquireCloseLock(ctx, label) {
     const shop = shopOf(ctx);

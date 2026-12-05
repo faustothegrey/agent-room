@@ -6,14 +6,14 @@ import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
 export function createBoards({
-  boardKinds, checkpointsStore,
+  boardKinds, checkpointsStore, workerFacts,
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule, siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
-  toScreen, showHeader, runRound, refreshWorker, laneOf, lanePlace, workerPlace, workerHold, WORKER_BRANCH,
-  worktreeStatus, worktrees, git, gitOk, labelledCommits, plural, shopOf, laneState, lanesOf, runningTasks, queuedTasks,
-  workNote, queueWork, pump, leftovers, autoDevInput, cleanupMergedOnClose, refreshQuota, pushReplica,
+  toScreen, showHeader, runRound, refreshWorker, laneOf, workerHold,
+  plural, shopOf, laneState, lanesOf, runningTasks, queuedTasks,
+  workNote, queueWork, pump, autoDevInput, cleanupMergedOnClose, refreshQuota, pushReplica,
   recoverWorkerOwner, startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
-  broadcastSchedule, pageOf, mainRef, modelLabel, currentSettings, saveClosed,
+  broadcastSchedule, pageOf, modelLabel, currentSettings, saveClosed,
 }) {
 const SECTIONS = ['archive', 'deferred'];
 const DATED = /^\d{4}-\d{2}-\d{2}-/;
@@ -223,20 +223,12 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
   if (target === 'archive' && shop.rollbacks?.has(d.name) && !rollbackConfirmed)
     return note(ctx, '✗ Review the rollback report and use its explicit archive confirmation; the sprint has not been archived.', true), null;
   if (target === 'deferred') {
-    // Its own branch: any commit not in main. worker/main (shared before lanes): its labelled ones.
-    const place = await lanePlace(ctx, null);
-    if (!place.disabled) {
-      try {
-        const own = await workerPlace(ctx.cwd, d.name);
-        if (!own.disabled && await gitOk(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${own.branch}`)) {
-          const pending = (await git(place.top, 'rev-list', '--reverse', `main..${own.branch}`)).split('\n').filter(Boolean);
-          if (pending.length) return note(ctx, `✗ ${d.name} can't be deferred: commits on ${own.branch} are not merged into main: ${pending.join(', ')}.`, true), null;
-        }
-        if (await gitOk(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${WORKER_BRANCH}`)) {
-          const pending = (await labelledCommits(place.top, `main..${WORKER_BRANCH}`)).filter((c) => c.origin === d.name);
-          if (pending.length) return note(ctx, `✗ ${d.name} can't be deferred: commits on worker/main are not merged into main: ${pending.map((c) => c.id).join(', ')}.`, true), null;
-        }
-      } catch (err) { return note(ctx, `✗ Can't check unmerged commits: ${err.message}`, true), null; }
+    let unmerged;
+    try { unmerged = await workerFacts.unmergedCommits(ctx, d.name); }
+    catch (err) { return note(ctx, `✗ Can't check unmerged commits: ${err.message}`, true), null; }
+    if (unmerged.length) {
+      const { branch, commits } = unmerged[0];
+      return note(ctx, `✗ ${d.name} can't be deferred: commits on ${branch} are not merged into main: ${commits.join(', ')}.`, true), null;
     }
   }
   if (shop.writing?.has(from)) return note(ctx, `✗ A worker task is still writing to ${d.name}; try again when it finishes.`, true), null;
@@ -355,8 +347,7 @@ async function confirmRollbackArchive(ctx, ref) {
     return note(ctx, '✗ Wait for this sprint\'s worker queue to be idle before confirming archive.', true);
   shop.confirming = true;
   try {
-    const place = await lanePlace(ctx, d.name); // the discussion's own lane, where its rollback ran
-    if (place.disabled || await leftovers(ctx, place) !== false || await git(place.path, 'rev-parse', 'HEAD') !== rollback.commit)
+    if (!await workerFacts.laneUnchangedAtCommit(ctx, d.name, rollback.commit))
       return note(ctx, '✗ The worker state changed since the rollback report. Resolve it and request a fresh rollback report before archiving.', true);
     if (await moveBoard(ctx, ref, 'archive', { rollbackConfirmed: true })) {
       shop.rollbacks.delete(d.name);
@@ -370,15 +361,9 @@ async function rollbackReport(ctx, rollback, entry, left = null) {
   rollback.status = 'needs review';
   rollback.commit = null;
   const match = /^Rollback ready: ([0-9a-f]{40,64})$/.exec(entry.text.trim().split('\n').at(-1));
-  const place = await lanePlace(ctx, rollback.name);
-  if (!entry.error && match && await leftovers(ctx, place) === false) {
-    const dir = place.path, id = match[1];
-    const body = await git(dir, 'show', '-s', '--format=%B', id).catch(() => '');
-    if (await git(dir, 'rev-parse', 'HEAD') === id && body.startsWith(`[${rollback.name}] rollback`) &&
-        body.split('\n').includes(`Agent-Room-Rollback-Origin: ${rollback.name}`)) {
-      rollback.commit = id;
-      rollback.status = 'ready';
-    }
+  if (!entry.error && match && await workerFacts.isVerifiedRollbackCommit(ctx, rollback.name, match[1])) {
+    rollback.commit = match[1];
+    rollback.status = 'ready';
   }
   // It is a report, not a new round: the User decides whether to archive.
   // In its own discussion: the one in use, or, left meanwhile, that session's transcript.
@@ -677,23 +662,21 @@ const firstLine = (text) => { const l = String(text).trim().split('\n')[0]; retu
 // stopped it (Stop now) rather than Restart, Quit or a crash; `preparing`: before its worker started.
 async function leftBehind(ctx, name, r, { stopped = false, preparing = false, place = null } = {}) {
   const what = `[${name}] "${firstLine(r.task)}" (started ${clock(r.at)})`;
-  let s = null;
-  try { place ??= await lanePlace(ctx, r.lane ?? null); if (!place.disabled) s = await worktreeStatus(place); } catch {}
-  const found = !s ? 'it could not be inspected' : !s.exists ? 'it does not exist' : s.treeDirty ? 'it has uncommitted edits' : 'it is clean';
-  let commits = null;
-  if (r.before && s?.exists && !s.treeDirty) {
-    try { commits = (await labelledCommits(place.path, `${r.before}..HEAD`)).filter((c) => c.origin === name); } catch { commits = null; }
-  }
+  let inspected = { status: null, commits: null };
+  try { inspected = await workerFacts.leftBehindState(ctx, name, { lane: r.lane ?? null, before: r.before ?? null, place }); } catch {}
+  const s = inspected?.status ?? null;
+  const commits = inspected?.commits ?? null;
+  const found = !s ? 'it could not be inspected' : !s.exists ? 'it does not exist' : s.dirty ? 'it has uncommitted edits' : 'it is clean';
   if (stopped) {
     if (preparing || !r.before) return `Result unknown: ${what} was stopped by the User while its worktree was being prepared; its worker never started. Check the worktree (${found}).`;
-    if (!s?.exists || (!s.treeDirty && !commits)) return `Result unknown: ${what} was stopped by the User. Check the worktree (${found}).`;
-    if (s.treeDirty) return `Stopped by the User: ${what} left uncommitted edits in the worktree. Ask the worker to finish and commit them, or to abandon them.`;
+    if (!s?.exists || (!s.dirty && !commits)) return `Result unknown: ${what} was stopped by the User. Check the worktree (${found}).`;
+    if (s.dirty) return `Stopped by the User: ${what} left uncommitted edits in the worktree. Ask the worker to finish and commit them, or to abandon them.`;
     if (commits.length) return `Stopped by the User after committing: ${what}: ${commits.map((c) => `${c.id.slice(0, 7)} (${c.files.join(', ') || 'no files changed'})`).join(' · ')}. Its reply was lost. Ask the worker to check whether the task is complete.`;
     return `Stopped by the User: ${what} left no commits or edits in the worktree. It may still have written notes elsewhere, such as the sprint's folder. Send it again if still wanted.`;
   }
   if (!r.before) return `Result unknown: ${what} was interrupted before its starting point was recorded. Check the worktree (${found}).`;
-  if (!s?.exists || (!s.treeDirty && !commits)) return `Result unknown: ${what} was interrupted by Restart, Quit or a crash. Check the worktree (${found}).`;
-  if (s.treeDirty) return `Interrupted by Restart, Quit or a crash: ${what} left uncommitted edits in the worktree. Ask the worker to finish and commit them, or to abandon them.`;
+  if (!s?.exists || (!s.dirty && !commits)) return `Result unknown: ${what} was interrupted by Restart, Quit or a crash. Check the worktree (${found}).`;
+  if (s.dirty) return `Interrupted by Restart, Quit or a crash: ${what} left uncommitted edits in the worktree. Ask the worker to finish and commit them, or to abandon them.`;
   if (commits.length) return `Interrupted after committing: ${what}: ${commits.map((c) => `${c.id.slice(0, 7)} (${c.files.join(', ') || 'no files changed'})`).join(' · ')}. Its reply was lost. Ask the worker to check whether the task is complete.`;
   return `Interrupted: ${what} left no commits or edits in the worktree. It may still have written notes elsewhere, such as the sprint's folder. Send it again if still wanted.`;
 }
@@ -1467,19 +1450,15 @@ async function deleteResearch(ctx, ref) {
   const before = refusal();
   if (before) return note(ctx, before, true);
   if (!noWorker) {
-    const own = await workerPlace(ctx.cwd, d.name);
-    if (!own.disabled) {
-      try {
-        const hasBranch = await gitOk(own.top, 'rev-parse', '--verify', '-q', `refs/heads/${own.branch}`);
-        const realPath = existsSync(own.path) ? realpathSync(own.path) : own.path;
-        const hasWorktree = existsSync(own.path) || (await worktrees(own.top)).some((w) => w.path === realPath || w.branch === own.branch);
-        if (hasBranch || hasWorktree) {
-          const what = hasBranch && hasWorktree ? `worker branch ${own.branch} and worktree` : hasBranch ? `worker branch ${own.branch}` : `worker worktree (${own.path})`;
-          return note(ctx, `✗ ${d.name} still has a ${what}: make it active (and resume it) to use Close and Merge or Close and Discard first. Nothing was deleted.`, true);
-        }
-      } catch (err) {
-        return note(ctx, `✗ Can't check worker state for ${d.name}: ${err.message}. Nothing was deleted.`, true);
-      }
+    let presence;
+    try { presence = await workerFacts.lanePresence(ctx, d.name); }
+    catch (err) {
+      return note(ctx, `✗ Can't check worker state for ${d.name}: ${err.message}. Nothing was deleted.`, true);
+    }
+    const { hasBranch, hasWorktree, branch, path } = presence;
+    if (hasBranch || hasWorktree) {
+      const what = hasBranch && hasWorktree ? `worker branch ${branch} and worktree` : hasBranch ? `worker branch ${branch}` : `worker worktree (${path})`;
+      return note(ctx, `✗ ${d.name} still has a ${what}: make it active (and resume it) to use Close and Merge or Close and Discard first. Nothing was deleted.`, true);
     }
     const after = refusal();
     if (after) return note(ctx, after, true);
@@ -1782,16 +1761,10 @@ async function closingContext(ctx, d) {
 }
 
 async function pendingWorkLine(ctx, name) {
-  const place = await lanePlace(ctx, name);
-  if (place.disabled) return null;
-  const s = await worktreeStatus(place);
-  if (!s.exists) return null;
-  const main = await mainRef(place.top);
-  const ahead = Number(await git(place.top, 'rev-list', '--count', `${main}..${place.branch}`));
-  const dirty = !!s.treeDirty;
-  if (!ahead && !dirty) return null;
+  const pending = await workerFacts.pendingWork(ctx, name);
+  if (!pending || (!pending.ahead && !pending.dirty)) return null;
   const where = ctx.node || hostname();
-  return `Worker work pending on ${where}: \`${place.branch}\`, ${plural(ahead, 'commit')} not in main, uncommitted edits: ${dirty ? 'yes' : 'no'}, worktree \`${place.path}\`.`;
+  return `Worker work pending on ${where}: \`${pending.branch}\`, ${plural(pending.ahead, 'commit')} not in main, uncommitted edits: ${pending.dirty ? 'yes' : 'no'}, worktree \`${pending.path}\`.`;
 }
 
 async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } = {}) {
