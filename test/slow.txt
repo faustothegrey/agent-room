@@ -118,3 +118,10 @@ createLaneActions: Catch up, Close and Merge, and refreshWorker work through opa
 research board: .research marker, briefing, researching instructions on creation/Resume/Start fresh/Schedule, 6 laps, no auto-summary, no worker, Close and Delete
 Reload succeeds when unversioned room.mjs in cache lacks appendToTranscript and reloaded Workshop uses the new appendToTranscript
 lanes workerFacts reports real Git facts and propagates git failures without swallowing them
+pushBranch & closeAndMerge(push: true): pushes to local bare remote, or reports push pending without remote
+auto-merge: agreed FINISH with 2+ agents merges and pushes to local bare remote (including clean catch-up)
+auto-merge: 1 enabled discussion agent does not auto-merge on agreed FINISH
+auto-merge: blocked merge readiness pauses auto dev with reason and shows waiting for input
+auto-merge: catch-up with conflict (even additive conflict resolved by worker) pauses auto dev without merging
+auto-merge: push failure keeps the local merge and reports Merged locally; push pending in notice and closing-statement.md
+auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attempt catch-up cap stops looping
