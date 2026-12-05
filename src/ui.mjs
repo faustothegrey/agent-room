@@ -1075,7 +1075,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     workNotice(ctx);
     const openingIndex = ctx.state.transcript.length;
     const roundRes = await ctx.room.round(line, { speaker, beforeLap,
-      onLapStart(lap) { if (ctx.state.research && ctx.board) recordResearchLap(ctx, lap); },
+      onLapStart(lap) { if (boardKinds.boardKindFromState(ctx.state) === 'research' && ctx.board) recordResearchLap(ctx, lap); },
       onTurnStart(agent) {
         if (!started) onFirstTurn?.();
         started = Date.now();

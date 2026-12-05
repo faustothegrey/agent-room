@@ -38,18 +38,19 @@ One Node process serves several rooms, one per folder. Its source modules:
 | Module | Role |
 |---|---|
 | `src/cli.mjs` | Arguments, the server's rooms, each room's input queue, Reload, Restart, Quit room, Shutdown. Never reloaded. |
-| `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure. |
+| `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure, closing statements and transcript append. |
 | `src/ui.mjs` | Room setup, command routing and screen coordination. |
 | `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, rulebooks, worker/agent/summary/schedule/replication flags, creation, conversions and browser eligibility). |
 | `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing, and session capture/restore; reloaded with the room. |
 | `src/checkpoints.mjs` | Local checkpoint and closed-board storage under `~/.local/state/agent-room/paused/`; reloaded with the room. |
-| `src/scheduler.mjs` | Research schedule storage, quota guard, execution and workshop timer. |
+| `src/scheduler.mjs` | Research schedule storage, quota guard and scheduled run execution (the per-workshop timer lives in `src/ui.mjs`). |
 | `src/monitor.mjs` | Quota, provider and process monitoring, health and prompt tests. |
 | `src/workshop.mjs` | Worker queues, recovery and task execution, workbench instructions, auto dev and summary checks; reloaded with the room. |
 | `src/lanes.mjs` | Worker worktrees, Git snapshots, merge/discard/catch-up actions, worker information, test reports and branch diagrams; reloaded with the room. |
 | `src/agents.mjs` | Provider adapters (Claude, Codex, agy): one CLI process per turn, launch flags, sessions, usage parsing, the record of running programs. |
 | `src/docs.mjs` | Reloadable facade for screen and document routes and live events. |
 | `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-files.mjs`, `src/docs-next.mjs` | Room endpoints, document viewer and file serving, and built page assets. |
+| `src/screen-events.mjs`, `src/contract.d.ts` | Live SSE event helpers, room/message view shaping and the browser–server TypeScript contract. |
 | `web/` | React and TypeScript room page, styles and component tests; Vite builds it into `web/dist/`. |
 | `src/host-shell.mjs` | The Terminal pane's shell (this computer only). |
 | `src/replicate.mjs` | Optional replication of boards to peer servers (`--node`, `--peer`). |
@@ -288,7 +289,7 @@ exactly one action for the User. An instruction for the worker is kept until the
 it was sent, replaced or withdrawn, quoted word for word when it is the Next step (in a
 sprint, its full text is also kept in the sprint's `pending-instructions.md`).
 
-While auto dev runs, `autoDevTask` in `src/ui.mjs` adds a last line: `Outcome: SEND`,
+While auto dev runs, `autoDevTask` in `src/workshop.mjs` adds a last line: `Outcome: SEND`,
 `Outcome: FINISH` or `Outcome: WAIT FOR USER`. While it is paused, `pausedTask` allows only
 `FINISH` or `WAIT FOR USER`.
 
@@ -297,8 +298,8 @@ While auto dev runs, `autoDevTask` in `src/ui.mjs` adds a last line: `Outcome: S
 - `PASS` (`isPass()` in `src/room.mjs`) for acceptance;
 - the instruction under the **Next step** heading, either in `Send to the Worker: "…"` or as
   one contiguous `>` block quote after a line holding only `Send to the Worker:`, its `>`
-  prefixes removed (`summaryInstruction()` in `src/ui.mjs`);
-- the summary's last line, `Outcome: …` (`summaryOutcome()` in `src/ui.mjs`).
+  prefixes removed (`summaryInstruction()` in `src/workshop.mjs`);
+- the summary's last line, `Outcome: …` (`summaryOutcome()` in `src/workshop.mjs`).
 
 **What happens on failure.**
 
