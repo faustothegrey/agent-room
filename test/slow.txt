@@ -131,3 +131,4 @@ closeAndMerge: merges only expectedBranchHead and keeps worktree, branch, and sp
 mcp open_board opens in a new context without disturbing other boards, and calling twice leaves one context
 Reload succeeds and /move <sprint> deferred still checks unmerged commits via workerFacts
 schedule HTTP endpoints: create task on disk, reject workbench board, and disable linked recurring task on /convert
+mcp send_message targets only the named open board, refuses unopened boards, and enforces /__say command parsing
