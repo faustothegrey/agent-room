@@ -117,3 +117,4 @@ createLaneActions: Close and Discard previews, detects changes, saves discard re
 createLaneActions: Catch up, Close and Merge, and refreshWorker work through opaque handle and narrow ports
 research board: .research marker, briefing, researching instructions on creation/Resume/Start fresh/Schedule, 6 laps, no auto-summary, no worker, Close and Delete
 Reload succeeds when unversioned room.mjs in cache lacks appendToTranscript and reloaded Workshop uses the new appendToTranscript
+lanes workerFacts reports real Git facts and propagates git failures without swallowing them
