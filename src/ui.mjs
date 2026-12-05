@@ -28,7 +28,7 @@ const schedulerModule = await import(`./scheduler.mjs${new URL(import.meta.url).
 const { SCHEDULE_TIME_RE } = schedulerModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
-const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, workerGitFacts, baseKey, pad, clock, real } = laneModule;
+const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, workerGitFacts, checkMergeTreeClean, baseKey, pad, clock, real } = laneModule;
 
 export const USAGE = `Usage: agent-room [--agents claude,codex] [--worker claude:Worker] [--cwd DIR] [--port 5566] [--no-screen] [--open] [--reopen NAME] [--dev]
                   [--node NAME [--peer NAME=http://ADDRESS:PORT ...]]
@@ -925,6 +925,7 @@ export async function handleLine(line, ctx, staged) {
   if (remove) return remove[1].startsWith(`${BRAINSTORMS}/`) ? deleteBrainstorm(ctx, remove[1]) : deleteResearch(ctx, remove[1]);
   if (line === '/autodev') return startAutoDev(ctx);
   if (line === AUTO_DEV_REPORT) return autoDevReport(ctx);
+  if (line === AUTO_DEV_MERGE) return autoDevMerge(ctx);
   if (line === AUTO_DEV_FAILURE) {
     const failure = ctx.workerFailures?.shift();
     if (failure && failure.owner === ownerOf(ctx)) { ctx.state.transcript.push(failure.message); showHeader(ctx); }
@@ -939,8 +940,9 @@ export async function handleLine(line, ctx, staged) {
   if (line === '/summary') {
     if (!boardKinds.allowsManualSummary(boardKinds.boardKindFromState(ctx.state))) return note(ctx, '✗ Summaries are not used on a workbench.', true);
     ctx.agentsStarted = true;
+    const beforeBoard = ctx.board;
     await runSummary(ctx);
-    captureRound(ctx);
+    if (ctx.board === beforeBoard) captureRound(ctx);
     return;
   }
   if (line === '/restart') return note(ctx, '/restart is for the browser screen; in the terminal, /quit and start the room again.');
@@ -1046,12 +1048,16 @@ async function runSummary(ctx, auto = false, extra) {
   }
   if (status === 'empty' && !auto) note(ctx, 'Nothing to summarize yet.');
   if (status === 'failed') note(ctx, 'The summary stopped because a turn failed.', true);
-  if (paused && ctx.autoDev === paused && paused.status === 'paused' && status === 'agreed' && summaryOutcome(result.text) === 'FINISH') finishAutoDev(ctx, paused);
+  const finishPaused = !!(paused && ctx.autoDev === paused && paused.status === 'paused' && status === 'agreed' && summaryOutcome(result.text) === 'FINISH');
   const secs = Math.round((Date.now() - t0) / 1000);
   const parts = [`${auto ? 'auto-summary' : 'summary'} ${status === 'failed' ? 'stopped' : status}`, `${turns} agent turn${turns === 1 ? '' : 's'}`, `${secs}s`, ctx.usage.formatUsage(used)];
   refreshQuota(ctx).catch(() => {});
   out(ctx, dim(`── your turn · ${parts.filter(Boolean).join(' · ')} ──`));
   toScreen(ctx, { type: 'turn', text: `your turn · ${parts.filter(Boolean).join(' · ')}` });
+  if (finishPaused) {
+    captureRound(ctx);
+    await finishAutoDev(ctx, paused);
+  }
   return status;
 }
 
@@ -1132,9 +1138,10 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     if (boardKinds.allowsAutoSummary(boardKinds.boardKindFromState(ctx.state)) && (spoke || deciding) && !ending.endsWith('failed') && !stoppedReason) {
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
+      const beforeBoard = ctx.board;
       const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined);
-      captureRound(ctx);
-      if (deciding) decide(ctx, run, summary);
+      if (ctx.board === beforeBoard) captureRound(ctx);
+      if (deciding) await decide(ctx, run, summary);
       return { ending, stoppedReason, failedError, turns, spoke };
     }
     out(ctx, dim(`── your turn · ${parts.filter(Boolean).join(' · ')} ──`));
@@ -1579,13 +1586,15 @@ const workshop = workshopModule.createWorkshop({
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),
   worktreeFingerprint: (...args) => worktreeFingerprint(...args), recordTested: (...args) => recordTested(...args),
+  checkMergeTreeClean, mergeReadiness: (...args) => mergeReadiness(...args),
+  catchUpWithBranch: (...args) => catchUpWithBranch(...args), closeAndMerge: (...args) => closeAndMerge(...args),
 });
 export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, stopWorker,
   AUTO_DEV_CYCLES, summaryInstruction, summaryOutcome, summarySteps, summaryHasNextStep, checkSummary,
   retryWork, BRAINSTORM_NO_WORK, queueWork } = workshop;
 const { newShop, shopOf, laneState, lanesOf, runningTasks, queuedTasks, visibleWorker, toShop, leftovers,
-  pump, dropTask, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, autoDevTask, pausedTask, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, decide, workNotice,
+  pump, dropTask, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, autoDevOffer, autoDevView,
+  startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
   sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop } = workshop;
 
 // Lane actions receive only the narrow Boards and Workshop ports; ctx is opaque inside lanes.mjs.

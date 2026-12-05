@@ -2426,13 +2426,13 @@ test('auto dev: while paused, any agreed summary ending in Outcome: FINISH finis
   await settle();
   assert.deepEqual([ctx.autoDev.status, ctx.autoDev.cycle, got.length], ['paused', 1, 1]);
   // The running run's summary already used the two definitions.
-  assert.match(drafts().at(-1), /FINISH: development is complete and reviewed; only the User's merge, Reload or live trial may remain\. WAIT FOR USER: the User must answer or act before development can continue\./);
+  assert.match(drafts().at(-1), /FINISH: development is complete, reviewed, and every reviewer agrees to merge it into the room's branch; a reviewer who wants the User to try or inspect it first must use WAIT FOR USER instead\. WAIT FOR USER: the User must answer or act before development can continue\./);
 
   await handleLine('/summary', ctx); // WAIT FOR USER: still paused
   const asked = drafts().at(-1);
   assert.match(asked, /Auto dev is paused \(the discussion waits for you \(WAIT FOR USER\)\): this summary sends nothing to the Worker\./);
   assert.match(asked, /End the summary with one last line: Outcome: FINISH or Outcome: WAIT FOR USER\./);
-  assert.match(asked, /FINISH: development is complete and reviewed/);
+  assert.match(asked, /FINISH: development is complete, reviewed, and every reviewer agrees to merge it into the room's branch/);
   assert.doesNotMatch(asked, /Outcome: SEND/);
   await handleLine('/summary', ctx); // says SEND anyway: nothing is sent
   await settle();
@@ -8824,4 +8824,280 @@ test('attention reports scheduled outcomes once and links to the room after the 
   assert.deepEqual(stopped.map((item) => item.kind), ['scheduled-failed']);
   assert.match(stopped[0].text, /quota guard/);
   assert.notEqual(stopped[0].id, failed[0].id);
+});
+
+// ── Auto-merge on agreed FINISH ──
+async function autoMergeRoom(t, { summaries, worker, agents = null, withBareRemote = true, disableSecondAgent = false } = {}) {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const ctx = await freshSession([], async () => ({ title: 'AutoMerge' }));
+  ctx.id = 'r1';
+  ctx.key = ctx.cwd;
+  ctx.hub = { rooms: new Map([[ctx.key, ctx]]) };
+  if (agents) ctx.room.agents = agents;
+  if (disableSecondAgent && ctx.room.agents.length >= 2) ctx.state.disabledAgents = [ctx.room.agents[1].name];
+  await gitRoom(ctx.cwd);
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]).toString().trim();
+
+  let bare = null;
+  if (withBareRemote) {
+    bare = mkdtempSync(join(tmpdir(), 'agent-room-bare-'));
+    t.after(() => rmSync(bare, { recursive: true, force: true }));
+    git(bare, 'init', '--bare', '-q', '-b', 'main');
+    git(ctx.cwd, 'remote', 'add', 'origin', bare);
+    git(ctx.cwd, 'push', '-q', '-u', 'origin', 'main');
+  }
+
+  for (const a of ctx.room.agents) a.turn = async (p) => {
+    if (/asked for a summary of the discussion/.test(p)) return summaries.shift() ?? 'PASS';
+    return 'PASS';
+  };
+  const got = [];
+  ctx.worker.turn = async (p) => {
+    got.push(p);
+    return worker(p, { ctx, tree: ctx.workerDir.path, git, bare });
+  };
+  ctx.closingAgent = () => ({ name: 'W', turn: async () => 'Closing statement for auto-merge sprint. See pending-instructions.md.' });
+  const queued = [];
+  ctx.say = (line) => queued.push(line);
+  ctx.notes = [];
+  ctx.docs = { ...ctx.docs, broadcast: (_screen, ev) => { if (ev.type === 'note') ctx.notes.push(ev.text); } };
+  const settle = async () => {
+    for (;;) {
+      await ctx.workQueue;
+      if (!queued.length) return;
+      await handleLine(queued.shift(), ctx);
+    }
+  };
+  await handleLine('plan it', ctx);
+  await handleLine('/summary', ctx);
+  return { ctx, got, settle, git, bare };
+}
+
+test('auto-merge: agreed FINISH with 2+ agents merges and pushes to local bare remote (including clean catch-up)', async (t) => {
+  const { existsSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { ctx, got, settle, git, bare } = await autoMergeRoom(t, {
+    summaries: [summaryWith('Implement feature'), '**Agreed**\n- complete and reviewed\n\nOutcome: FINISH'],
+    worker: async (p, { ctx: c, tree }) => {
+      if (p.includes('Catch up with main:')) {
+        git(tree, 'merge', '--no-ff', '-m', `[${c.board.name}] catch up with main`, 'main');
+        return `Caught up cleanly.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests passed`;
+      }
+      writeFileSync(`${tree}/feat.txt`, 'hello\n');
+      git(tree, 'add', 'feat.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] add feature`);
+      // Move main ahead cleanly while worker worked so auto-merge must catch up once automatically.
+      const mainBefore = git(c.cwd, 'rev-parse', 'main');
+      const branchHead = git(tree, 'rev-parse', 'HEAD');
+      writeFileSync(`${c.cwd}/other.txt`, 'main change\n');
+      git(c.cwd, 'add', 'other.txt');
+      git(c.cwd, 'commit', '-q', '-m', 'other sprint merged');
+      return `Done.\nDocs: none needed, because test.\nTested: ${branchHead} with main ${mainBefore}: tests passed`;
+    },
+  });
+  const name = ctx.board.name;
+  const dir = ctx.board.dir;
+  await handleLine('/autodev', ctx);
+  await settle();
+
+  // Catch-up ran once automatically and merged without another vote.
+  assert.equal(got.length, 2);
+  assert.match(got[1], /Catch up with main:/);
+  assert.ok(ctx.notes.some((n) => n.includes('Auto-merge: catching up') && n.includes('attempt 1 of 2')));
+  const mergeSha = git(ctx.cwd, 'rev-parse', '--short=7', 'main');
+  assert.equal(git(ctx.cwd, 'show', '-s', '--format=%s', 'main'), `[${name}] Merge worker/${name}`);
+  assert.equal(existsSync(`${ctx.cwd}/feat.txt`), true);
+  // Pushed to local bare remote!
+  assert.equal(git(bare, 'rev-parse', 'main'), git(ctx.cwd, 'rev-parse', 'main'));
+  assert.ok(ctx.notes.some((n) => n.includes(`Merged ${name} into main as ${mergeSha} and pushed to origin/main.`)));
+  assert.ok(ctx.screen.room.closedBoards.includes(name));
+  const stmt = readFileSync(`${dir}/closing-statement.md`, 'utf8');
+  assert.ok(stmt.includes(`Worker work merged into \`main\` as \`${mergeSha}\` and pushed to \`origin/main\`.`));
+});
+
+test('auto-merge: 1 enabled discussion agent does not auto-merge on agreed FINISH', async (t) => {
+  const { existsSync, writeFileSync } = await import('node:fs');
+  const { ctx, settle, git, bare } = await autoMergeRoom(t, {
+    disableSecondAgent: true,
+    summaries: [summaryWith('Solo feature'), '**Agreed**\n- done\n\nOutcome: FINISH'],
+    worker: async (_p, { ctx: c, tree }) => {
+      writeFileSync(`${tree}/solo.txt`, 'solo\n');
+      git(tree, 'add', 'solo.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] solo`);
+      return `Done.\nDocs: none needed, because test.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests passed`;
+    },
+  });
+  const name = ctx.board.name;
+  const mainBefore = git(ctx.cwd, 'rev-parse', 'main');
+  await handleLine('/autodev', ctx);
+  await settle();
+
+  assert.equal(ctx.autoDev.status, 'finished');
+  assert.equal(git(ctx.cwd, 'rev-parse', 'main'), mainBefore, 'main must not move with only 1 enabled agent');
+  assert.equal(git(bare, 'rev-parse', 'main'), mainBefore, 'remote must not move with only 1 enabled agent');
+  assert.equal(existsSync(`${ctx.cwd}/solo.txt`), false);
+  assert.ok(!ctx.screen.room.closedBoards.includes(name));
+  assert.equal(ctx.notes.at(-1), `Auto dev finished. Review and merge worker/${name} yourself.`);
+});
+
+test('auto-merge: blocked merge readiness pauses auto dev with reason and shows waiting for input', async (t) => {
+  const { writeFileSync } = await import('node:fs');
+  const { ctx, settle, git } = await autoMergeRoom(t, {
+    summaries: [summaryWith('Untested feature'), '**Agreed**\n- done\n\nOutcome: FINISH'],
+    worker: async (_p, { ctx: c, tree }) => {
+      writeFileSync(`${tree}/untested.txt`, 'x\n');
+      git(tree, 'add', 'untested.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] untested`);
+      // Intentionally report tests failed so mergeReadiness blocks.
+      return `Done.\nDocs: none needed, because test.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests failed`;
+    },
+  });
+  const name = ctx.board.name;
+  const mainBefore = git(ctx.cwd, 'rev-parse', 'main');
+  await handleLine('/autodev', ctx);
+  await settle();
+
+  assert.equal(ctx.autoDev.status, 'paused');
+  assert.match(ctx.autoDev.reason, /auto-merge blocked:.*test report failed/i);
+  const entry = ctx.screen.room.open.find((o) => o.current);
+  assert.equal(entry.waitingForInput, true);
+  assert.match(entry.waitingReason, /test report failed/i);
+  assert.equal(git(ctx.cwd, 'rev-parse', 'main'), mainBefore);
+  assert.ok(!ctx.screen.room.closedBoards.includes(name));
+});
+
+test('auto-merge: catch-up with conflict (even additive conflict resolved by worker) pauses auto dev without merging', async (t) => {
+  const { writeFileSync } = await import('node:fs');
+  const { ctx, got, settle, git } = await autoMergeRoom(t, {
+    summaries: [summaryWith('Edit shared file'), '**Agreed**\n- done\n\nOutcome: FINISH'],
+    worker: async (p, { ctx: c, tree }) => {
+      if (p.includes('Catch up with main:')) {
+        // Simulate resolving an additive conflict and passing tests.
+        try { git(tree, 'merge', 'main'); } catch {}
+        writeFileSync(`${tree}/shared.txt`, 'base\nmain-line\nworker-line\n');
+        git(tree, 'add', 'shared.txt');
+        git(tree, 'commit', '-q', '-m', `[${c.board.name}] catch up with main`);
+        return `Resolved additive conflict.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests passed`;
+      }
+      writeFileSync(`${tree}/shared.txt`, 'base\nworker-line\n');
+      git(tree, 'add', 'shared.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] edit shared`);
+      const mainBefore = git(c.cwd, 'rev-parse', 'main');
+      const branchHead = git(tree, 'rev-parse', 'HEAD');
+      // Create a conflicting commit on main.
+      writeFileSync(`${c.cwd}/shared.txt`, 'base\nmain-line\n');
+      git(c.cwd, 'add', 'shared.txt');
+      git(c.cwd, 'commit', '-q', '-m', 'main edit shared');
+      return `Done.\nDocs: none needed, because test.\nTested: ${branchHead} with main ${mainBefore}: tests passed`;
+    },
+  });
+  const name = ctx.board.name;
+  await handleLine('/autodev', ctx);
+  await settle();
+
+  assert.equal(got.length, 2);
+  assert.equal(ctx.autoDev.status, 'paused');
+  assert.match(ctx.autoDev.reason, /catch-up had conflicts \(shared\.txt\)/);
+  const entry = ctx.screen.room.open.find((o) => o.current);
+  assert.equal(entry.waitingForInput, true);
+  assert.match(entry.waitingReason, /catch-up had conflicts/);
+  assert.ok(!ctx.screen.room.closedBoards.includes(name));
+  assert.notEqual(git(ctx.cwd, 'show', '-s', '--format=%s', 'main'), `[${name}] Merge worker/${name}`);
+});
+
+test('auto-merge: push failure keeps the local merge and reports Merged locally; push pending in notice and closing-statement.md', async (t) => {
+  const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { ctx, settle, git, bare } = await autoMergeRoom(t, {
+    summaries: [summaryWith('Add local merge feature'), '**Agreed**\n- ready\n\nOutcome: FINISH'],
+    worker: async (_p, { ctx: c, tree }) => {
+      writeFileSync(`${tree}/pushed.txt`, 'ok\n');
+      git(tree, 'add', 'pushed.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] add pushed`);
+      return `Done.\nDocs: none needed, because test.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests passed`;
+    },
+  });
+
+  // Advance the bare remote from a separate clone so non-force push from ctx.cwd is rejected!
+  const other = mkdtempSync(join(tmpdir(), 'agent-room-other-'));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  git(other, 'clone', '-q', bare, '.');
+  writeFileSync(join(other, 'remote-ahead.txt'), 'ahead\n');
+  git(other, 'add', 'remote-ahead.txt');
+  git(other, 'commit', '-q', '-m', 'remote moved ahead');
+  git(other, 'push', '-q', 'origin', 'main');
+  const remoteHeadBefore = git(bare, 'rev-parse', 'main');
+
+  const name = ctx.board.name;
+  const dir = ctx.board.dir;
+  await handleLine('/autodev', ctx);
+  await settle();
+
+  // Local merge succeeded and stayed; remote was NOT force-pushed.
+  const mergeSha = git(ctx.cwd, 'rev-parse', '--short=7', 'main');
+  assert.equal(git(ctx.cwd, 'show', '-s', '--format=%s', 'main'), `[${name}] Merge worker/${name}`);
+  assert.equal(existsSync(`${ctx.cwd}/pushed.txt`), true);
+  assert.equal(git(bare, 'rev-parse', 'main'), remoteHeadBefore, 'must never force-push');
+  assert.ok(ctx.screen.room.closedBoards.includes(name));
+  assert.ok(ctx.notes.some((n) => n.includes(`Merged ${name} into main as ${mergeSha}. Merged locally; push pending:`)));
+  const stmt = readFileSync(`${dir}/closing-statement.md`, 'utf8');
+  assert.match(stmt, new RegExp(`Worker work merged into \`main\` as \`${mergeSha}\`\\. Merged locally; push pending:`));
+});
+
+test('auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attempt catch-up cap stops looping', async (t) => {
+  const { existsSync, writeFileSync } = await import('node:fs');
+  // 1. Paused auto dev -> /summary agrees on FINISH -> auto-merges and pushes.
+  const pausedRun = await autoMergeRoom(t, {
+    summaries: [summaryWith('Build paused feature'), '**Agreed**\n- pause for user\n\nOutcome: WAIT FOR USER', '**Agreed**\n- ready to merge\n\nOutcome: FINISH'],
+    worker: async (_p, { ctx: c, tree, git }) => {
+      writeFileSync(`${tree}/paused-feat.txt`, 'ok\n');
+      git(tree, 'add', 'paused-feat.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] paused feat`);
+      return `Done.\nDocs: none needed, because test.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests passed`;
+    },
+  });
+  const pausedName = pausedRun.ctx.board.name;
+  await handleLine('/autodev', pausedRun.ctx);
+  await pausedRun.settle();
+  assert.equal(pausedRun.ctx.autoDev.status, 'paused');
+  await handleLine('/summary', pausedRun.ctx);
+  await pausedRun.settle();
+  assert.equal(existsSync(`${pausedRun.ctx.cwd}/paused-feat.txt`), true);
+  assert.equal(pausedRun.git(pausedRun.bare, 'rev-parse', 'main'), pausedRun.git(pausedRun.ctx.cwd, 'rev-parse', 'main'));
+  assert.ok(pausedRun.ctx.screen.room.closedBoards.includes(pausedName));
+
+  // 2. Main moves on every catch-up -> stops after 2 automatic catch-up attempts.
+  let mainMoves = 0;
+  const capped = await autoMergeRoom(t, {
+    summaries: [summaryWith('Capped feature'), '**Agreed**\n- done\n\nOutcome: FINISH'],
+    worker: async (p, { ctx: c, tree, git }) => {
+      if (p.includes('Catch up with main:')) {
+        git(tree, 'merge', '--no-ff', '-m', `[${c.board.name}] catch up`, 'main');
+        const branchHead = git(tree, 'rev-parse', 'HEAD');
+        const mainAtMerge = git(c.cwd, 'rev-parse', 'main');
+        // Move main ahead again so the next check still sees behind > 0.
+        writeFileSync(`${c.cwd}/move-${++mainMoves}.txt`, `${mainMoves}\n`);
+        git(c.cwd, 'add', `move-${mainMoves}.txt`);
+        git(c.cwd, 'commit', '-q', '-m', `main move ${mainMoves}`);
+        return `Caught up.\nTested: ${branchHead} with main ${mainAtMerge}: tests passed`;
+      }
+      writeFileSync(`${tree}/cap.txt`, 'cap\n');
+      git(tree, 'add', 'cap.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] cap`);
+      const mainBefore = git(c.cwd, 'rev-parse', 'main');
+      const branchHead = git(tree, 'rev-parse', 'HEAD');
+      writeFileSync(`${c.cwd}/move-${++mainMoves}.txt`, `${mainMoves}\n`);
+      git(c.cwd, 'add', `move-${mainMoves}.txt`);
+      git(c.cwd, 'commit', '-q', '-m', `main move ${mainMoves}`);
+      return `Done.\nDocs: none needed, because test.\nTested: ${branchHead} with main ${mainBefore}: tests passed`;
+    },
+  });
+  await handleLine('/autodev', capped.ctx);
+  await capped.settle();
+  assert.equal(capped.got.length, 3, 'initial task + at most 2 catch-up attempts');
+  assert.equal(capped.ctx.autoDev.status, 'paused');
+  assert.match(capped.ctx.autoDev.reason, /2 automatic catch-up attempts/);
 });

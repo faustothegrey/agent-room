@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createLaneActions, ensureWorktree, workerPlace } from '../src/lanes.mjs';
+import { createLaneActions, ensureWorktree, pushBranch, workerPlace } from '../src/lanes.mjs';
 
 function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lanes-unit-'));
@@ -172,4 +172,38 @@ test('createLaneActions: Catch up, Close and Merge, and refreshWorker work throu
   assert.equal(f.closeCalls.length, 1);
   assert.match(f.closeCalls[0].opts.extraLine, /Worker work merged into `main`/);
   assert.equal(f.state.getLock(), null);
+});
+
+test('pushBranch & closeAndMerge(push: true): pushes to local bare remote, or reports push pending without remote', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-05-push' });
+  const place = await workerPlace(f.root, f.name);
+  await ensureWorktree(place);
+  writeFileSync(join(place.path, 'p.txt'), 'ok\n');
+  f.git(place.path, 'add', 'p.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] work`);
+  const branchSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${branchSha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  // With no remote configured: pushBranch reports no remote configured, and closeAndMerge keeps merge + push pending.
+  const noRemote = await pushBranch(f.root, 'main');
+  assert.equal(noRemote.ok, false);
+  assert.match(noRemote.reason, /no remote configured/);
+
+  const merged = await f.actions.closeAndMerge(f.handle, f.name, null, { skipSnapshot: true, push: true });
+  assert.equal(merged.ok, true);
+  assert.equal(merged.pushed, false);
+  assert.match(merged.pushError, /no remote configured/);
+  assert.match(f.closeCalls[0].opts.extraLine, /Merged locally; push pending: no remote configured/);
+  assert.ok(f.notifications.some((n) => n.text.includes('Merged locally; push pending: no remote configured')));
+
+  // Adding a local bare remote lets pushBranch succeed cleanly.
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  const pushed = await pushBranch(f.root, 'main');
+  assert.equal(pushed.ok, true);
+  assert.equal(pushed.target, 'origin/main');
+  assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
 });

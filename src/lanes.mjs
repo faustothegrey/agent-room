@@ -522,6 +522,16 @@ export const hasMergeTree = () => (mergeTreeGit ??= git(tmpdir(), 'version').the
 }, () => false));
 // The preview changes no branch, worktree or index; it does write unreferenced Git objects (the
 // merged tree), which Git's own cleanup (gc) removes in time. Not shown with an older Git.
+export async function checkMergeTreeClean(top, left, right) {
+  if (!await hasMergeTree()) return { clean: false, tree: null, files: [], error: 'Git 2.38+ is required to verify a clean merge preview' };
+  const r = await gitStatus(top, 'merge-tree', '--write-tree', '--name-only', '--no-messages', left, right);
+  if (r.code === 0) return { clean: true, tree: r.out.split('\n')[0].trim(), files: [], error: null };
+  if (r.code === 1) {
+    const files = [...new Set(r.out.split('\n').slice(1).filter(Boolean))];
+    return { clean: false, tree: null, files, error: null };
+  }
+  return { clean: false, tree: null, files: [], error: r.err || `git exited with ${r.code}` };
+}
 export async function mergePreview(place, main) {
   if (!await hasMergeTree()) return null;
   const advice = `Merge preview of ${place.branch} into ${main} (advice only: it can go stale, and a clean merge doesn't prove the combined code works)`;
@@ -532,6 +542,42 @@ export async function mergePreview(place, main) {
     return { line: `${advice}: would conflict in ${files.join(', ') || 'files Git did not name'}.`, brief: files.length ? `would conflict in ${plural(files.length, 'file')}` : 'would conflict' };
   }
   return { line: `${advice}: it could not be computed (${r.err || `git exited with ${r.code}`}).`, brief: 'merge preview failed' };
+}
+
+// Non-interactive, never-force push of `branch` to its configured upstream or `origin`, with a time limit.
+export async function pushBranch(top, branch, { timeoutMs = 60_000 } = {}) {
+  let remote = await git(top, 'config', '--get', `branch.${branch}.remote`).catch(() => '');
+  let refspec = `refs/heads/${branch}`;
+  let target;
+  if (remote) {
+    const mergeRef = (await git(top, 'config', '--get', `branch.${branch}.merge`).catch(() => '')).replace(/^\+/, '');
+    if (mergeRef) {
+      refspec = `refs/heads/${branch}:${mergeRef}`;
+      target = `${remote}/${mergeRef.replace(/^refs\/heads\//, '')}`;
+    } else {
+      target = `${remote}/${branch}`;
+    }
+  } else if (await gitOk(top, 'remote', 'get-url', 'origin')) {
+    remote = 'origin';
+    refspec = `refs/heads/${branch}:refs/heads/${branch}`;
+    target = `origin/${branch}`;
+  } else {
+    return { ok: false, target: null, reason: 'no remote configured' };
+  }
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_SSH_COMMAND: 'ssh -o BatchMode=yes',
+  };
+  return new Promise((done) => {
+    execFile('git', ['-C', top, 'push', remote, refspec], { maxBuffer: 1 << 22, timeout: timeoutMs, env }, (err, _out, errOut) => {
+      if (!err) return done({ ok: true, target, reason: null });
+      const reason = err.killed
+        ? `git push timed out after ${Math.round(timeoutMs / 1000)}s`
+        : String(errOut || err.message).trim().replace(/\s+/g, ' ');
+      done({ ok: false, target, reason: reason || 'git push failed' });
+    });
+  });
 }
 
 
@@ -1028,7 +1074,7 @@ async function closeMergePreview(ctx, name) {
   return { ok: true, preview: info.preview };
 }
 
-async function catchUpWithBranch(ctx, name) {
+async function catchUpWithBranch(ctx, name, { onDone = null } = {}) {
   const d = boards.resolveSprint(ctx, name);
   if (!d) throw new Error(`No sprint "${name}".`);
   const opened = boards.openBoardHandle(ctx, d.name);
@@ -1043,18 +1089,18 @@ async function catchUpWithBranch(ctx, name) {
   }
   const target = state.targetBranch;
   const text = `Catch up with ${target}: merge ${target} into ${place.branch} with a normal merge (git merge ${target}). Label any merge commit "[${d.name}] catch up with ${target}". If it clashes, only if every conflict is purely additive (both sides only added independent lines or blocks with no overlapping edits or deletions), resolve it by keeping both additions, stage and commit the merge with the same label, and note what you resolved; for any other conflict, do not force it: leave the state intact and report the conflict. After a successful merge, run the project's tests (npm test, if it has them), report their real output, and end your reply with the line "Tested: <full commit ID of ${place.branch}> with ${target} <full commit ID of ${target}>: tests passed" (or "tests failed"). Never merge into ${target} or push.`;
-  workshop.queueCatchUp(opened, text);
+  workshop.queueCatchUp(opened, text, onDone ? { onDone } : undefined);
   return { ok: true, targetBranch: target };
 }
 
-async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null } = {}) {
+async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSnapshot = false, push = false, pushTimeoutMs } = {}) {
   const lockLabel = `Close and Merge for ${name}`;
   const lock = workshop.acquireCloseLock(ctx, lockLabel);
   if (!lock.ok) throw new Error(`Cannot Close and Merge ${name}: ${lock.holder} is already in progress in this room.`);
   try {
     const info = await inspectCloseMerge(ctx, name, { selfLock: lockLabel });
     if (info.catchUp) return { catchUp: true, targetBranch: info.state.targetBranch, behind: info.state.behind, message: info.message };
-    if (!snapshot || info.preview.snapshot !== snapshot) {
+    if (!skipSnapshot && (!snapshot || info.preview.snapshot !== snapshot)) {
       return { changed: true, preview: info.preview };
     }
     const { d, place, state } = info;
@@ -1120,15 +1166,33 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null } = {}) 
     done.push('cleared lane hold and worker session');
     await refreshWorker(ctx).catch(() => {});
 
-    // 5. Close discussion with closing-statement line.
-    const mergeLine = `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`.`;
+    // 5. Push room branch if requested (before closing-statement.md is written).
+    let pushRes = null;
+    if (push) {
+      pushRes = await pushBranch(place.top, targetBranch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+      done.push(pushRes.ok ? `pushed ${targetBranch} to ${pushRes.target}` : `push pending (${pushRes.reason})`);
+    }
+
+    // 6. Close discussion with closing-statement line.
+    const mergeLine = !pushRes
+      ? `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`.`
+      : pushRes.ok
+        ? `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\` and pushed to \`${pushRes.target}\`.`
+        : `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`. Merged locally; push pending: ${pushRes.reason}`;
     try {
       await boards.closeBoard(ctx, d.name, { extraLine: mergeLine, rethrow: true });
     } catch (err) {
       failAfterMerge('close sprint', err, ['sprint not closed']);
     }
+    if (pushRes) {
+      if (pushRes.ok) workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit} and pushed to ${pushRes.target}.`);
+      else workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit}. Merged locally; push pending: ${pushRes.reason}`, true);
+    }
     if (restart.length) workshop.notify(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
-    return { ok: true, mergeCommit, targetBranch, restart };
+    return {
+      ok: true, mergeCommit, targetBranch, restart,
+      ...(pushRes && { pushed: pushRes.ok, pushTarget: pushRes.target, pushError: pushRes.reason }),
+    };
   } finally {
     lock.release();
   }
