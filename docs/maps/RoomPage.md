@@ -33,6 +33,6 @@ flowchart LR
 
 ## What remains hard to draw cleanly
 
-- `docs-files.mjs` still combines file listing, Markdown diffing, CSV formula evaluation, chart/diagram handling and reviewed-versions storage in one module.
+- `docs-files.mjs` still combines file listing, Markdown diffing, CSV formula evaluation, chart/diagram handling and reviewed-versions storage in one module. Its `boardDirs` helper lists dated folders under `discussions/` (including `archive/` and `deferred/`) without filtering by kind, and intentionally stays separate from `boards.mjs`'s `listedBoards` (which includes brainstorms and classifies rows for eligibility).
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · Details in [docs/architecture.md](../architecture.md).

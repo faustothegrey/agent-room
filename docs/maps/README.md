@@ -11,7 +11,7 @@ flowchart LR
     Providers["Providers<br/>Runs CLIs, usage & health"]
     Schedule["Schedule<br/>Timed research & quota guard"]
     LaneActions["LaneActions<br/>Merge, discard, catch-up & workerInfo"]
-    subgraph Core["Shared ctx & callbacks (remaining tangle)"]
+    subgraph Core["Shared ctx & callbacks (Boards ↔ Workshop)"]
       Boards["Boards<br/>Kind policy, lifecycle & checkpoints"]
       Worker["Worker<br/>Queues, auto dev & holds"]
     end

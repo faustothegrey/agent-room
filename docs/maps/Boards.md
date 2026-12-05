@@ -39,6 +39,7 @@ flowchart LR
 ## Boundaries & what remains hard to draw
 
 - **Lap limits boundary:** per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) stay in `src/room.mjs` (`Conversation`) for now.
-- `boards.mjs` still combines lifecycle, conversions, rollback and research lap stats in one factory and shares mutable `ctx` and callback bags with the remaining parts of `workshop.mjs` outside the narrow ports (`ownerOf`, `originLabel`, `seat.board`, workbench sends). `listedBoards` also scans the same board folders as `docs-files.mjs`'s `boardDirs`.
+- `boards.mjs` still combines lifecycle, conversions, rollback and research lap stats in one factory and shares mutable `ctx` and callback bags with the remaining parts of `workshop.mjs` outside the narrow ports (`ownerOf`, `originLabel`, `seat.board`, workbench sends).
+- **`listedBoards` vs `docs-files.mjs`'s `boardDirs` (kept separate):** `boards.mjs`'s `listedBoards` includes brainstorms alongside `discussions/` boards and classifies every row by kind (`board-kinds.mjs`) for policy and action eligibility, whereas `docs-files.mjs`'s `boardDirs` lists dated folders under `discussions/` (including `archive/` and `deferred/`) without filtering by kind. They serve different jobs and intentionally stay separate.
 
 Use the links below to navigate: [Top map](README.md) · [Checkpoints](Checkpoints.md) · [Schedule](Schedule.md) · [Worker](Worker.md) · [Conversation](Conversation.md) · Details in [docs/architecture.md](../architecture.md).
