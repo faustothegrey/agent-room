@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createLaneActions, ensureWorktree, pushBranch, workerPlace } from '../src/lanes.mjs';
+import { createLaneActions, ensureWorktree, git, gitRaw, gitStatus, hasMergeTree, pushBranch, workerPlace } from '../src/lanes.mjs';
 
 function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lanes-unit-'));
@@ -284,4 +284,37 @@ test('closeAndMerge: merges only expectedBranchHead and keeps worktree, branch, 
   assert.equal(f.closeCalls.length, 0);
   assert.equal(f.state.getLock(), null);
   assert.ok(f.notifications.some((n) => n.error && n.text.includes('partial merge')));
+});
+
+test('gitRaw preserves leading whitespace/trailing delimiters and gitStatus reports merge-tree conflict exit 1', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-05-git-helpers' });
+
+  // gitRaw preserves leading space and trailing NUL/newline; git trims them.
+  writeFileSync(join(f.root, 'base.txt'), 'modified\n');
+  assert.equal(await gitRaw(f.root, 'status', '--porcelain', '-z'), ' M base.txt\0');
+  assert.equal(await gitRaw(f.root, 'status', '--porcelain'), ' M base.txt\n');
+  assert.equal(await git(f.root, 'status', '--porcelain'), 'M base.txt');
+
+  // Synchronous argument validation errors still reject.
+  await assert.rejects(() => gitStatus('a\0b', 'status'), { code: 'ERR_INVALID_ARG_VALUE' });
+  await assert.rejects(() => git('a\0b', 'status'), { code: 'ERR_INVALID_ARG_VALUE' });
+  await assert.rejects(() => gitRaw('a\0b', 'status'), { code: 'ERR_INVALID_ARG_VALUE' });
+
+  await t.test('gitStatus reports merge-tree conflict exit 1', async (st) => {
+    if (!await hasMergeTree()) {
+      st.skip('Git 2.38+ with merge-tree --write-tree required');
+      return;
+    }
+    f.git(f.root, 'checkout', '--', 'base.txt');
+    f.git(f.root, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(f.root, 'base.txt'), 'side\n');
+    f.git(f.root, 'commit', '-q', '-am', 'side change');
+    f.git(f.root, 'checkout', '-q', 'main');
+    writeFileSync(join(f.root, 'base.txt'), 'main\n');
+    f.git(f.root, 'commit', '-q', '-am', 'main change');
+
+    const conflict = await gitStatus(f.root, 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'main', 'side');
+    assert.equal(conflict.code, 1);
+    assert.ok(conflict.out.split('\n').slice(1).includes('base.txt'));
+  });
 });
