@@ -5,8 +5,28 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdir
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-export const git = (dir, ...args) => new Promise((done, fail) => execFile('git', ['-C', dir, ...args], { maxBuffer: 1 << 22 },
-  (err, out, errOut) => (err ? fail(new Error(`git ${args[0]}: ${(errOut || err.message).trim()}`)) : done(out.trim()))));
+const runGit = (dir, args, maxBuffer = 1 << 22) => new Promise((done) => {
+  execFile('git', ['-C', dir, ...args], { maxBuffer }, (error, stdout, stderr) => done({ error, stdout, stderr }));
+});
+export const git = async (dir, ...args) => {
+  const { error, stdout, stderr } = await runGit(dir, args, 1 << 22);
+  if (error) throw new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`);
+  return stdout.trim();
+};
+export const gitRaw = async (dir, ...args) => {
+  const { error, stdout, stderr } = await runGit(dir, args, 1 << 24);
+  if (error) throw new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`);
+  return stdout;
+};
+// Git's exit status as well as its output (git merge-tree exits 1 for a conflict).
+export const gitStatus = async (dir, ...args) => {
+  const { error, stdout, stderr } = await runGit(dir, args, 1 << 22);
+  return {
+    code: error ? (typeof error.code === 'number' ? error.code : -1) : 0,
+    out: stdout.trim(),
+    err: String(stderr ?? '').trim(),
+  };
+};
 export const gitOk = (dir, ...args) => git(dir, ...args).then(() => true, () => false);
 export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -211,8 +231,6 @@ export function worktreeOperation(privateDir) {
   if (existsSync(join(privateDir, 'REVERT_HEAD')) || existsSync(join(privateDir, 'sequencer'))) return 'revert';
   return null;
 }
-export const gitRaw = (dir, ...args) => new Promise((done, fail) => execFile('git', ['-C', dir, ...args], { maxBuffer: 1 << 24 },
-  (err, out, errOut) => (err ? fail(new Error(`git ${args[0]}: ${(errOut || err.message).trim()}`)) : done(out))));
 
 export async function labelledCommits(dir, range) {
   const lines = (await git(dir, 'log', '--reverse', '--format=%H %s', range)).split('\n');
@@ -512,9 +530,6 @@ export async function workerGitFacts(place, { before, mainAtStart, askedCatchUp 
   return { before, mainAtStart, mainNow, head, askedCatchUp, mergePending, mainInHead, mainMoved, ownCommits };
 }
 
-// Git's exit status as well as its output (git merge-tree exits 1 for a conflict).
-export const gitStatus = (dir, ...args) => new Promise((done) => execFile('git', ['-C', dir, ...args], { maxBuffer: 1 << 22 },
-  (err, out, errOut) => done({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, out: out.trim(), err: String(errOut ?? '').trim() })));
 let mergeTreeGit = null; // whether this Git has `merge-tree --write-tree` (2.38 or newer), asked once
 export const hasMergeTree = () => (mergeTreeGit ??= git(tmpdir(), 'version').then((v) => {
   const [, major, minor] = /(\d+)\.(\d+)/.exec(v) ?? [];
