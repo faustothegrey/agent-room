@@ -126,3 +126,4 @@ auto-merge: catch-up with conflict (even additive conflict resolved by worker) p
 auto-merge: push failure keeps the local merge and reports Merged locally; push pending in notice and closing-statement.md
 auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attempt catch-up cap stops looping
 auto-merge: clean catch-up with extra edit in merge commit or separate commit on top pauses instead of merging
+change tracking (1, 2, 5, 7): multi-edit diff, Mark reviewed saves shown version, survives restart, stale version refused, path/origin checked
