@@ -127,3 +127,4 @@ auto-merge: push failure keeps the local merge and reports Merged locally; push 
 auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attempt catch-up cap stops looping
 auto-merge: clean catch-up with extra edit in merge commit or separate commit on top pauses instead of merging
 change tracking (1, 2, 5, 7): multi-edit diff, Mark reviewed saves shown version, survives restart, stale version refused, path/origin checked
+closeAndMerge: merges only expectedBranchHead and keeps worktree, branch, and sprint open if branch moves during merge
