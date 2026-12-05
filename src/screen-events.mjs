@@ -1,5 +1,20 @@
 // @ts-check
 
+/**
+ * Shared input parser for /__say and MCP send_message: trims the text and
+ * identifies whether it is a slash command (leading '/' after trimming).
+ * @param {unknown} text
+ * @returns {{ empty: boolean, text: string, isCommand: boolean, command: string | null }}
+ */
+export function parseSayInput(text) {
+  if (typeof text !== 'string') return { empty: true, text: '', isCommand: false, command: null };
+  const trimmed = text.trim();
+  if (!trimmed) return { empty: true, text: '', isCommand: false, command: null };
+  const isCommand = trimmed.startsWith('/');
+  const command = isCommand ? trimmed.split(/\s+/, 1)[0] : null;
+  return { empty: false, text: trimmed, isCommand, command };
+}
+
 /** @param {{parse(text: string): string}} md @param {() => string} page @param {(screen: import("./contract.d.ts").Screen) => string | null} webVersion */
 export function createScreenEvents(md, page, webVersion) {
 // A transcript entry as the page shows it: the text rendered as Markdown. Summary turns are

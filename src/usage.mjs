@@ -193,11 +193,18 @@ export function claudeStreamQuota(reading) {
 }
 // Puts a provider's new reading in the cache: a successful one replaces the entry unless that holds
 // a newer successful reading (so an older ~/.claude.json can't overwrite a turn's); a failed one
-// only fills an empty entry.
+// only fills an empty entry, and marks an existing successful reading as having a failed refresh.
 function storeQuota(cache, key, result) {
   const value = { ...cache.value, last_update: stamp(Date.now()) }, old = value[key];
   const newer = () => !old?.ok || !((parseMeterTime(result.updated_at) ?? -Infinity) < (parseMeterTime(old.updated_at) ?? -Infinity));
-  if (result.ok ? newer() : !old) value[key] = result;
+  if (result.ok) {
+    if (newer()) value[key] = result;
+    else if (old?.refreshFailed) { const { refreshFailed: _, ...rest } = old; value[key] = rest; }
+  } else if (!old) {
+    value[key] = result;
+  } else if (old.ok) {
+    value[key] = { ...old, refreshFailed: true };
+  }
   cache.value = value;
 }
 export async function refreshQuotaCache(cache = quotaCache, readers = [readClaudeQuota, readCodexQuota, readAgyQuota]) {
@@ -318,7 +325,7 @@ export function quotaGauges(quota, providers) {
 
 // One-line self-usage header for an agent's or worker's prompt, holding only that agent's own
 // cumulative reported session total and its own provider's cached quota snapshot.
-function meterTime(measured, now = new Date()) {
+export function meterTime(measured, now = new Date()) {
   const ms = parseMeterTime(measured);
   return ms === null ? '' : `${Math.max(0, Math.floor((now.getTime() - ms) / 60_000))}m old`;
 }

@@ -56,7 +56,7 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/replicate.mjs` | Optional replication of boards to peer servers (`--node`, `--peer`). |
 | `src/usage.mjs` | Token totals and the optional quota meter. |
 | `src/instructions.mjs` | Prompt builders and the instruction catalog displayed in the Instructions panel. |
-| `src/mcp.mjs` | Read-only MCP stdio service for listing rooms and boards. |
+| `src/mcp.mjs` | Local MCP stdio service for listing, reading, opening, and messaging boards and checking cached usage. |
 | `src/notes.mjs` | The Notes pane: the User's own notes, kept on this computer only, never replicated nor shown to agents. |
 
 The server coordinator loads each area with the current Reload tag and binds explicit callbacks for room state and cross-area operations. Board, workshop, lane, scheduler and monitor modules do not import the coordinator; shared room, workshop and server state—including timer handles—stays with the running contexts and hub. An operation already in flight can finish with the callbacks it started with.

@@ -1638,6 +1638,44 @@ async function openBeside(ctx) {
   showHeader(ctx);
   return next;
 }
+
+// Opens a board in a new context (as Resume does) without switching or closing any other context.
+// If already open in a sibling context, returns that context with existing: true.
+async function openBoardInNewContext(ctx, ref) {
+  if (!ctx.hub?.addRoom) throw new Error('This server cannot open another board context.');
+  let resumeArg, targetName, isBrain;
+  if (ref.startsWith(`${BRAINSTORMS}/`)) {
+    const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), ref);
+    if (!b) throw Object.assign(new Error(`No brainstorm "${ref}" in ${join(ctx.cwd, BRAINSTORMS)}.`), { status: 404 });
+    resumeArg = ref;
+    targetName = b.name;
+    isBrain = true;
+  } else {
+    const inner = ref.startsWith('discussions/') ? ref.slice('discussions/'.length) : ref;
+    const parent = join(ctx.cwd, 'discussions');
+    const d = boardRef(parent, inner);
+    if (!d) throw Object.assign(new Error(`No board "${ref}" in ${parent}.`), { status: 404 });
+    if (shopOf(ctx).closing?.has(d.name)) throw Object.assign(new Error(`${d.name} is closing.`), { status: 409 });
+    resumeArg = inner;
+    targetName = d.name;
+    isBrain = false;
+  }
+  const existing = siblings(ctx).find((c) => !c.stopped && (isBrain ? isBrainstorm(c, targetName) : isBoard(c, targetName)));
+  if (existing) return { ctx: existing, existing: true };
+  const next = await openBeside(ctx);
+  try {
+    await resumeBoard(next, resumeArg);
+  } catch (err) {
+    closeContext(next);
+    throw err;
+  }
+  if (fresh(next)) {
+    closeContext(next);
+    throw Object.assign(new Error(`Could not open ${ref}.`), { status: 409 });
+  }
+  showHeader(next);
+  return { ctx: next, existing: false };
+}
 // Ends context `c` (its agents stop; its queued worker tasks are dropped and reported by stopRoom).
 // Its pages go to `to`.
 function closeContext(c, to) {
@@ -2111,5 +2149,5 @@ const workshopBoards = {
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards };
 }

@@ -48,7 +48,7 @@ export function handleFinder(req, res, url, dir, { platform = process.platform, 
   return true;
 }
 
-export function createRoutes({ broadcast, resetEvent, handleNext, files }) {
+export function createRoutes({ broadcast, resetEvent, handleNext, files, parseSayInput }) {
 const { docFiles, servable, isViewable, roomBranch } = files;
 // The machine's short name for the header (not the --node name): hostname up to its first dot
 // (Machiste.local → Machiste) unless it is an IPv4 address; else the first LAN IPv4 address.
@@ -141,6 +141,13 @@ function handleScreen(req, res, url, dir, screen) {
   if (url.pathname === '/__health') {
     send(200, 'application/json', JSON.stringify({ app: 'agent-room', pid: process.pid, root: dir, host: shortHost(),
       startedAt: screen.startedAt ?? null, board: screen.room?.active ?? null, pages: screen.clients.size }));
+    return true;
+  }
+  if (url.pathname === '/__board') {
+    if (req.method !== 'GET') { send(405, 'text/plain; charset=utf-8', 'Use GET.'); return true; }
+    if (!screen.boardState) { send(409, 'text/plain; charset=utf-8', 'Board state is unavailable in this room.'); return true; }
+    try { send(200, 'application/json', JSON.stringify(screen.boardState())); }
+    catch (err) { send(500, 'text/plain; charset=utf-8', err.message); }
     return true;
   }
   if (url.pathname === '/__rooms') {
@@ -321,17 +328,23 @@ function handleScreen(req, res, url, dir, screen) {
         return send(204, 'text/plain', '');
       }
       if (!screen.say) return send(409, 'text/plain; charset=utf-8', 'This room is typed in the terminal; the page only watches.');
-      if (typeof body?.text !== 'string' || (!body.text.trim() && !files)) return send(400, 'text/plain; charset=utf-8', 'Nothing to send.');
+      const parsedSay = parseSayInput(body?.text);
+      if (typeof body?.text !== 'string' || (parsedSay.empty && !files)) return send(400, 'text/plain; charset=utf-8', 'Nothing to send.');
       // While peeking at a closed board, non-command messages and attachments are refused so nothing can go to the wrong board.
-      if (screen.peek && (files || !body.text.trim().startsWith('/'))) return send(409, 'text/plain; charset=utf-8', 'Read-only: you are peeking at a closed board. Click Back to return to the active board first.');
+      if (screen.peek && (files || !parsedSay.isCommand)) return send(409, 'text/plain; charset=utf-8', 'Read-only: you are peeking at a closed board. Click Back to return to the active board first.');
       // While another node's line is open in View, it is read-only: only these commands pass.
-      if (screen.isViewing?.(req.headers['x-view-client']) && !VIEW_COMMANDS.includes(body.text.trim())) return send(409, 'text/plain; charset=utf-8', `Read-only: you are viewing a received line. Go back to this node's line first.`);
+      if (screen.isViewing?.(req.headers['x-view-client']) && !VIEW_COMMANDS.includes(parsedSay.text)) return send(409, 'text/plain; charset=utf-8', `Read-only: you are viewing a received line. Go back to this node's line first.`);
+      // When the caller names the board it expects this context to hold (e.g. MCP send_message),
+      // refuse without delivering if the context has switched to another board meanwhile.
+      if (body?.board !== undefined && body.board !== (screen.room?.active ?? null)) {
+        return send(409, 'text/plain; charset=utf-8', `Board changed: expected ${body.board}, active is ${screen.room?.active ?? 'none'}. Nothing was sent.`);
+      }
       if (files) {
         if (screen.room?.workbench && !screen.work) return send(409, 'text/plain; charset=utf-8', 'This room has no worker input; the page only watches.');
-        return sayWithFiles(body.text.trim(), files, body.confirmed === true, body.researchKind,
+        return sayWithFiles(parsedSay.text, files, body.confirmed === true, body.researchKind,
           screen.room?.workbench ? screen.work : undefined);
       }
-      const warning = screen.say(body.text.trim(), body.confirmed === true, body.researchKind);
+      const warning = screen.say(parsedSay.text, body.confirmed === true, body.researchKind);
       if (typeof warning === 'string') return send(409, 'text/plain; charset=utf-8', warning);
       send(204, 'text/plain', '');
     });

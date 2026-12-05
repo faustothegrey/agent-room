@@ -1064,17 +1064,34 @@ agreed `Outcome: FINISH` (see **Auto dev** above).
 
 ## MCP service (Hermes)
 
-`src/mcp.mjs` provides a read-only MCP service over stdio (`node src/mcp.mjs`) for local clients
+`src/mcp.mjs` provides a local MCP service over stdio (`node src/mcp.mjs`) for local clients
 such as Hermes Agent. Whenever a server opens a room, it records the room's canonical root folder
-in `~/.local/state/agent-room/rooms.json` (never removing entries automatically). The service
-exposes two read-only tools:
+in `~/.local/state/agent-room/rooms.json` (never removing entries automatically). All tools talk
+to the running server on `127.0.0.1` (`AGENT_ROOM_PORT`, default `5566`) and report plainly when
+no server answers. Tools that take `board` accept either a full ref (`discussions/<name>` or
+`brainstorms/<name>`) or a bare folder name (refused if ambiguous):
 
 - `list_rooms`: lists saved rooms (skipping folders that no longer exist) plus rooms open on the
-  running local server (its `/__health` and per-room health endpoints on `127.0.0.1`, port `5566` by default), with each room's
-  running status and active board.
+  running local server (its `/__health` and per-room health endpoints), with each room's running
+  status and active board.
 - `list_boards(root)`: lists open dated folders in `discussions/` and `brainstorms/` (not
   `discussions/archive/` or `discussions/deferred/`) without reading file contents, and marks the
   active board or brainstorm when that room is running on the server.
+- `read_board(root, board)`: reports the board's status (working, waiting for the User, or
+  blocked/paused with the UI's reason), recent messages, and session token totals. Open boards are
+  read from their own context (`/r/<id>/__board`); unopened boards are read from saved checkpoints
+  and transcripts on disk.
+- `open_board(root, board)`: for a room already loaded on the server, returns the existing context
+  if the board is already open without opening a duplicate; otherwise opens it in a new context
+  (`/__open-board`, as Resume does) without closing or switching any other open context. Refuses
+  with 409 if the room is not loaded on the server.
+- `send_message(root, board, text)`: posts to `/r/<id>/__say` of that board's open context only
+  (refused if the board isn't open, or with 409 if the context switched to another board before
+  dispatch). Accepts plain messages and `/summary` only, refusing every other slash command using
+  `/__say`'s own input parsing.
+- `get_usage()`: returns the running server's cached subscription quota gauges (`/__usage`, never a
+  fresh provider probe), with percent used, time window, reading age, `"unavailable"` when missing,
+  and a marker when a value is the last successful reading after a failed refresh.
 
 To register it in Hermes, add an entry under `mcp_servers` in `~/.hermes/config.yaml` (set `env.AGENT_ROOM_PORT` if your server runs on a port other than `5566`):
 
@@ -1149,7 +1166,7 @@ agent-room's source.
 | `src/notes.mjs` | The My notes service's storage and endpoints: list, read, create, save and remove, served to the room's own Host and Origin (`ownHost` in `host-shell.mjs`). |
 | `src/replicate.mjs` | Separate discussion Git storage, pairing, background transfer and immutable received snapshots. |
 | `src/usage.mjs` | Token accounting, cached quota readings and the providers' login status. |
-| `src/mcp.mjs` | Read-only MCP stdio service (`list_rooms`, `list_boards`) for local clients such as Hermes. |
+| `src/mcp.mjs` | Local MCP stdio service (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`) for clients such as Hermes. |
 
 Run `npm test` for the fast suite and the TypeScript check of opted-in JavaScript, `npm run test:slow` for the slow suite, or `npm run test:all` for both. Tests exercise provider arguments with fake runners, round logic, HTTP endpoints,
 settings persistence across CLI restarts, and screen/terminal coordination; they do not establish
