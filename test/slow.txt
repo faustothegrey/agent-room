@@ -125,3 +125,4 @@ auto-merge: blocked merge readiness pauses auto dev with reason and shows waitin
 auto-merge: catch-up with conflict (even additive conflict resolved by worker) pauses auto dev without merging
 auto-merge: push failure keeps the local merge and reports Merged locally; push pending in notice and closing-statement.md
 auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attempt catch-up cap stops looping
+auto-merge: clean catch-up with extra edit in merge commit or separate commit on top pauses instead of merging
