@@ -2073,6 +2073,8 @@ const workshopBoards = {
     const kind = boardKindFromState(ctx.state);
     const roomType = readRoomType(ctx.cwd);
     const name = ctx.board && kind !== 'brainstorm' ? ctx.board.name : null;
+    const disabled = new Set(ctx.state?.disabledAgents ?? []);
+    const enabledAgents = (ctx.room?.agents ?? []).filter((a) => !disabled.has(a.name)).length;
     return {
       kind,
       roomType,
@@ -2087,6 +2089,7 @@ const workshopBoards = {
       brainstormId: ctx.state?.brainstormId ?? null,
       owner: ownerOf(ctx),
       label: originLabel(ctx),
+      enabledAgents,
     };
   },
   markStarted(ctx) {

@@ -411,3 +411,328 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
   assert.equal(savedProgress[0].detached, true);
   assert.equal(handle.screen.working, null);
 });
+
+test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and pauses if branch moved before lock', async () => {
+  const verifiedSha = '1111111111111111111111111111111111111111';
+  const movedSha = '2222222222222222222222222222222222222222';
+  const closeCalls = [];
+  const notes = [];
+  const workshop = createWorkshop({
+    boards: {
+      boardFacts: () => ({
+        kind: 'sprint', roomType: 'app', isDataAnalysis: false, hasWorker: true,
+        allowsAutoDev: true, started: true, name: '2026-12-05-race',
+        owner: '2026-12-05-race', label: '2026-12-05-race', enabledAgents: 2,
+      }),
+      markStarted: () => {},
+      hasBoard: () => true,
+      isWorkbenchBoard: () => false,
+      leftBehind: async () => '',
+      rollbackReport: async () => {},
+      saveWorkerProgress: () => {},
+    },
+    appendTranscript: appendToTranscript,
+    siblings: () => [],
+    ownerOf: () => '2026-12-05-race',
+    originLabel: () => '2026-12-05-race',
+    toScreen: () => {},
+    out: () => {},
+    red: (s) => s,
+    bold: (s) => s,
+    dim: (s) => s,
+    note: (_h, text, error = false) => { notes.push({ text, error }); },
+    showHeader: () => {},
+    workOf: () => ({ queued: [], running: null, interrupted: [] }),
+    persistWork: () => {},
+    firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
+    clock: () => '00:00',
+    log: () => {},
+    runRound: async () => {},
+    saveSettings: () => {},
+    openBoard: async () => false,
+    refreshQuota: async () => {},
+    defaultInstructions,
+    defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
+    real: (p) => p,
+    git: async (_dir, ...args) => (args[0] === 'rev-parse' ? verifiedSha : ''),
+    gitOk: async () => true,
+    labelledCommits: async () => [],
+    lanePlace: async (_h, lane) => ({ top: '/repo', path: `/repo.workers/${lane}`, branch: `worker/${lane}`, lane }),
+    existingLanes: async () => [],
+    worktreeStatus: async () => ({ exists: true }),
+    workerGitFacts: async () => ({}),
+    checkWorkerReport: () => [],
+    NOTES: '.worker-notes',
+    WORKER_BRANCH: 'worker/main',
+    plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
+    laneOf: () => '2026-12-05-race',
+    refreshWorker: async () => ({}),
+    worktreeFingerprint: async () => '',
+    recordTested: async () => {},
+    checkMergeTreeClean: async () => ({ clean: true, tree: 'aaaa', files: [], error: null }),
+    mergeReadiness: async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: verifiedSha }),
+    catchUpWithBranch: async () => ({ ok: true, targetBranch: 'main' }),
+    closeAndMerge: async (_h, name, snapshot, opts) => {
+      closeCalls.push({ name, snapshot, opts });
+      return { branchMoved: true, expected: opts.expectedBranchHead, actual: movedSha };
+    },
+  });
+
+  const run = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false };
+  const handle = { state: { transcript: [] }, screen: {}, autoDev: run };
+  await workshop.finishAutoDev(handle, run);
+
+  assert.equal(closeCalls.length, 1);
+  assert.equal(closeCalls[0].opts.expectedBranchHead, verifiedSha);
+  assert.equal(run.status, 'paused');
+  assert.match(run.reason, /worker branch moved from 1111111 to 2222222 before merge/);
+  assert.equal(notes.at(-1).error, true);
+});
+
+function makeAutoMergeHarness({
+  enabledAgents = 2,
+  git = async () => '',
+  gitOk = async () => true,
+  checkMergeTreeClean = async () => ({ clean: true, tree: 'tree-clean', files: [], error: null }),
+  mergeReadiness = async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: '1111111111111111111111111111111111111111' }),
+  catchUpWithBranch = async (_h, _n, { onDone } = {}) => { onDone?.({ error: null, stopped: false }); return { ok: true, targetBranch: 'main' }; },
+  closeAndMerge = async () => ({ ok: true, mergeCommit: 'abcdef0', targetBranch: 'main', pushed: true, pushTarget: 'origin/main', pushError: null }),
+} = {}) {
+  const notes = [];
+  const said = [];
+  const closeCalls = [];
+  const catchUpCalls = [];
+  const workshop = createWorkshop({
+    boards: {
+      boardFacts: () => ({
+        kind: 'sprint', roomType: 'app', isDataAnalysis: false, hasWorker: true,
+        allowsAutoDev: true, started: true, name: '2026-12-05-fast',
+        owner: '2026-12-05-fast', label: '2026-12-05-fast', enabledAgents,
+      }),
+      markStarted: () => {},
+      hasBoard: () => true,
+      isWorkbenchBoard: () => false,
+      leftBehind: async () => '',
+      rollbackReport: async () => {},
+      saveWorkerProgress: () => {},
+    },
+    appendTranscript: appendToTranscript,
+    siblings: () => [],
+    ownerOf: () => '2026-12-05-fast',
+    originLabel: () => '2026-12-05-fast',
+    toScreen: () => {},
+    out: () => {},
+    red: (s) => s,
+    bold: (s) => s,
+    dim: (s) => s,
+    note: (_h, text, error = false) => { notes.push({ text, error }); },
+    showHeader: () => {},
+    workOf: () => ({ queued: [], running: null, interrupted: [] }),
+    persistWork: () => {},
+    firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
+    clock: () => '00:00',
+    log: () => {},
+    runRound: async () => {},
+    saveSettings: () => {},
+    openBoard: async () => false,
+    refreshQuota: async () => {},
+    defaultInstructions,
+    defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
+    real: (p) => p,
+    git,
+    gitOk,
+    labelledCommits: async () => [],
+    lanePlace: async (_h, lane) => ({ top: '/repo', path: `/repo.workers/${lane}`, branch: `worker/${lane}`, lane }),
+    existingLanes: async () => [],
+    worktreeStatus: async () => ({ exists: true }),
+    workerGitFacts: async () => ({}),
+    checkWorkerReport: () => [],
+    NOTES: '.worker-notes',
+    WORKER_BRANCH: 'worker/main',
+    plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
+    laneOf: () => '2026-12-05-fast',
+    refreshWorker: async () => ({}),
+    worktreeFingerprint: async () => '',
+    recordTested: async () => {},
+    checkMergeTreeClean,
+    mergeReadiness,
+    catchUpWithBranch: async (h, n, opts) => {
+      catchUpCalls.push({ name: n });
+      return catchUpWithBranch(h, n, opts);
+    },
+    closeAndMerge: async (h, n, snap, opts) => {
+      closeCalls.push({ name: n, snap, opts });
+      return closeAndMerge(h, n, snap, opts);
+    },
+  });
+  const run = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false };
+  const handle = { state: { transcript: [] }, screen: {}, autoDev: run, say: (line) => said.push(line) };
+  const drain = async () => {
+    while (said.length) {
+      const line = said.shift();
+      if (line === workshop.AUTO_DEV_MERGE) await workshop.autoDevMerge(handle);
+    }
+  };
+  return { workshop, handle, run, notes, closeCalls, catchUpCalls, drain };
+}
+
+test('workshop auto-merge (fast): fewer than 2 vs 2+ enabled agents, blocked readiness, and partial branch move', async () => {
+  const sha1 = '1111111111111111111111111111111111111111';
+  const sha2 = '2222222222222222222222222222222222222222';
+
+  // 1. Fewer than 2 enabled agents keeps manual finish.
+  const solo = makeAutoMergeHarness({
+    enabledAgents: 1,
+    git: async (_d, ...a) => (a[0] === 'rev-parse' ? sha1 : ''),
+  });
+  await solo.workshop.finishAutoDev(solo.handle, solo.run);
+  assert.equal(solo.closeCalls.length, 0);
+  assert.equal(solo.run.status, 'finished');
+  assert.equal(solo.handle.workReady, true);
+
+  // 2. 2+ enabled agents auto-merges the exact agreed commit and pushes.
+  const pair = makeAutoMergeHarness({
+    enabledAgents: 2,
+    git: async (_d, ...a) => (a[0] === 'rev-parse' ? sha1 : ''),
+    mergeReadiness: async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: sha1 }),
+  });
+  await pair.workshop.finishAutoDev(pair.handle, pair.run);
+  assert.equal(pair.closeCalls.length, 1);
+  assert.deepEqual(pair.closeCalls[0].opts, { skipSnapshot: true, push: true, expectedBranchHead: sha1 });
+  assert.equal(pair.run.status, 'finished');
+  assert.equal(pair.handle.workReady, false);
+
+  // 3. Blocked readiness pauses auto dev with reason (waitingForInput: true).
+  const blocked = makeAutoMergeHarness({
+    enabledAgents: 2,
+    git: async (_d, ...a) => (a[0] === 'rev-parse' ? sha1 : ''),
+    mergeReadiness: async () => ({ show: true, canMerge: false, catchUp: false, targetBranch: 'main', branchHead: sha1, disabledReason: 'The worker\'s last test report failed.' }),
+  });
+  await blocked.workshop.finishAutoDev(blocked.handle, blocked.run);
+  assert.equal(blocked.closeCalls.length, 0);
+  assert.equal(blocked.run.status, 'paused');
+  assert.match(blocked.run.reason, /auto-merge blocked:.*test report failed/);
+  assert.equal(blocked.workshop.waitingState(blocked.handle).waitingForInput, true);
+
+  // 4. Branch moved between FINISH agreement and mergeReadiness -> pauses without calling closeAndMerge.
+  const movedEarly = makeAutoMergeHarness({
+    enabledAgents: 2,
+    git: async (_d, ...a) => (a[0] === 'rev-parse' ? sha1 : ''),
+    mergeReadiness: async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: sha2 }),
+  });
+  await movedEarly.workshop.finishAutoDev(movedEarly.handle, movedEarly.run);
+  assert.equal(movedEarly.closeCalls.length, 0);
+  assert.equal(movedEarly.run.status, 'paused');
+  assert.match(movedEarly.run.reason, /worker branch moved from 1111111 to 2222222 after verification/);
+
+  // 5. Partial merge (branch moved after merge commit) pauses auto dev with closeAndMerge's reason.
+  const partial = makeAutoMergeHarness({
+    enabledAgents: 2,
+    git: async (_d, ...a) => (a[0] === 'rev-parse' ? sha1 : ''),
+    mergeReadiness: async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: sha1 }),
+    closeAndMerge: async () => ({ ok: false, partial: true, branchMovedAfterMerge: true, reason: 'partial merge: newer commits remain on branch' }),
+  });
+  await partial.workshop.finishAutoDev(partial.handle, partial.run);
+  assert.equal(partial.run.status, 'paused');
+  assert.match(partial.run.reason, /partial merge: newer commits remain/);
+});
+
+test('workshop auto-merge (fast): clean catch-up, extra edit in merge commit, extra commit on top, and 2-attempt cap', async () => {
+  const beforeSha = '1111111111111111111111111111111111111111';
+  const mainSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const mergeSha = '2222222222222222222222222222222222222222';
+  const extraSha = '3333333333333333333333333333333333333333';
+
+  // 1. Clean catch-up (1 merge commit, matching tree) -> merges without another vote.
+  let stage = 0;
+  const clean = makeAutoMergeHarness({
+    git: async (_d, ...a) => {
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{commit}')) return stage === 0 ? beforeSha : mergeSha;
+      if (a[0] === 'rev-list') return `${mergeSha} ${beforeSha} ${mainSha}`;
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{tree}')) return 'tree-clean';
+      return '';
+    },
+    mergeReadiness: async () => (stage === 0
+      ? { show: true, canMerge: false, catchUp: true, targetBranch: 'main', branchHead: beforeSha, behind: 1 }
+      : { show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: mergeSha, behind: 0 }),
+    catchUpWithBranch: async (_h, _n, { onDone } = {}) => {
+      stage = 1;
+      onDone?.({ error: null, stopped: false });
+      return { ok: true, targetBranch: 'main' };
+    },
+  });
+  await clean.workshop.finishAutoDev(clean.handle, clean.run);
+  await clean.drain();
+  assert.equal(clean.catchUpCalls.length, 1);
+  assert.equal(clean.closeCalls.length, 1);
+  assert.equal(clean.closeCalls[0].opts.expectedBranchHead, mergeSha);
+  assert.equal(clean.run.status, 'finished');
+
+  // 2. Extra edit inside merge commit (tree differs) -> pauses, no merge.
+  stage = 0;
+  const dirtyTree = makeAutoMergeHarness({
+    git: async (_d, ...a) => {
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{commit}')) return stage === 0 ? beforeSha : mergeSha;
+      if (a[0] === 'rev-list') return `${mergeSha} ${beforeSha} ${mainSha}`;
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{tree}')) return 'tree-modified';
+      return '';
+    },
+    mergeReadiness: async () => ({ show: true, canMerge: false, catchUp: true, targetBranch: 'main', branchHead: beforeSha, behind: 1 }),
+    catchUpWithBranch: async (_h, _n, { onDone } = {}) => {
+      stage = 1;
+      onDone?.({ error: null, stopped: false });
+      return { ok: true, targetBranch: 'main' };
+    },
+  });
+  await dirtyTree.workshop.finishAutoDev(dirtyTree.handle, dirtyTree.run);
+  await dirtyTree.drain();
+  assert.equal(dirtyTree.closeCalls.length, 0);
+  assert.equal(dirtyTree.run.status, 'paused');
+  assert.match(dirtyTree.run.reason, /tree differs from a clean merge/);
+
+  // 3. Extra commit on top of merge commit (2 first-parent commits) -> pauses, no merge.
+  stage = 0;
+  const extraCommit = makeAutoMergeHarness({
+    git: async (_d, ...a) => {
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{commit}')) return stage === 0 ? beforeSha : extraSha;
+      if (a[0] === 'rev-list') return `${extraSha} ${mergeSha}\n${mergeSha} ${beforeSha} ${mainSha}`;
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{tree}')) return 'tree-clean';
+      return '';
+    },
+    mergeReadiness: async () => ({ show: true, canMerge: false, catchUp: true, targetBranch: 'main', branchHead: beforeSha, behind: 1 }),
+    catchUpWithBranch: async (_h, _n, { onDone } = {}) => {
+      stage = 1;
+      onDone?.({ error: null, stopped: false });
+      return { ok: true, targetBranch: 'main' };
+    },
+  });
+  await extraCommit.workshop.finishAutoDev(extraCommit.handle, extraCommit.run);
+  await extraCommit.drain();
+  assert.equal(extraCommit.closeCalls.length, 0);
+  assert.equal(extraCommit.run.status, 'paused');
+  assert.match(extraCommit.run.reason, /created 2 commits/);
+
+  // 4. 2-attempt catch-up cap: main keeps moving -> pauses after 2 attempts.
+  const tips = [beforeSha, mergeSha, extraSha];
+  let step = 0;
+  const capped = makeAutoMergeHarness({
+    git: async (_d, ...a) => {
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{commit}')) return tips[step];
+      if (a[0] === 'rev-list') return `${tips[step]} ${tips[step - 1]} ${mainSha}`;
+      if (a[0] === 'rev-parse' && a.at(-1)?.endsWith('^{tree}')) return 'tree-clean';
+      return '';
+    },
+    mergeReadiness: async () => ({ show: true, canMerge: false, catchUp: true, targetBranch: 'main', branchHead: tips[step], behind: 1 }),
+    catchUpWithBranch: async (_h, _n, { onDone } = {}) => {
+      step++;
+      onDone?.({ error: null, stopped: false });
+      return { ok: true, targetBranch: 'main' };
+    },
+  });
+  await capped.workshop.finishAutoDev(capped.handle, capped.run);
+  await capped.drain();
+  assert.equal(capped.catchUpCalls.length, 2);
+  assert.equal(capped.closeCalls.length, 0);
+  assert.equal(capped.run.status, 'paused');
+  assert.match(capped.run.reason, /2 automatic catch-up attempts/);
+});

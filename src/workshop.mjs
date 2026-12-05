@@ -12,6 +12,7 @@ export function createWorkshop({
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
+  checkMergeTreeClean = null, mergeReadiness = null, catchUpWithBranch = null, closeAndMerge = null,
 }) {
 // The folder's workshop: its lanes (each with its own queue and hold), the discussions' directories
 // a running task writes to, and the Worker tab's log.
@@ -259,6 +260,7 @@ function dropTask(shop, t) {
   }
   t.origin.workPending--;
   t.origin.workSkipped = (t.origin.workSkipped ?? 0) + 1;
+  t.stopped = true;
   t.done();
 }
 
@@ -307,6 +309,7 @@ function cancelTask(shop, t) {
     persistWork(t.origin, t.workName);
   }
   t.origin.workPending--;
+  t.stopped = true;
   t.done();
 }
 // Stop now's report in the discussion's chat too (so its agents learn it), while it is shown. A
@@ -332,7 +335,9 @@ function stopReport(ctx, owner, logPath, text) {
 const AUTO_DEV_CYCLES = 5;
 const AUTO_DEV_REPORT = '/autodev report';
 const AUTO_DEV_FAILURE = '/autodev failure';
-const AUTO_DEV_MEANS = 'FINISH: development is complete and reviewed; only the User\'s merge, Reload or live trial may remain. '
+const AUTO_DEV_MERGE = '/autodev merge';
+const MAX_AUTO_CATCHUP = 2;
+const AUTO_DEV_MEANS = 'FINISH: development is complete, reviewed, and every reviewer agrees to merge it into the room\'s branch; a reviewer who wants the User to try or inspect it first must use WAIT FOR USER instead. '
   + 'WAIT FOR USER: the User must answer or act before development can continue.';
 const autoDevTask = (run) => [
   `Auto dev is running (worker cycle ${run.cycle} of at most ${run.limit ?? AUTO_DEV_CYCLES}): an agreed summary can send its Next step instruction to the Worker by itself.`,
@@ -543,7 +548,7 @@ function autoDevInput(ctx, why) {
 function pauseAutoDev(ctx, reason) {
   const run = ctx.autoDev;
   if (!run || run.status !== 'running') return;
-  Object.assign(run, { status: 'paused', reason });
+  Object.assign(run, { status: 'paused', reason, autoMerge: null });
   log(ctx, `_(auto dev paused: ${reason})_\n\n`);
   note(ctx, `Auto dev paused: ${reason}.`);
   showHeader(ctx);
@@ -581,21 +586,174 @@ async function autoDevReport(ctx) {
   if (!report || report.owner !== ownerOf(ctx) || (!report.retry && ctx.autoDev !== report.run)) return;
   await runRound(report.text, ctx, { speaker: 'Worker report', run: ctx.autoDev === report.run && report.run.status === 'running' ? report.run : null });
 }
-function finishAutoDev(ctx, run) {
-  Object.assign(run, { status: 'finished', reason: null });
+function pauseAutoDevForMerge(ctx, run, reason) {
+  if (ctx.autoDev !== run) return;
+  const clean = String(reason ?? '').replace(/\.+$/, '');
+  ctx.workReady = false;
+  Object.assign(run, { status: 'paused', reason: clean, waiting: false, autoMerge: null });
+  log(ctx, `_(auto dev paused: ${clean})_\n\n`);
+  note(ctx, `Auto dev paused: ${clean}.`, true);
+  showHeader(ctx);
+}
+function finishAutoDevManual(ctx, run) {
+  Object.assign(run, { status: 'finished', reason: null, waiting: false, autoMerge: null });
   ctx.workReady = boards.boardFacts(ctx).allowsAutoDev;
   log(ctx, '_(auto dev finished)_\n\n');
   note(ctx, `Auto dev finished. Review and merge ${laneOf(ctx) ? `worker/${laneOf(ctx)}` : WORKER_BRANCH} yourself.`);
   showHeader(ctx);
 }
+async function startAutoCatchUp(ctx, run, name, place, state, attempts) {
+  if (attempts >= MAX_AUTO_CATCHUP) {
+    return pauseAutoDevForMerge(ctx, run, `auto-merge stopped: ${state.targetBranch} moved again after ${MAX_AUTO_CATCHUP} automatic catch-up attempts`);
+  }
+  const nextAttempt = attempts + 1;
+  const pre = checkMergeTreeClean
+    ? await checkMergeTreeClean(place.top, state.targetBranch, place.branch)
+    : { clean: false, files: [], error: 'merge preview check unavailable' };
+  const autoMerge = {
+    attempts: nextAttempt,
+    beforeHead: state.branchHead,
+    previewClean: pre.clean,
+    conflictFiles: pre.files,
+    previewError: pre.error,
+    targetBranch: state.targetBranch,
+    lastError: null,
+    stopped: false,
+  };
+  ctx.workReady = false;
+  Object.assign(run, { status: 'running', reason: null, waiting: true, autoMerge });
+  log(ctx, `_(auto-merge: catching up ${place.branch} with ${state.targetBranch}, attempt ${nextAttempt} of ${MAX_AUTO_CATCHUP})_\n\n`);
+  note(ctx, `Auto-merge: catching up ${place.branch} with ${state.targetBranch} (attempt ${nextAttempt} of ${MAX_AUTO_CATCHUP})…`);
+  showHeader(ctx);
+  try {
+    await catchUpWithBranch(ctx, name, {
+      onDone: (result) => {
+        if (ctx.stopped || ctx.autoDev !== run || run.autoMerge !== autoMerge) return;
+        autoMerge.lastError = result?.error ?? null;
+        autoMerge.stopped = !!result?.stopped;
+        if (ctx.say) ctx.say(AUTO_DEV_MERGE);
+      },
+    });
+  } catch (err) {
+    pauseAutoDevForMerge(ctx, run, `auto-merge catch-up failed: ${err.message}`);
+  }
+}
+async function runAutoMergeStep(ctx, run, attempts = 0, expectedBranchHead = null) {
+  if (ctx.stopped || ctx.autoDev !== run) return;
+  const f = boards.boardFacts(ctx);
+  const name = f.name;
+  const place = await lanePlace(ctx, name);
+  if (place.disabled) return finishAutoDevManual(ctx, run);
+  const state = await mergeReadiness(ctx, place);
+  if (!state.show) return finishAutoDevManual(ctx, run);
+  if (expectedBranchHead && state.branchHead !== expectedBranchHead) {
+    return pauseAutoDevForMerge(ctx, run, `worker branch moved from ${expectedBranchHead.slice(0, 7)} to ${state.branchHead.slice(0, 7)} after verification; review and agree on a fresh FINISH before merging`);
+  }
+  const verifiedHead = expectedBranchHead ?? state.branchHead;
+
+  if (state.canMerge) {
+    log(ctx, `_(auto-merge: merging ${place.branch} into ${state.targetBranch})_\n\n`);
+    try {
+      const res = await closeAndMerge(ctx, name, null, { skipSnapshot: true, push: true, expectedBranchHead: verifiedHead });
+      if (res?.branchMoved) {
+        return pauseAutoDevForMerge(ctx, run, `worker branch moved from ${res.expected.slice(0, 7)} to ${res.actual.slice(0, 7)} before merge; review and agree on a fresh FINISH before merging`);
+      }
+      if (res?.branchMovedAfterMerge) {
+        return pauseAutoDevForMerge(ctx, run, res.reason);
+      }
+      if (res?.catchUp) {
+        return await startAutoCatchUp(ctx, run, name, place, { ...state, branchHead: verifiedHead, catchUp: true, targetBranch: res.targetBranch }, attempts);
+      }
+      if (ctx.autoDev === run) {
+        Object.assign(run, { status: 'finished', reason: null, waiting: false, autoMerge: null });
+        ctx.workReady = false;
+        showHeader(ctx);
+      }
+      return;
+    } catch (err) {
+      return pauseAutoDevForMerge(ctx, run, `auto-merge failed: ${err.message}`);
+    }
+  }
+
+  if (state.catchUp) {
+    return await startAutoCatchUp(ctx, run, name, place, { ...state, branchHead: verifiedHead }, attempts);
+  }
+
+  return pauseAutoDevForMerge(ctx, run, `auto-merge blocked: ${state.disabledReason}`);
+}
+async function autoDevMerge(ctx) {
+  const run = ctx.autoDev;
+  const am = run?.autoMerge;
+  if (ctx.stopped || !am || run.status !== 'running') return;
+  run.waiting = false;
+  run.autoMerge = null;
+  if (am.stopped) return;
+  if (am.lastError) {
+    return pauseAutoDevForMerge(ctx, run, `catch-up failed: ${am.lastError}`);
+  }
+  if (!am.previewClean) {
+    const why = am.conflictFiles?.length
+      ? `catch-up had conflicts (${am.conflictFiles.join(', ')}); review and agree on a fresh FINISH before merging`
+      : `merge preview before catch-up was not clean${am.previewError ? ` (${am.previewError})` : ''}; review and agree on a fresh FINISH before merging`;
+    return pauseAutoDevForMerge(ctx, run, why);
+  }
+  const f = boards.boardFacts(ctx);
+  const place = await lanePlace(ctx, f.name);
+  if (place.disabled) return finishAutoDevManual(ctx, run);
+  if (!checkMergeTreeClean) {
+    return pauseAutoDevForMerge(ctx, run, 'catch-up merge could not be verified clean (merge preview check unavailable); review and agree on a fresh FINISH before merging');
+  }
+  const branchHead = await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null);
+  if (!branchHead) {
+    return pauseAutoDevForMerge(ctx, run, `worker branch ${place.branch} could not be read after catch-up; review and agree on a fresh FINISH before merging`);
+  }
+  const firstParentCommits = (await git(place.top, 'rev-list', '--first-parent', '--parents', `${am.beforeHead}..${branchHead}`).catch(() => ''))
+    .split('\n').filter(Boolean);
+  if (firstParentCommits.length !== 1) {
+    const why = firstParentCommits.length === 0
+      ? 'catch-up did not create a merge commit; review and agree on a fresh FINISH before merging'
+      : `catch-up created ${firstParentCommits.length} commits (expected only a single clean merge commit); review and agree on a fresh FINISH before merging`;
+    return pauseAutoDevForMerge(ctx, run, why);
+  }
+  const [mergeSha, ...parents] = firstParentCommits[0].split(' ');
+  if (mergeSha !== branchHead || parents.length !== 2 || parents[0] !== am.beforeHead) {
+    return pauseAutoDevForMerge(ctx, run, 'catch-up did not produce a single merge commit on top of the reviewed commit; review and agree on a fresh FINISH before merging');
+  }
+  const secondParent = parents[1];
+  if (!await gitOk(place.top, 'merge-base', '--is-ancestor', secondParent, am.targetBranch)) {
+    return pauseAutoDevForMerge(ctx, run, `catch-up merged a commit not on ${am.targetBranch}; review and agree on a fresh FINISH before merging`);
+  }
+  const check = await checkMergeTreeClean(place.top, am.beforeHead, secondParent);
+  if (!check.clean || !check.tree) {
+    const why = check.files.length
+      ? `catch-up had conflicts (${check.files.join(', ')}); review and agree on a fresh FINISH before merging`
+      : `catch-up merge could not be verified clean${check.error ? ` (${check.error})` : ''}; review and agree on a fresh FINISH before merging`;
+    return pauseAutoDevForMerge(ctx, run, why);
+  }
+  const actualTree = await git(place.top, 'rev-parse', `${branchHead}^{tree}`).catch(() => null);
+  if (!actualTree || actualTree !== check.tree) {
+    return pauseAutoDevForMerge(ctx, run, 'catch-up merge tree differs from a clean merge (contains extra edits); review and agree on a fresh FINISH before merging');
+  }
+  await runAutoMergeStep(ctx, run, am.attempts, branchHead);
+}
+async function finishAutoDev(ctx, run) {
+  const f = boards.boardFacts(ctx);
+  if (!f.allowsAutoDev || !f.name || (f.enabledAgents ?? 0) < 2 || !mergeReadiness || !catchUpWithBranch || !closeAndMerge) {
+    return finishAutoDevManual(ctx, run);
+  }
+  const place = await lanePlace(ctx, f.name);
+  if (place.disabled) return finishAutoDevManual(ctx, run);
+  const agreedBranchHead = await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null);
+  await runAutoMergeStep(ctx, run, 0, agreedBranchHead);
+}
 // After a report's round and its summary: send the next instruction, or stop.
-function decide(ctx, run, status) {
+async function decide(ctx, run, status) {
   if (ctx.autoDev !== run || run.status !== 'running') return;
   const result = ctx.state.transcript.at(-1);
   if (status === 'failed') return pauseAutoDev(ctx, 'a summary turn failed');
   if (status !== 'agreed' || result?.outcome !== 'agreed') return pauseAutoDev(ctx, status === 'empty' ? 'the summary was empty' : 'the summary was not agreed');
   const outcome = summaryOutcome(result.text);
-  if (outcome === 'FINISH') return finishAutoDev(ctx, run);
+  if (outcome === 'FINISH') return await finishAutoDev(ctx, run);
   if (outcome === 'WAIT FOR USER') return pauseAutoDev(ctx, 'the discussion waits for you (WAIT FOR USER)');
   if (outcome !== 'SEND') return pauseAutoDev(ctx, 'the summary has no Outcome line');
   const s = { index: ctx.state.transcript.length - 1, instruction: summaryInstruction(result.text) };
@@ -666,7 +824,7 @@ async function sendWorkbenchInstruction(ctx, text, staged) {
   }
   queueWork(ctx, text);
 }
-function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false } = {}) {
+function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, onDone = null } = {}) {
   const f = boards.boardFacts(ctx);
   if (!f.hasWorker) {
     if (f.kind === 'brainstorm') {
@@ -689,6 +847,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   const record = workName ? { id: randomBytes(6).toString('hex'), task: text, at: new Date().toISOString() } : null;
   shop.sent = (shop.sent ?? 0) + 1; // the order sent, across lanes: one worker session's tasks keep it
   const task = { origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry, catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent, worker: ctx.worker, owner: f.owner, label: f.label };
+  if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped }));
   const tasks = laneState(shop, workName).tasks;
   if (retry) { const i = tasks.findIndex((t) => t.sent > retry.sent); tasks.splice(i < 0 ? tasks.length : i, 0, task); }
   else tasks.push(task);
@@ -893,6 +1052,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       entry.text = await boards.leftBehind(ctx, label, r, { stopped: true, preparing: !t.turnStarted, place: lane?.path ? lane : null });
     }
     if (entry.error) {
+      if (t) t.error = entry.text;
       const meta = [`${Math.round((Date.now() - t0) / 1000)}s`].filter(Boolean).join(' · ');
       workLog(`**${worker.name}** (worker, failed, ${meta})\n\n${entry.text}\n\n`);
       out(ctx, red(`\n✗ ${worker.name} (worker) failed: ${entry.text}\n`));
@@ -1044,7 +1204,7 @@ const laneActionsWorkshop = {
     lane.inspectionError = null;
     if (lane.recheck) { clearTimeout(lane.recheck); lane.recheck = null; }
   },
-  queueCatchUp: (handle, text) => queueWork(handle, text, null, null, null, { catchUp: true }),
+  queueCatchUp: (handle, text, opts) => queueWork(handle, text, null, null, null, { catchUp: true, ...opts }),
   setWorkerDirPath(ctx, path) {
     (ctx.workerDir ??= { path: null }).path = path;
   },
@@ -1073,9 +1233,9 @@ const laneActionsWorkshop = {
 
 return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTasks, visibleWorker,
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
-  AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, autoDevTask, pausedTask, summaryInstruction,
+  AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, decide, workNotice,
+  startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
   retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
   hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop };
 }

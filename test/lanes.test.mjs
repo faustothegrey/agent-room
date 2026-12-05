@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createLaneActions, ensureWorktree, workerPlace } from '../src/lanes.mjs';
+import { createLaneActions, ensureWorktree, pushBranch, workerPlace } from '../src/lanes.mjs';
 
 function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lanes-unit-'));
@@ -172,4 +172,116 @@ test('createLaneActions: Catch up, Close and Merge, and refreshWorker work throu
   assert.equal(f.closeCalls.length, 1);
   assert.match(f.closeCalls[0].opts.extraLine, /Worker work merged into `main`/);
   assert.equal(f.state.getLock(), null);
+});
+
+test('pushBranch & closeAndMerge(push: true): pushes to local bare remote, or reports push pending without remote', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-05-push' });
+  const place = await workerPlace(f.root, f.name);
+  await ensureWorktree(place);
+  writeFileSync(join(place.path, 'p.txt'), 'ok\n');
+  f.git(place.path, 'add', 'p.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] work`);
+  const branchSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${branchSha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  // With no remote configured: pushBranch reports no remote configured, and closeAndMerge keeps merge + push pending.
+  const noRemote = await pushBranch(f.root, 'main');
+  assert.equal(noRemote.ok, false);
+  assert.match(noRemote.reason, /no remote configured/);
+
+  const merged = await f.actions.closeAndMerge(f.handle, f.name, null, { skipSnapshot: true, push: true });
+  assert.equal(merged.ok, true);
+  assert.equal(merged.pushed, false);
+  assert.match(merged.pushError, /no remote configured/);
+  assert.match(f.closeCalls[0].opts.extraLine, /Merged locally; push pending: no remote configured/);
+  assert.ok(f.notifications.some((n) => n.text.includes('Merged locally; push pending: no remote configured')));
+
+  // Adding a local bare remote lets pushBranch succeed cleanly.
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  const pushed = await pushBranch(f.root, 'main');
+  assert.equal(pushed.ok, true);
+  assert.equal(pushed.target, 'origin/main');
+  assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
+});
+
+test('closeAndMerge: refuses to merge if worker branch moved after expectedBranchHead verification', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-05-moved' });
+  const place = await workerPlace(f.root, f.name);
+  await ensureWorktree(place);
+  writeFileSync(join(place.path, 'a.txt'), 'v1\n');
+  f.git(place.path, 'add', 'a.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] v1`);
+  const verifiedSha = f.git(place.path, 'rev-parse', 'HEAD');
+
+  // Branch moves after verification and gets a passing Tested: report for the new tip.
+  writeFileSync(join(place.path, 'b.txt'), 'v2\n');
+  f.git(place.path, 'add', 'b.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] v2`);
+  const movedSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${movedSha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  const res = await f.actions.closeAndMerge(f.handle, f.name, null, { skipSnapshot: true, push: true, expectedBranchHead: verifiedSha });
+  assert.deepEqual(res, { branchMoved: true, expected: verifiedSha, actual: movedSha });
+  assert.equal(f.git(f.root, 'rev-parse', 'HEAD'), mainSha, 'main must not move when branchHead moved');
+  assert.equal(f.closeCalls.length, 0);
+  assert.equal(f.state.getLock(), null);
+});
+
+test('closeAndMerge: merges only expectedBranchHead and keeps worktree, branch, and sprint open if branch moves during merge', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-05-partial' });
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-partial-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  f.git(f.root, 'push', '-q', '-u', 'origin', 'main');
+
+  const place = await workerPlace(f.root, f.name);
+  await ensureWorktree(place);
+  writeFileSync(join(place.path, 'approved.txt'), 'approved\n');
+  f.git(place.path, 'add', 'approved.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] approved`);
+  const approvedSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${approvedSha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  let newerSha = null;
+  const res = await f.actions.closeAndMerge(f.handle, f.name, null, {
+    skipSnapshot: true,
+    push: true,
+    expectedBranchHead: approvedSha,
+    _beforeMerge: async (p) => {
+      writeFileSync(join(p.path, 'newer.txt'), 'unapproved\n');
+      f.git(p.path, 'add', 'newer.txt');
+      f.git(p.path, 'commit', '-q', '-m', `[${f.name}] newer unapproved`);
+      newerSha = f.git(p.path, 'rev-parse', 'HEAD');
+    },
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.partial, true);
+  assert.equal(res.branchMovedAfterMerge, true);
+  assert.equal(res.expected, approvedSha);
+  assert.equal(res.actual, newerSha);
+  assert.equal(res.pushed, true);
+  assert.equal(res.pushTarget, 'origin/main');
+  assert.match(res.reason, /partial merge: approved commit/);
+
+  // Only the approved commit landed on main (and was pushed); the newer commit did NOT.
+  assert.equal(existsSync(join(f.root, 'approved.txt')), true);
+  assert.equal(existsSync(join(f.root, 'newer.txt')), false);
+  assert.equal(f.git(f.root, 'show', '-s', '--format=%s', 'main'), `[${f.name}] Merge worker/${f.name}`);
+  assert.equal(f.git(f.root, 'rev-parse', 'main^2'), approvedSha);
+  assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
+
+  // Worktree, branch, and sprint were all preserved open for a fresh FINISH.
+  assert.equal(existsSync(place.path), true);
+  assert.equal(f.git(f.root, 'rev-parse', `refs/heads/${place.branch}`), newerSha);
+  assert.equal(f.closeCalls.length, 0);
+  assert.equal(f.state.getLock(), null);
+  assert.ok(f.notifications.some((n) => n.error && n.text.includes('partial merge')));
 });

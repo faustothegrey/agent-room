@@ -1,6 +1,6 @@
 # Worker
 
-**Promise:** Run per-board worker instructions in isolated Git worktrees, drive auto dev's summary-to-worker cycle, compute per-room waiting state (`waitingState`, `waitingAttention`), and manage lane holds, stop/retry controls, merge/discard/catch-up actions (`LaneActions`) and branch diagrams.
+**Promise:** Run per-board worker instructions in isolated Git worktrees, drive auto dev's summary-to-worker cycle (including automatic catch-up, merge and push on an agreed `FINISH` with 2+ enabled agents), compute per-room waiting state (`waitingState`, `waitingAttention`), and manage lane holds, stop/retry controls, merge/discard/catch-up actions (`LaneActions`) and branch diagrams.
 
 ```mermaid
 flowchart LR
@@ -28,8 +28,8 @@ flowchart LR
 
 ## Source files
 
-- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, `runWork`, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, `laneActionsWorkshop` (Workshop port for `createLaneActions`), and `boards` (`workshopBoards` port for plain board facts and board-owned persistence/reporting on the summary → queued-task handoff and `runWork`).
-- `src/lanes.mjs` — Git helpers, shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `branchDiagram`, and `createLaneActions({ boards, workshop })` (`discardPreview`, `closeAndDiscard`, `mergeReadiness`, `closeMergePreview`, `catchUpWithBranch`, `closeAndMerge`, `refreshWorker`, `cleanupMergedOnClose`, `worktreeFingerprint`, `recordTested`, and the Boards-facing `workerFacts` port).
+- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, `runWork`, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`, `autoDevMerge`), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, `laneActionsWorkshop` (Workshop port for `createLaneActions`), and `boards` (`workshopBoards` port for plain board facts and board-owned persistence/reporting on the summary → queued-task handoff and `runWork`).
+- `src/lanes.mjs` — Git helpers (`checkMergeTreeClean`, `pushBranch`), shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `branchDiagram`, and `createLaneActions({ boards, workshop })` (`discardPreview`, `closeAndDiscard`, `mergeReadiness`, `closeMergePreview`, `catchUpWithBranch`, `closeAndMerge` with optional non-interactive push, `refreshWorker`, `cleanupMergedOnClose`, `worktreeFingerprint`, `recordTested`, and the Boards-facing `workerFacts` port).
 
 ## Boundaries & what remains hard to draw
 
