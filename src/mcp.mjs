@@ -608,7 +608,7 @@ export async function sendMessageTool(args = {}, opts = {}) {
     const res = await fetchImpl(`http://127.0.0.1:${port}/r/${encodeURIComponent(target.id)}/__say`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: parsed.text }),
+      body: JSON.stringify({ text: parsed.text, board: boardRes.ref }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {

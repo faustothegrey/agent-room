@@ -567,3 +567,90 @@ test('mcp get_usage matches server cached reading, age, unavailable providers, a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('mcp send_message rejects stale target with 409 when context switched boards before dispatch', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-stale-')));
+  try {
+    const boardA = '2026-12-05-board-a';
+    const boardB = '2026-12-05-board-b';
+    mkdirSync(join(dir, 'discussions', boardA), { recursive: true });
+    mkdirSync(join(dir, 'discussions', boardB), { recursive: true });
+
+    await withRealServer(dir, async ({ port, hub }) => {
+      await openBoardTool({ root: dir, board: boardA }, { port });
+      await openBoardTool({ root: dir, board: boardB }, { port });
+      const ctxA = [...hub.rooms.values()].find((r) => r.board?.name === boardA);
+      const ctxB = [...hub.rooms.values()].find((r) => r.board?.name === boardB);
+      assert.ok(ctxA && ctxB);
+
+      // After send_message resolves ctxA for boardA, switch ctxA's active board to boardB
+      // right before the POST to /r/<id>/__say reaches the server.
+      let sayStatus = null;
+      const racingFetch = async (url, init) => {
+        if (String(url).endsWith('/__say')) {
+          ctxA.screen.room = { ...ctxA.screen.room, active: `discussions/${boardB}` };
+          const res = await fetch(url, init);
+          sayStatus = res.status;
+          return res;
+        }
+        return fetch(url, init);
+      };
+
+      const staleRes = await sendMessageTool(
+        { root: dir, board: boardA, text: 'Should not arrive' },
+        { port, fetch: racingFetch },
+      );
+      assert.equal(sayStatus, 409);
+      assert.equal(staleRes.isError, true);
+      assert.match(staleRes.content[0].text, /Board changed/);
+      assert.deepEqual(ctxA.queued, []);
+      assert.deepEqual(ctxB.queued, []);
+
+      // UI requests without a `board` field continue to dispatch as before.
+      const uiRes = await fetch(`http://127.0.0.1:${port}/r/${encodeURIComponent(ctxA.id)}/__say`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'From UI' }),
+      });
+      assert.equal(uiRes.status, 204);
+      assert.deepEqual(ctxA.queued, ['From UI']);
+      assert.deepEqual(ctxB.queued, []);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp /__open-board returns 409 naming the room when the room is not loaded on the server', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-unloaded-')));
+  try {
+    const loadedRoom = join(dir, 'loaded');
+    const unloadedRoom = join(dir, 'unloaded');
+    const boardName = '2026-12-05-remote-topic';
+    mkdirSync(join(loadedRoom, 'discussions'), { recursive: true });
+    mkdirSync(join(unloadedRoom, 'discussions', boardName), { recursive: true });
+
+    await withRealServer(loadedRoom, async ({ port, hub }) => {
+      const beforeCount = hub.rooms.size;
+
+      // Direct HTTP check for 409 naming the room
+      const httpRes = await fetch(`http://127.0.0.1:${port}/__open-board`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ root: unloadedRoom, board: `discussions/${boardName}` }),
+      });
+      assert.equal(httpRes.status, 409);
+      const body = await httpRes.text();
+      assert.ok(body.includes(unloadedRoom), `expected room path in 409 body, got: ${body}`);
+      assert.equal(hub.rooms.size, beforeCount);
+
+      // Via MCP open_board tool
+      const toolRes = await openBoardTool({ root: unloadedRoom, board: boardName }, { port });
+      assert.equal(toolRes.isError, true);
+      assert.ok(toolRes.content[0].text.includes(unloadedRoom), toolRes.content[0].text);
+      assert.equal(hub.rooms.size, beforeCount);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

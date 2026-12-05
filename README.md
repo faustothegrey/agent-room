@@ -1081,12 +1081,14 @@ no server answers. Tools that take `board` accept either a full ref (`discussion
   blocked/paused with the UI's reason), recent messages, and session token totals. Open boards are
   read from their own context (`/r/<id>/__board`); unopened boards are read from saved checkpoints
   and transcripts on disk.
-- `open_board(root, board)`: returns the existing context if the board is already open without
-  opening a duplicate; otherwise opens it in a new context (`/__open-board`, as Resume does)
-  without closing or switching any other open context.
+- `open_board(root, board)`: for a room already loaded on the server, returns the existing context
+  if the board is already open without opening a duplicate; otherwise opens it in a new context
+  (`/__open-board`, as Resume does) without closing or switching any other open context. Refuses
+  with 409 if the room is not loaded on the server.
 - `send_message(root, board, text)`: posts to `/r/<id>/__say` of that board's open context only
-  (refused if the board isn't open). Accepts plain messages and `/summary` only, refusing every
-  other slash command using `/__say`'s own input parsing.
+  (refused if the board isn't open, or with 409 if the context switched to another board before
+  dispatch). Accepts plain messages and `/summary` only, refusing every other slash command using
+  `/__say`'s own input parsing.
 - `get_usage()`: returns the running server's cached subscription quota gauges (`/__usage`, never a
   fresh provider probe), with percent used, time window, reading age, `"unavailable"` when missing,
   and a marker when a value is the last successful reading after a failed refresh.

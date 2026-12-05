@@ -1491,32 +1491,13 @@ function attentionItems(rooms) {
       let realRoot;
       try { realRoot = realpathSync(rawRoot); } catch { return send(404, 'text/plain; charset=utf-8', `Folder does not exist: ${rawRoot}`); }
       const base = rooms.find((r) => real(r.cwd) === realRoot);
+      if (!base) {
+        return send(409, 'text/plain; charset=utf-8', `Room ${realRoot} is not loaded on this server.`);
+      }
       try {
-        if (base) {
-          const { ctx: opened, existing } = await openBoardInNewContext(base, rawBoard);
-          return send(200, 'application/json', JSON.stringify({
-            id: opened.id, root: opened.cwd, board: folderOf(opened), title: openBoardTitle(opened), existing,
-          }));
-        }
-        assertRoomCreation(hub);
-        if (!hub.addRoom) return send(409, 'text/plain; charset=utf-8', 'This server cannot open another room.');
-        const isBrain = rawBoard.startsWith(`${BRAINSTORMS}/`);
-        const resumeArg = rawBoard.startsWith('discussions/') ? rawBoard.slice('discussions/'.length) : rawBoard;
-        if (!isBrain && !boardRef(join(realRoot, 'discussions'), resumeArg)) {
-          return send(404, 'text/plain; charset=utf-8', `No board "${rawBoard}" in ${join(realRoot, 'discussions')}.`);
-        }
-        if (isBrain && !existsSync(join(realRoot, rawBoard))) {
-          return send(404, 'text/plain; charset=utf-8', `No brainstorm "${rawBoard}" in ${realRoot}.`);
-        }
-        const defaults = readDefaults();
-        const { ctx: opened } = await hub.addRoom(realRoot, {
-          agents: defaults ? defaults.agents.map(specFor).join(',') : rooms[0].agentSpecs,
-          worker: defaults ? specFor(defaults.worker) : rooms[0].workerSpec ?? 'claude:Worker',
-          reopen: resumeArg,
-        });
-        if (!opened.board) return send(409, 'text/plain; charset=utf-8', `Could not open ${rawBoard}.`);
+        const { ctx: opened, existing } = await openBoardInNewContext(base, rawBoard);
         return send(200, 'application/json', JSON.stringify({
-          id: opened.id, root: opened.cwd, board: folderOf(opened), title: openBoardTitle(opened), existing: false,
+          id: opened.id, root: opened.cwd, board: folderOf(opened), title: openBoardTitle(opened), existing,
         }));
       } catch (err) {
         return send(err.status ?? 500, 'text/plain; charset=utf-8', err.message);

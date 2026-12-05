@@ -334,6 +334,11 @@ function handleScreen(req, res, url, dir, screen) {
       if (screen.peek && (files || !parsedSay.isCommand)) return send(409, 'text/plain; charset=utf-8', 'Read-only: you are peeking at a closed board. Click Back to return to the active board first.');
       // While another node's line is open in View, it is read-only: only these commands pass.
       if (screen.isViewing?.(req.headers['x-view-client']) && !VIEW_COMMANDS.includes(parsedSay.text)) return send(409, 'text/plain; charset=utf-8', `Read-only: you are viewing a received line. Go back to this node's line first.`);
+      // When the caller names the board it expects this context to hold (e.g. MCP send_message),
+      // refuse without delivering if the context has switched to another board meanwhile.
+      if (body?.board !== undefined && body.board !== (screen.room?.active ?? null)) {
+        return send(409, 'text/plain; charset=utf-8', `Board changed: expected ${body.board}, active is ${screen.room?.active ?? 'none'}. Nothing was sent.`);
+      }
       if (files) {
         if (screen.room?.workbench && !screen.work) return send(409, 'text/plain; charset=utf-8', 'This room has no worker input; the page only watches.');
         return sayWithFiles(parsedSay.text, files, body.confirmed === true, body.researchKind,
