@@ -411,3 +411,80 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
   assert.equal(savedProgress[0].detached, true);
   assert.equal(handle.screen.working, null);
 });
+
+test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and pauses if branch moved before lock', async () => {
+  const verifiedSha = '1111111111111111111111111111111111111111';
+  const movedSha = '2222222222222222222222222222222222222222';
+  const closeCalls = [];
+  const notes = [];
+  const workshop = createWorkshop({
+    boards: {
+      boardFacts: () => ({
+        kind: 'sprint', roomType: 'app', isDataAnalysis: false, hasWorker: true,
+        allowsAutoDev: true, started: true, name: '2026-12-05-race',
+        owner: '2026-12-05-race', label: '2026-12-05-race', enabledAgents: 2,
+      }),
+      markStarted: () => {},
+      hasBoard: () => true,
+      isWorkbenchBoard: () => false,
+      leftBehind: async () => '',
+      rollbackReport: async () => {},
+      saveWorkerProgress: () => {},
+    },
+    appendTranscript: appendToTranscript,
+    siblings: () => [],
+    ownerOf: () => '2026-12-05-race',
+    originLabel: () => '2026-12-05-race',
+    toScreen: () => {},
+    out: () => {},
+    red: (s) => s,
+    bold: (s) => s,
+    dim: (s) => s,
+    note: (_h, text, error = false) => { notes.push({ text, error }); },
+    showHeader: () => {},
+    workOf: () => ({ queued: [], running: null, interrupted: [] }),
+    persistWork: () => {},
+    firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
+    clock: () => '00:00',
+    log: () => {},
+    runRound: async () => {},
+    saveSettings: () => {},
+    openBoard: async () => false,
+    refreshQuota: async () => {},
+    defaultInstructions,
+    defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
+    real: (p) => p,
+    git: async (_dir, ...args) => (args[0] === 'rev-parse' ? verifiedSha : ''),
+    gitOk: async () => true,
+    labelledCommits: async () => [],
+    lanePlace: async (_h, lane) => ({ top: '/repo', path: `/repo.workers/${lane}`, branch: `worker/${lane}`, lane }),
+    existingLanes: async () => [],
+    worktreeStatus: async () => ({ exists: true }),
+    workerGitFacts: async () => ({}),
+    checkWorkerReport: () => [],
+    NOTES: '.worker-notes',
+    WORKER_BRANCH: 'worker/main',
+    plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
+    laneOf: () => '2026-12-05-race',
+    refreshWorker: async () => ({}),
+    worktreeFingerprint: async () => '',
+    recordTested: async () => {},
+    checkMergeTreeClean: async () => ({ clean: true, tree: 'aaaa', files: [], error: null }),
+    mergeReadiness: async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: verifiedSha }),
+    catchUpWithBranch: async () => ({ ok: true, targetBranch: 'main' }),
+    closeAndMerge: async (_h, name, snapshot, opts) => {
+      closeCalls.push({ name, snapshot, opts });
+      return { branchMoved: true, expected: opts.expectedBranchHead, actual: movedSha };
+    },
+  });
+
+  const run = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false };
+  const handle = { state: { transcript: [] }, screen: {}, autoDev: run };
+  await workshop.finishAutoDev(handle, run);
+
+  assert.equal(closeCalls.length, 1);
+  assert.equal(closeCalls[0].opts.expectedBranchHead, verifiedSha);
+  assert.equal(run.status, 'paused');
+  assert.match(run.reason, /worker branch moved from 1111111 to 2222222 before merge/);
+  assert.equal(notes.at(-1).error, true);
+});

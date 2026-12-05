@@ -1093,12 +1093,15 @@ async function catchUpWithBranch(ctx, name, { onDone = null } = {}) {
   return { ok: true, targetBranch: target };
 }
 
-async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSnapshot = false, push = false, pushTimeoutMs } = {}) {
+async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSnapshot = false, push = false, pushTimeoutMs, expectedBranchHead = null } = {}) {
   const lockLabel = `Close and Merge for ${name}`;
   const lock = workshop.acquireCloseLock(ctx, lockLabel);
   if (!lock.ok) throw new Error(`Cannot Close and Merge ${name}: ${lock.holder} is already in progress in this room.`);
   try {
     const info = await inspectCloseMerge(ctx, name, { selfLock: lockLabel });
+    if (expectedBranchHead && info.state.branchHead !== expectedBranchHead) {
+      return { branchMoved: true, expected: expectedBranchHead, actual: info.state.branchHead };
+    }
     if (info.catchUp) return { catchUp: true, targetBranch: info.state.targetBranch, behind: info.state.behind, message: info.message };
     if (!skipSnapshot && (!snapshot || info.preview.snapshot !== snapshot)) {
       return { changed: true, preview: info.preview };

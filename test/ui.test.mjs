@@ -9101,3 +9101,65 @@ test('auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attemp
   assert.equal(capped.ctx.autoDev.status, 'paused');
   assert.match(capped.ctx.autoDev.reason, /2 automatic catch-up attempts/);
 });
+
+test('auto-merge: clean catch-up with extra edit in merge commit or separate commit on top pauses instead of merging', async (t) => {
+  const { existsSync, writeFileSync } = await import('node:fs');
+
+  // 1. Extra edit tucked into the merge commit itself (git merge --no-commit, edit, commit).
+  const inMerge = await autoMergeRoom(t, {
+    summaries: [summaryWith('Build A'), '**Agreed**\n- done\n\nOutcome: FINISH'],
+    worker: async (p, { ctx: c, tree, git }) => {
+      if (p.includes('Catch up with main:')) {
+        git(tree, 'merge', '--no-ff', '--no-commit', 'main');
+        writeFileSync(`${tree}/sneaky.txt`, 'unreviewed\n');
+        git(tree, 'add', 'sneaky.txt');
+        git(tree, 'commit', '-q', '-m', `[${c.board.name}] catch up with main`);
+        return `Caught up.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests passed`;
+      }
+      writeFileSync(`${tree}/a.txt`, 'a\n');
+      git(tree, 'add', 'a.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] add a`);
+      const mainBefore = git(c.cwd, 'rev-parse', 'main');
+      const branchHead = git(tree, 'rev-parse', 'HEAD');
+      writeFileSync(`${c.cwd}/other.txt`, 'main\n');
+      git(c.cwd, 'add', 'other.txt');
+      git(c.cwd, 'commit', '-q', '-m', 'main moves cleanly');
+      return `Done.\nDocs: none needed, because test.\nTested: ${branchHead} with main ${mainBefore}: tests passed`;
+    },
+  });
+  await handleLine('/autodev', inMerge.ctx);
+  await inMerge.settle();
+  assert.equal(inMerge.ctx.autoDev.status, 'paused');
+  assert.match(inMerge.ctx.autoDev.reason, /tree differs from a clean merge/);
+  assert.equal(existsSync(`${inMerge.ctx.cwd}/sneaky.txt`), false);
+  assert.ok(!inMerge.ctx.screen.room.closedBoards.includes(inMerge.ctx.board.name));
+
+  // 2. Clean merge commit followed by an extra commit on top.
+  const extraCommit = await autoMergeRoom(t, {
+    summaries: [summaryWith('Build B'), '**Agreed**\n- done\n\nOutcome: FINISH'],
+    worker: async (p, { ctx: c, tree, git }) => {
+      if (p.includes('Catch up with main:')) {
+        git(tree, 'merge', '--no-ff', '-m', `[${c.board.name}] catch up with main`, 'main');
+        writeFileSync(`${tree}/extra.txt`, 'unreviewed commit\n');
+        git(tree, 'add', 'extra.txt');
+        git(tree, 'commit', '-q', '-m', `[${c.board.name}] extra tweak`);
+        return `Caught up and tweaked.\nDocs: none needed, because test.\nTested: ${git(tree, 'rev-parse', 'HEAD')} with main ${git(c.cwd, 'rev-parse', 'main')}: tests passed`;
+      }
+      writeFileSync(`${tree}/b.txt`, 'b\n');
+      git(tree, 'add', 'b.txt');
+      git(tree, 'commit', '-q', '-m', `[${c.board.name}] add b`);
+      const mainBefore = git(c.cwd, 'rev-parse', 'main');
+      const branchHead = git(tree, 'rev-parse', 'HEAD');
+      writeFileSync(`${c.cwd}/other.txt`, 'main\n');
+      git(c.cwd, 'add', 'other.txt');
+      git(c.cwd, 'commit', '-q', '-m', 'main moves cleanly');
+      return `Done.\nDocs: none needed, because test.\nTested: ${branchHead} with main ${mainBefore}: tests passed`;
+    },
+  });
+  await handleLine('/autodev', extraCommit.ctx);
+  await extraCommit.settle();
+  assert.equal(extraCommit.ctx.autoDev.status, 'paused');
+  assert.match(extraCommit.ctx.autoDev.reason, /created 2 commits/);
+  assert.equal(existsSync(`${extraCommit.ctx.cwd}/extra.txt`), false);
+  assert.ok(!extraCommit.ctx.screen.room.closedBoards.includes(extraCommit.ctx.board.name));
+});

@@ -207,3 +207,27 @@ test('pushBranch & closeAndMerge(push: true): pushes to local bare remote, or re
   assert.equal(pushed.target, 'origin/main');
   assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
 });
+
+test('closeAndMerge: refuses to merge if worker branch moved after expectedBranchHead verification', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-05-moved' });
+  const place = await workerPlace(f.root, f.name);
+  await ensureWorktree(place);
+  writeFileSync(join(place.path, 'a.txt'), 'v1\n');
+  f.git(place.path, 'add', 'a.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] v1`);
+  const verifiedSha = f.git(place.path, 'rev-parse', 'HEAD');
+
+  // Branch moves after verification and gets a passing Tested: report for the new tip.
+  writeFileSync(join(place.path, 'b.txt'), 'v2\n');
+  f.git(place.path, 'add', 'b.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] v2`);
+  const movedSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${movedSha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  const res = await f.actions.closeAndMerge(f.handle, f.name, null, { skipSnapshot: true, push: true, expectedBranchHead: verifiedSha });
+  assert.deepEqual(res, { branchMoved: true, expected: verifiedSha, actual: movedSha });
+  assert.equal(f.git(f.root, 'rev-parse', 'HEAD'), mainSha, 'main must not move when branchHead moved');
+  assert.equal(f.closeCalls.length, 0);
+  assert.equal(f.state.getLock(), null);
+});

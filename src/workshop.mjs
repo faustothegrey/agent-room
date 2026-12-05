@@ -638,7 +638,7 @@ async function startAutoCatchUp(ctx, run, name, place, state, attempts) {
     pauseAutoDevForMerge(ctx, run, `auto-merge catch-up failed: ${err.message}`);
   }
 }
-async function runAutoMergeStep(ctx, run, attempts = 0) {
+async function runAutoMergeStep(ctx, run, attempts = 0, expectedBranchHead = null) {
   if (ctx.stopped || ctx.autoDev !== run) return;
   const f = boards.boardFacts(ctx);
   const name = f.name;
@@ -646,13 +646,20 @@ async function runAutoMergeStep(ctx, run, attempts = 0) {
   if (place.disabled) return finishAutoDevManual(ctx, run);
   const state = await mergeReadiness(ctx, place);
   if (!state.show) return finishAutoDevManual(ctx, run);
+  if (expectedBranchHead && state.branchHead !== expectedBranchHead) {
+    return pauseAutoDevForMerge(ctx, run, `worker branch moved from ${expectedBranchHead.slice(0, 7)} to ${state.branchHead.slice(0, 7)} after verification; review and agree on a fresh FINISH before merging`);
+  }
+  const verifiedHead = expectedBranchHead ?? state.branchHead;
 
   if (state.canMerge) {
     log(ctx, `_(auto-merge: merging ${place.branch} into ${state.targetBranch})_\n\n`);
     try {
-      const res = await closeAndMerge(ctx, name, null, { skipSnapshot: true, push: true });
+      const res = await closeAndMerge(ctx, name, null, { skipSnapshot: true, push: true, expectedBranchHead: verifiedHead });
+      if (res?.branchMoved) {
+        return pauseAutoDevForMerge(ctx, run, `worker branch moved from ${res.expected.slice(0, 7)} to ${res.actual.slice(0, 7)} before merge; review and agree on a fresh FINISH before merging`);
+      }
       if (res?.catchUp) {
-        return await startAutoCatchUp(ctx, run, name, place, { ...state, catchUp: true, targetBranch: res.targetBranch }, attempts);
+        return await startAutoCatchUp(ctx, run, name, place, { ...state, branchHead: verifiedHead, catchUp: true, targetBranch: res.targetBranch }, attempts);
       }
       if (ctx.autoDev === run) {
         Object.assign(run, { status: 'finished', reason: null, waiting: false, autoMerge: null });
@@ -666,7 +673,7 @@ async function runAutoMergeStep(ctx, run, attempts = 0) {
   }
 
   if (state.catchUp) {
-    return await startAutoCatchUp(ctx, run, name, place, state, attempts);
+    return await startAutoCatchUp(ctx, run, name, place, { ...state, branchHead: verifiedHead }, attempts);
   }
 
   return pauseAutoDevForMerge(ctx, run, `auto-merge blocked: ${state.disabledReason}`);
@@ -690,29 +697,51 @@ async function autoDevMerge(ctx) {
   const f = boards.boardFacts(ctx);
   const place = await lanePlace(ctx, f.name);
   if (place.disabled) return finishAutoDevManual(ctx, run);
-  if (checkMergeTreeClean) {
-    const mergeCommits = (await git(place.top, 'rev-list', '--merges', '--parents', `${am.beforeHead}..refs/heads/${place.branch}`).catch(() => ''))
-      .split('\n').filter(Boolean);
-    for (const line of mergeCommits) {
-      const [, p1, p2] = line.split(' ');
-      if (!p1 || !p2) continue;
-      const check = await checkMergeTreeClean(place.top, p1, p2);
-      if (!check.clean) {
-        const why = check.files.length
-          ? `catch-up had conflicts (${check.files.join(', ')}); review and agree on a fresh FINISH before merging`
-          : `catch-up merge could not be verified clean${check.error ? ` (${check.error})` : ''}; review and agree on a fresh FINISH before merging`;
-        return pauseAutoDevForMerge(ctx, run, why);
-      }
-    }
+  if (!checkMergeTreeClean) {
+    return pauseAutoDevForMerge(ctx, run, 'catch-up merge could not be verified clean (merge preview check unavailable); review and agree on a fresh FINISH before merging');
   }
-  await runAutoMergeStep(ctx, run, am.attempts);
+  const branchHead = await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null);
+  if (!branchHead) {
+    return pauseAutoDevForMerge(ctx, run, `worker branch ${place.branch} could not be read after catch-up; review and agree on a fresh FINISH before merging`);
+  }
+  const firstParentCommits = (await git(place.top, 'rev-list', '--first-parent', '--parents', `${am.beforeHead}..${branchHead}`).catch(() => ''))
+    .split('\n').filter(Boolean);
+  if (firstParentCommits.length !== 1) {
+    const why = firstParentCommits.length === 0
+      ? 'catch-up did not create a merge commit; review and agree on a fresh FINISH before merging'
+      : `catch-up created ${firstParentCommits.length} commits (expected only a single clean merge commit); review and agree on a fresh FINISH before merging`;
+    return pauseAutoDevForMerge(ctx, run, why);
+  }
+  const [mergeSha, ...parents] = firstParentCommits[0].split(' ');
+  if (mergeSha !== branchHead || parents.length !== 2 || parents[0] !== am.beforeHead) {
+    return pauseAutoDevForMerge(ctx, run, 'catch-up did not produce a single merge commit on top of the reviewed commit; review and agree on a fresh FINISH before merging');
+  }
+  const secondParent = parents[1];
+  if (!await gitOk(place.top, 'merge-base', '--is-ancestor', secondParent, am.targetBranch)) {
+    return pauseAutoDevForMerge(ctx, run, `catch-up merged a commit not on ${am.targetBranch}; review and agree on a fresh FINISH before merging`);
+  }
+  const check = await checkMergeTreeClean(place.top, am.beforeHead, secondParent);
+  if (!check.clean || !check.tree) {
+    const why = check.files.length
+      ? `catch-up had conflicts (${check.files.join(', ')}); review and agree on a fresh FINISH before merging`
+      : `catch-up merge could not be verified clean${check.error ? ` (${check.error})` : ''}; review and agree on a fresh FINISH before merging`;
+    return pauseAutoDevForMerge(ctx, run, why);
+  }
+  const actualTree = await git(place.top, 'rev-parse', `${branchHead}^{tree}`).catch(() => null);
+  if (!actualTree || actualTree !== check.tree) {
+    return pauseAutoDevForMerge(ctx, run, 'catch-up merge tree differs from a clean merge (contains extra edits); review and agree on a fresh FINISH before merging');
+  }
+  await runAutoMergeStep(ctx, run, am.attempts, branchHead);
 }
 async function finishAutoDev(ctx, run) {
   const f = boards.boardFacts(ctx);
   if (!f.allowsAutoDev || !f.name || (f.enabledAgents ?? 0) < 2 || !mergeReadiness || !catchUpWithBranch || !closeAndMerge) {
     return finishAutoDevManual(ctx, run);
   }
-  await runAutoMergeStep(ctx, run, 0);
+  const place = await lanePlace(ctx, f.name);
+  if (place.disabled) return finishAutoDevManual(ctx, run);
+  const agreedBranchHead = await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null);
+  await runAutoMergeStep(ctx, run, 0, agreedBranchHead);
 }
 // After a report's round and its summary: send the next instruction, or stop.
 async function decide(ctx, run, status) {
