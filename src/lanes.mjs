@@ -1298,13 +1298,13 @@ const workerFacts = {
   async laneUnchangedAtCommit(ctx, name, commit) {
     const place = await placeFor(ctx, name);
     if (place.disabled || await workshop.leftovers(ctx, place) !== false) return false;
-    return await git(place.path, 'rev-parse', 'HEAD').catch(() => null) === commit;
+    return await git(place.path, 'rev-parse', 'HEAD') === commit;
   },
   async isVerifiedRollbackCommit(ctx, name, commit) {
     const place = await placeFor(ctx, name);
     if (place.disabled || await workshop.leftovers(ctx, place) !== false) return false;
     const body = await git(place.path, 'show', '-s', '--format=%B', commit).catch(() => '');
-    return await git(place.path, 'rev-parse', 'HEAD').catch(() => null) === commit &&
+    return await git(place.path, 'rev-parse', 'HEAD') === commit &&
       body.startsWith(`[${name}] rollback`) &&
       body.split('\n').includes(`Agent-Room-Rollback-Origin: ${name}`);
   },

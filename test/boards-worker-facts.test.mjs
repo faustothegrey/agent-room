@@ -194,6 +194,38 @@ test('boards rollbackReport and confirmRollbackArchive use workerFacts and refus
   assert.equal(h.shop.rollbacks.has(name), false);
 });
 
+test('boards confirmRollbackArchive and rollbackReport propagate HEAD-check errors and reset shop.confirming', async (t) => {
+  const name = '2026-12-05-rollback-head-err';
+  const sha = 'b'.repeat(40);
+  const headErr = new Error('git rev-parse: not a git repository');
+  const h = makeBoardsHarness(t, {
+    isVerifiedRollbackCommit: async () => { throw headErr; },
+    laneUnchangedAtCommit: async () => { throw headErr; },
+  });
+  mkdirSync(join(h.cwd, 'discussions', name), { recursive: true });
+  checkpointsStore.setClosed(h.cwd, name, true);
+
+  const rollback = { name, task: 'rollback', status: 'running', report: null, commit: null };
+  h.shop.rollbacks.set(name, rollback);
+
+  await assert.rejects(
+    () => h.boards.rollbackReport(h.ctx, rollback, { text: `Done.\nRollback ready: ${sha}` }),
+    (err) => err === headErr,
+  );
+  assert.equal(rollback.status, 'needs review');
+  assert.equal(rollback.commit, null);
+
+  rollback.status = 'ready';
+  rollback.commit = sha;
+  await assert.rejects(
+    () => h.boards.confirmRollbackArchive(h.ctx, name),
+    (err) => err === headErr,
+  );
+  assert.equal(h.shop.confirming, false);
+  assert.equal(existsSync(join(h.cwd, 'discussions', name)), true);
+  assert.equal(existsSync(join(h.cwd, 'discussions', 'archive', name)), false);
+});
+
 test('boards leftBehind reports inspection failure as "it could not be inspected" and keeps exact wording', async (t) => {
   const name = '2026-12-05-left-behind';
   const at = '2026-12-05T08:15:00.000Z';
@@ -393,4 +425,9 @@ test('lanes workerFacts reports real Git facts and propagates git failures witho
   // Rename main away so `main..worker/<name>` fails -> must throw, not return []
   git(root, 'branch', '-m', 'main', 'trunk');
   await assert.rejects(() => wf.unmergedCommits(handle, name));
+
+  // Missing worktree directory -> rev-parse HEAD fails and rejects (not false) for both rollback checks
+  rmSync(own.path, { recursive: true, force: true });
+  await assert.rejects(() => wf.laneUnchangedAtCommit(handle, name, rbSha), /git rev-parse:/);
+  await assert.rejects(() => wf.isVerifiedRollbackCommit(handle, name, rbSha), /git rev-parse:/);
 });
