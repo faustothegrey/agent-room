@@ -128,3 +128,6 @@ auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attempt catc
 auto-merge: clean catch-up with extra edit in merge commit or separate commit on top pauses instead of merging
 change tracking (1, 2, 5, 7): multi-edit diff, Mark reviewed saves shown version, survives restart, stale version refused, path/origin checked
 closeAndMerge: merges only expectedBranchHead and keeps worktree, branch, and sprint open if branch moves during merge
+mcp open_board opens in a new context without disturbing other boards, and calling twice leaves one context
+Reload succeeds and /move <sprint> deferred still checks unmerged commits via workerFacts
+schedule HTTP endpoints: create task on disk, reject workbench board, and disable linked recurring task on /convert
