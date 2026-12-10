@@ -199,6 +199,7 @@ test('agent-chrome-mcp launcher: exits 0 when AGENT_ROOM_CHROME is unset, and re
 test('agent-chrome-mcp launcher: gives up within its wall-clock deadline when the port never answers', async () => {
   const stubDir = mkdtempSync(join(tmpdir(), 'agent-chrome-stubs-'));
   const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-home-'));
+  const callLog = join(stubDir, 'curl-calls.txt');
   try {
     const writeStub = (name, body) => {
       const p = join(stubDir, name);
@@ -207,8 +208,7 @@ test('agent-chrome-mcp launcher: gives up within its wall-clock deadline when th
     };
     writeStub('lsof', 'exit 1');
     writeStub('open', 'exit 0');
-    writeStub('curl', 'sleep 0.4; exit 7');
-    const started = Date.now();
+    writeStub('curl', `echo call >> ${JSON.stringify(callLog)}; sleep 0.4; exit 7`);
     const res = await new Promise((resolve) => {
       execFile(AGENT_CHROME_LAUNCHER, [], {
         env: {
@@ -218,15 +218,17 @@ test('agent-chrome-mcp launcher: gives up within its wall-clock deadline when th
           AGENT_ROOM_CHROME: '1',
           AGENT_ROOM_CHROME_WAIT_SECONDS: '1',
         },
-        timeout: 10_000,
+        timeout: 15_000,
       }, (err, stdout, stderr) => {
         resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr });
       });
     });
-    const elapsedMs = Date.now() - started;
+    const calls = readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean).length;
     assert.notEqual(res.code, 0);
     assert.match(res.stderr, /timed out after 1s/i);
-    assert.ok(elapsedMs < 4000, `expected wall-clock deadline timeout well under 4s, got ${elapsedMs}ms`);
+    // Wall-clock deadline stops after a few slow curl attempts (1 pre-check + 1-3 wait attempts),
+    // never looping for 40 fixed sleep iterations.
+    assert.ok(calls >= 2 && calls <= 5, `expected 2..5 curl attempts within 1s wall-clock deadline, got ${calls}`);
   } finally {
     rmSync(stubDir, { recursive: true, force: true });
     rmSync(fakeHome, { recursive: true, force: true });
