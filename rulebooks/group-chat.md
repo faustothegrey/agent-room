@@ -56,6 +56,9 @@
 - **Rendered pages:** All discussion agents (Claude, Codex and Agy) can open pages in the
   separate agents' Chrome (which may be signed into the User's personal account; no agent uses
   the User's everyday Chrome), for example a local prototype on `localhost`, and take screenshots
-  to see what the code actually draws. Close the tabs you open. Never sign in, fill in forms,
-  buy or send anything there. Agents without a browser read HTML and Markdown as text only; say
-  so when it matters.
+  to see what the code actually draws. Close the tabs you open. In an app the User asks you to
+  test (including an instance you launch for that test), you may fill in forms, click and make
+  ordinary state changes. On other pages—including agent-room's own UI—do not fill in forms or
+  change state unless the User asks. Never sign in, buy, send anything or take other
+  outward-facing actions anywhere in that browser without the User's explicit authorization.
+  Agents without a browser read HTML and Markdown as text only; say so when it matters.
