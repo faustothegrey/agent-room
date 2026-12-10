@@ -5,7 +5,7 @@
     </marker>
   </defs>
   <rect width="1080" height="800" fill="#fff"/>
-  <text x="20" y="28" font-size="17" font-weight="bold">One agent turn across providers — src/agents.mjs (checked 2026-11-13)</text>
+  <text x="20" y="28" font-size="17" font-weight="bold">One agent turn across providers — src/agents.mjs (checked 2026-12-10)</text>
   <text x="20" y="46" font-size="12" fill="#555">Each turn spawns one headless CLI process via run(), resumes the provider's session, sends the prompt on stdin, and parses stdout.</text>
 
   <!-- Caller box -->
@@ -36,12 +36,12 @@
   <text x="32" y="322" font-family="monospace" font-size="11">--append-system-prompt &lt;instructions&gt;</text>
 
   <text x="32" y="346" font-weight="bold" fill="#1168bd">Tools &amp; access (discussion &amp; worker alike)</text>
-  <text x="32" y="362" font-size="11">• <tspan font-family="monospace">--chrome --strict-mcp-config</tspan></text>
-  <text x="42" y="376" font-size="10.5" fill="#444">(no external MCP servers / claude.ai connectors)</text>
+  <text x="32" y="362" font-size="10.5">• <tspan font-family="monospace">--mcp-config &lt;agent_chrome&gt; --strict-mcp-config</tspan></text>
+  <text x="42" y="376" font-size="10" fill="#444">(agents' Chrome via bin/agent-chrome-mcp; no connectors)</text>
   <text x="32" y="392" font-size="11">• <tspan font-family="monospace">--allowedTools … --tools …</tspan> (last, variadic):</text>
   <text x="42" y="406" font-size="10.5" fill="#444">Read, Grep, Glob, Edit, Write, WebSearch,</text>
   <text x="42" y="420" font-size="10.5" fill="#444">WebFetch, Task, Skill, ToolSearch, Bash,</text>
-  <text x="42" y="434" font-size="10.5" fill="#444">+ 11 Chrome look-and-click tools</text>
+  <text x="42" y="434" font-size="10.5" fill="#444">+ <tspan font-family="monospace">mcp__agent_chrome__*</tspan> (all agents' Chrome tools)</text>
 
   <text x="32" y="458" font-weight="bold" fill="#1168bd">stdin / stdout &amp; usage</text>
   <text x="32" y="474" font-size="11">• <tspan font-family="monospace">stdin</tspan>: <tspan font-family="monospace">prompt</tspan> only</text>
@@ -66,11 +66,12 @@
   <text x="387" y="322" font-family="monospace" font-size="10.5">-c developer_instructions="&lt;JSON string&gt;"</text>
 
   <text x="387" y="346" font-weight="bold" fill="#1168bd">Tools &amp; access (discussion &amp; worker alike)</text>
-  <text x="387" y="362" font-size="11">• <tspan font-family="monospace">--skip-git-repo-check</tspan></text>
-  <text x="387" y="378" font-size="11">• <tspan font-family="monospace">-c sandbox_mode="danger-full-access"</tspan></text>
-  <text x="400" y="392" font-size="10.5" fill="#444">(no sandbox: any file, command or network)</text>
-  <text x="387" y="408" font-size="11">• <tspan font-family="monospace">-c web_search="live"</tspan></text>
-  <text x="387" y="424" font-size="11">• Optional model: <tspan font-family="monospace">-m &lt;model&gt;</tspan></text>
+  <text x="387" y="362" font-size="10.5">• <tspan font-family="monospace">--skip-git-repo-check</tspan>, <tspan font-family="monospace">-c web_search="live"</tspan></text>
+  <text x="387" y="376" font-size="10.5">• <tspan font-family="monospace">-c sandbox_mode="danger-full-access"</tspan></text>
+  <text x="387" y="390" font-size="10" fill="#444">• Disables <tspan font-family="monospace">apps</tspan>, <tspan font-family="monospace">computer/browser_use</tspan>, <tspan font-family="monospace">cua/node_repl</tspan></text>
+  <text x="387" y="404" font-size="10.5">• <tspan font-family="monospace">-c mcp_servers.agent_chrome</tspan> (<tspan font-family="monospace">bin/agent-chrome-mcp</tspan>)</text>
+  <text x="397" y="418" font-size="10" fill="#444">+ <tspan font-family="monospace">AGENT_ROOM_CHROME=1</tspan> (agents' Chrome)</text>
+  <text x="387" y="432" font-size="10.5">• Optional model: <tspan font-family="monospace">-m &lt;model&gt;</tspan></text>
 
   <text x="387" y="458" font-weight="bold" fill="#1168bd">stdin / stdout &amp; usage</text>
   <text x="387" y="474" font-size="11">• <tspan font-family="monospace">stdin</tspan> (<tspan font-family="monospace">-</tspan>): <tspan font-family="monospace">prompt</tspan> only</text>
@@ -97,9 +98,10 @@
 
   <text x="742" y="362" font-weight="bold" fill="#1168bd">Tools &amp; access (discussion &amp; worker alike)</text>
   <text x="742" y="378" font-size="11">• <tspan font-family="monospace">--dangerously-skip-permissions</tspan></text>
-  <text x="742" y="394" font-size="11">• Optional model: <tspan font-family="monospace">--model &lt;model&gt;</tspan></text>
-  <text x="742" y="410" font-size="10.5" fill="#444">• (README: agy also loads its own local</text>
-  <text x="752" y="424" font-size="10.5" fill="#444">instructions; not configured by agents.mjs)</text>
+  <text x="742" y="394" font-size="10.5">• env <tspan font-family="monospace">AGENT_ROOM_CHROME=1</tspan> (agents' Chrome</text>
+  <text x="752" y="408" font-size="10" fill="#444">via global <tspan font-family="monospace">agent-chrome</tspan> MCP if added)</text>
+  <text x="742" y="424" font-size="10.5">• Optional model: <tspan font-family="monospace">--model &lt;model&gt;</tspan></text>
+  <text x="742" y="438" font-size="10" fill="#444">• Also loads local instructions (not set by agents.mjs)</text>
 
   <text x="742" y="458" font-weight="bold" fill="#1168bd">stdin / stdout &amp; usage</text>
   <text x="742" y="474" font-size="11">• <tspan font-family="monospace">stdin</tspan>: <tspan font-family="monospace">[rules +] prompt</tspan></text>
@@ -114,7 +116,7 @@
 
   <!-- Shared run() box (x=20..705, width=685) -->
   <rect x="20" y="568" width="685" height="160" rx="4" fill="#f3f7fb" stroke="#1168bd" stroke-width="1.5"/>
-  <text x="34" y="590" fill="#1168bd" font-weight="bold" font-size="13">Shared process runner — run(command, args, { input, cwd, timeoutMs, procs, record })</text>
+  <text x="34" y="590" fill="#1168bd" font-weight="bold" font-size="13">Shared process runner — run(command, args, { input, cwd, env, timeoutMs, procs, record })</text>
   <text x="34" y="610" font-size="11">• Spawns <tspan font-family="monospace">spawn(command, args, { cwd: at(cwd), detached: true, stdio: ['pipe','pipe','pipe'] })</tspan></text>
   <text x="34" y="627" font-size="11">• Working directory <tspan font-family="monospace">at(cwd)</tspan>: room root for discussion agents;</text>
   <text x="44" y="642" font-size="11"><tspan font-family="monospace">&lt;repo&gt;.workers/&lt;name&gt;/</tspan> (or <tspan font-family="monospace">&lt;repo&gt;.worker/</tspan> for brainstorm / pre-title) for the worker</text>

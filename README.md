@@ -40,6 +40,34 @@ address is printed without opening a browser unless `--open` is supplied.
 For terminal input instead, use `npm run terminal`. There is no worker input in terminal
 mode; `/docs` opens a document separately in the browser.
 
+## Agents' Chrome (Claude, Codex and Agy)
+
+Claude, Codex and Agy agents all share a separate Google Chrome instance reserved for agents (no
+agent uses your everyday Chrome), launched on demand by
+[`bin/agent-chrome-mcp`](bin/agent-chrome-mcp) using its own profile
+(`~/.local/share/agent-room/chrome-profile`) on `http://127.0.0.1:9339` and
+`chrome-devtools-mcp@1.16.0`. The launcher never uses `--autoConnect` and never connects to any
+other port, so your everyday Chrome stays out of reach; if port `9339` is held by another process
+(not Google Chrome with that profile), it stops with an error instead of connecting.
+
+- **Shared across rooms and agents:** all rooms and agents share this one agents' Chrome, so an
+  agent can see tabs another left open. The CLIs start MCP servers at turn start, so the agents'
+  Chrome opens on the first Claude, Codex or Agy turn of a session (even a text-only one) and
+  stays open after the turn; agent-room does not stop it.
+- **Claude:** wired automatically per turn via `--mcp-config` (`agent_chrome` server with
+  `AGENT_ROOM_CHROME=1`), `--strict-mcp-config`, and `--allowedTools` including
+  `mcp__agent_chrome__*` (no `--chrome` extension).
+- **Codex:** wired automatically per turn via `-c mcp_servers.agent_chrome.command=…` with
+  `AGENT_ROOM_CHROME=1`.
+- **Agy (one-time setup):** register the launcher once globally in Agy:
+
+  ```sh
+  agy mcp add agent-chrome /absolute/path/to/agent-room/bin/agent-chrome-mcp
+  ```
+
+  agent-room sets `AGENT_ROOM_CHROME=1` on Agy turns. In Agy sessions outside agent-room
+  (`AGENT_ROOM_CHROME` unset), the launcher exits `0` at once and does nothing.
+
 ## Chrome attention badge
 
 The optional **agent-room Attention** extension shows which boards and scheduled runs need your
@@ -128,17 +156,23 @@ startup checks and the scheduled checks (one run at a time, notifying every open
 run starts and finishes so other tabs stay in sync), showing one line per capability and provider:
 `passed`, `failed` (with its error), `couldn't verify` (with details), or `not given by agent-room`
 (derived from the launch configuration in `src/agents.mjs`: desktop computer use for Claude, Codex
-and Agy, and browser use for Codex and Agy). All probes run independently in parallel, each in an
+and Agy). All probes run independently in parallel, each in an
 empty temporary folder with the CLI default model and a 90-second timeout, so one failure or timeout
-does not hide the others. For Claude browser use, the server starts a fresh `claude -p` with
-`--chrome --strict-mcp-config` and only the Chrome tools and `ToolSearch` allowed (no Bash,
-WebFetch or file tools), asking it to open a one-off probe page served by this server with a random
-per-run code, click its button (which POSTs the code back), and close the tab. The probe passes only
+does not hide the others. For **Browser use**, Claude, Codex and Agy each get a one-off probe page
+served by this server with a random per-run code, and are asked to open it in a new tab, click its
+button (which POSTs the code back), and close the tab. Claude runs a fresh `claude -p` with
+`--mcp-config` (`agent_chrome` with `AGENT_ROOM_CHROME=1`), `--strict-mcp-config`, and only
+`mcp__agent_chrome__*` and `ToolSearch` allowed (no Bash, WebFetch or file tools); Codex runs
+`codex exec` with `CODEX_ROOM_ARGS`, the `agent_chrome` MCP overrides, `--ephemeral` and
+`AGENT_ROOM_CHROME=1`; Agy runs with `AGY_ROOM_ARGS` and `AGENT_ROOM_CHROME=1`. Each browser probe
+passes only
 when the server receives that click with that run's code (the agent's reply is not evidence), stays
-active until Claude exits or times out, invalidates the code when the run finishes, and
+active until the CLI exits or times out, invalidates the code when the run finishes, and
 distinguishes "page opened, button not clicked" from "page never opened". For Codex and Agy
-**Network from the shell**, each provider runs once with its room launch flags (`codex exec --json
---skip-git-repo-check -c sandbox_mode="danger-full-access" --ephemeral`, `agy --output-format json
+**Network from the shell**, each provider runs once with its room launch flags (`codex exec` with
+`CODEX_ROOM_ARGS` — `--json --skip-git-repo-check -c sandbox_mode="danger-full-access"` plus the
+disabled `features.{apps,computer_use,browser_use,browser_use_external}` and
+`mcp_servers.{cua_repl,node_repl}` overrides — and `--ephemeral`, `agy --output-format json
 --dangerously-skip-permissions`) and is asked to fetch both a per-provider local probe URL on this
 server and `https://api.ipify.org`, reporting `PUBLIC_IP:` or `PUBLIC_ERROR:`. Local passes only
 when the server receives a GET of that provider's code (invalidated when the run finishes; the reply
@@ -150,9 +184,14 @@ kept in memory only, with their time.
 
 **Permission mode.** Check now and the startup checks also compare, per provider, agent-room's
 launch mode with what the CLI's own configuration says. Agent-room launches Claude with an
-`--allowedTools` list (no permission-mode flag), Codex with `-c sandbox_mode="danger-full-access"`
-(which wins over `config.toml`; `codex exec` never stops for approvals) and Agy with
-`--dangerously-skip-permissions`. The files read are `~/.claude/settings.json` (or
+`--allowedTools` list (including `mcp__agent_chrome__*`, via `--mcp-config` and
+`--strict-mcp-config`, no permission-mode flag), Codex with `-c sandbox_mode="danger-full-access"`
+(which wins over `config.toml`; `codex exec` never stops for approvals), `-c` overrides
+disabling `features.apps`, `features.computer_use`, `features.browser_use`,
+`features.browser_use_external`, and the `cua_repl` and `node_repl` MCP servers (keeping the normal
+`CODEX_HOME`), plus `agent_chrome` MCP with `AGENT_ROOM_CHROME=1`, and Agy with
+`--dangerously-skip-permissions` and `AGENT_ROOM_CHROME=1` (using the global `agent-chrome` entry
+if added). The files read are `~/.claude/settings.json` (or
 `$CLAUDE_CONFIG_DIR/settings.json`), `~/.codex/config.toml` (or `$CODEX_HOME`) and
 `~/.gemini/antigravity-cli/settings.json`. For Claude, the live mode comes from the `init` event of
 the latest Claude Test prompt; it wins over the file's `permissions.defaultMode`. A missing file means no local override.

@@ -132,3 +132,7 @@ mcp open_board opens in a new context without disturbing other boards, and calli
 Reload succeeds and /move <sprint> deferred still checks unmerged commits via workerFacts
 schedule HTTP endpoints: create task on disk, reject workbench board, and disable linked recurring task on /convert
 mcp send_message targets only the named open board, refuses unopened boards, and enforces /__say command parsing
+mcp read_board reads live status, messages, and tokens from open context and saved state from disk when unopened
+agent-chrome-mcp launcher: gives up within its wall-clock deadline when the port never answers
+closeAndMerge: refuses to merge if worker branch moved after expectedBranchHead verification
+mcp send_message rejects stale target with 409 when context switched boards before dispatch
