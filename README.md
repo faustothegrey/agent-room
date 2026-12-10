@@ -137,8 +137,10 @@ per-run code, click its button (which POSTs the code back), and close the tab. T
 when the server receives that click with that run's code (the agent's reply is not evidence), stays
 active until Claude exits or times out, invalidates the code when the run finishes, and
 distinguishes "page opened, button not clicked" from "page never opened". For Codex and Agy
-**Network from the shell**, each provider runs once with its room launch flags (`codex exec --json
---skip-git-repo-check -c sandbox_mode="danger-full-access" --ephemeral`, `agy --output-format json
+**Network from the shell**, each provider runs once with its room launch flags (`codex exec` with
+`CODEX_ROOM_ARGS` — `--json --skip-git-repo-check -c sandbox_mode="danger-full-access"` plus the
+disabled `features.{apps,computer_use,browser_use,browser_use_external}` and
+`mcp_servers.{cua_repl,node_repl}` overrides — and `--ephemeral`, `agy --output-format json
 --dangerously-skip-permissions`) and is asked to fetch both a per-provider local probe URL on this
 server and `https://api.ipify.org`, reporting `PUBLIC_IP:` or `PUBLIC_ERROR:`. Local passes only
 when the server receives a GET of that provider's code (invalidated when the run finishes; the reply
@@ -151,8 +153,10 @@ kept in memory only, with their time.
 **Permission mode.** Check now and the startup checks also compare, per provider, agent-room's
 launch mode with what the CLI's own configuration says. Agent-room launches Claude with an
 `--allowedTools` list (no permission-mode flag), Codex with `-c sandbox_mode="danger-full-access"`
-(which wins over `config.toml`; `codex exec` never stops for approvals) and Agy with
-`--dangerously-skip-permissions`. The files read are `~/.claude/settings.json` (or
+(which wins over `config.toml`; `codex exec` never stops for approvals) and `-c` overrides
+disabling `features.apps`, `features.computer_use`, `features.browser_use`,
+`features.browser_use_external`, and the `cua_repl` and `node_repl` MCP servers (keeping the normal
+`CODEX_HOME`), and Agy with `--dangerously-skip-permissions`. The files read are `~/.claude/settings.json` (or
 `$CLAUDE_CONFIG_DIR/settings.json`), `~/.codex/config.toml` (or `$CODEX_HOME`) and
 `~/.gemini/antigravity-cli/settings.json`. For Claude, the live mode comes from the `init` event of
 the latest Claude Test prompt; it wins over the file's `permissions.defaultMode`. A missing file means no local override.

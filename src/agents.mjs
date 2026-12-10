@@ -23,7 +23,15 @@ export const CHROME_TOOLS = ['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_
 // they need no approval, but outside it they do.
 const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', ...CHROME_TOOLS, 'Bash'];
 const CLAUDE_CHROME = CHROME_TOOLS.length > 0 && CHROME_TOOLS.every((t) => CLAUDE_ALLOWED.includes(t));
-export const CODEX_ROOM_ARGS = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="danger-full-access"'];
+export const CODEX_ROOM_ARGS = [
+  '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="danger-full-access"',
+  '-c', 'features.apps=false',
+  '-c', 'features.computer_use=false',
+  '-c', 'features.browser_use=false',
+  '-c', 'features.browser_use_external=false',
+  '-c', 'mcp_servers.cua_repl={command="/usr/bin/true", enabled=false}',
+  '-c', 'mcp_servers.node_repl={command="/usr/bin/true", enabled=false}',
+];
 export const AGY_ROOM_ARGS = ['--output-format', 'json', '--dangerously-skip-permissions'];
 export const HERMES_ROOM_ARGS = ['chat', '--yolo', '--source', 'tool'];
 // Capabilities agent-room grants each provider via its launch flags (one source of truth for
@@ -257,7 +265,7 @@ export function parseClaudeStream(stdout, now = Date.now()) {
 // block unattended work, compared with the launch mode, is a problem: normal yolo is not.
 export const LAUNCH_MODES = {
   claude: `--allowedTools ${CLAUDE_ALLOWED.filter((t) => !t.startsWith('mcp__')).join(', ')} and ${CHROME_TOOLS.length} Claude in Chrome tools; no permission-mode flag`,
-  codex: 'sandbox_mode="danger-full-access" (-c, over config.toml); exec never stops for approvals',
+  codex: 'sandbox_mode="danger-full-access" (-c, over config.toml); exec never stops for approvals; apps, computer_use, browser_use, browser_use_external, cua_repl and node_repl disabled',
   agy: '--dangerously-skip-permissions',
 };
 export const permissionFiles = (home = homedir(), env = process.env) => ({

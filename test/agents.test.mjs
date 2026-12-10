@@ -91,6 +91,39 @@ test('codex: resumes the thread it was given and runs without a sandbox every ca
   }
 });
 
+test('codex: disables apps, computer_use, browser_use, and cua_repl/node_repl on fresh and resumed launches', async () => {
+  const first = '{"type":"thread.started","thread_id":"t-override"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}';
+  const second = '{"type":"item.completed","item":{"type":"agent_message","text":"ok2"}}';
+  const calls = [];
+  const runner = async (command, args, opts) => {
+    calls.push({ command, args, opts });
+    return calls.length === 1 ? first : second;
+  };
+  const agent = createCodexAgent({ name: 'B', runner });
+  await agent.turn('fresh');
+  await agent.turn('resumed');
+  assert.deepEqual(calls[0].args.slice(0, 1), ['exec']);
+  assert.deepEqual(calls[1].args.slice(0, 2), ['exec', 'resume']);
+  const expected = [
+    'features.apps=false',
+    'features.computer_use=false',
+    'features.browser_use=false',
+    'features.browser_use_external=false',
+    'mcp_servers.cua_repl={command="/usr/bin/true", enabled=false}',
+    'mcp_servers.node_repl={command="/usr/bin/true", enabled=false}',
+  ];
+  for (const c of calls) {
+    assert.equal(c.opts.env, undefined);
+    const overrides = [];
+    for (let i = 0; i < c.args.length - 1; i++) {
+      if (c.args[i] === '-c') overrides.push(c.args[i + 1]);
+    }
+    for (const flag of expected) {
+      assert.ok(overrides.includes(flag), `missing -c ${flag} in ${JSON.stringify(c.args)}`);
+    }
+  }
+});
+
 test('codex events: last agent_message wins, noise lines are ignored, turn.failed throws', () => {
   const out = [
     'not json',

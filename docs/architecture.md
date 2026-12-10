@@ -130,8 +130,10 @@ The room harness has two ways to steer a provider CLI today:
     `--allowedTools`. `--strict-mcp-config` without `--mcp-config` means no external MCP servers
     (so no claude.ai connectors); the Chrome tools come from `--chrome`, limited to a
     look-and-click subset.
-  - Codex (`codex exec`): `sandbox_mode="danger-full-access"` (no sandbox) and live web search.
-    How Codex handles MCP servers under these flags has not been checked.
+  - Codex (`codex exec`): `sandbox_mode="danger-full-access"` (no sandbox), live web search, and
+    `-c` overrides disabling `features.apps`, `features.computer_use`, `features.browser_use`,
+    `features.browser_use_external`, and the `cua_repl` and `node_repl` MCP servers (keeping the
+    normal `CODEX_HOME`).
   - agy (`agy --output-format json`): `--dangerously-skip-permissions`; the session is a
     conversation ID, resumed with `--conversation`.
 
