@@ -130,11 +130,13 @@ The room harness has two ways to steer a provider CLI today:
     `--allowedTools`. `--strict-mcp-config` without `--mcp-config` means no external MCP servers
     (so no claude.ai connectors); the Chrome tools come from `--chrome`, limited to a
     look-and-click subset.
-  - Codex (`codex exec`): `sandbox_mode="danger-full-access"` (no sandbox), live web search, and
+  - Codex (`codex exec`): `sandbox_mode="danger-full-access"` (no sandbox), live web search,
     `-c` overrides disabling `features.apps`, `features.computer_use`, `features.browser_use`,
     `features.browser_use_external`, and the `cua_repl` and `node_repl` MCP servers (keeping the
-    normal `CODEX_HOME`).
-  - agy (`agy --output-format json`): `--dangerously-skip-permissions`; the session is a
+    normal `CODEX_HOME`), and `mcp_servers.agent_chrome` pointing to `bin/agent-chrome-mcp` with
+    `AGENT_ROOM_CHROME=1`.
+  - agy (`agy --output-format json`): `--dangerously-skip-permissions` and `AGENT_ROOM_CHROME=1`
+    (activating the User's global `agent-chrome` MCP entry when installed); the session is a
     conversation ID, resumed with `--conversation`.
 
 Each turn's CLI process is recorded in `~/.local/state/agent-room/programs/<pid>.json` while it

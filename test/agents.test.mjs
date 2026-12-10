@@ -1,9 +1,11 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, createHermesAgent, parseAgyOutput, parseClaudeStream, parseHermesOutput, prepareHermesConfig, prepareHermesHome, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
+import { AGENT_CHROME_LAUNCHER, claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, createHermesAgent, parseAgyOutput, parseClaudeStream, parseHermesOutput, prepareHermesConfig, prepareHermesHome, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
 import { validateSettings } from '../src/ui.mjs';
 
 // A fake runner that records each call and returns scripted stdout.
@@ -91,7 +93,7 @@ test('codex: resumes the thread it was given and runs without a sandbox every ca
   }
 });
 
-test('codex: disables apps, computer_use, browser_use, and cua_repl/node_repl on fresh and resumed launches', async () => {
+test('codex: disables apps, computer_use, browser_use, and cua_repl/node_repl and enables agent_chrome on fresh and resumed launches', async () => {
   const first = '{"type":"thread.started","thread_id":"t-override"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}';
   const second = '{"type":"item.completed","item":{"type":"agent_message","text":"ok2"}}';
   const calls = [];
@@ -111,9 +113,13 @@ test('codex: disables apps, computer_use, browser_use, and cua_repl/node_repl on
     'features.browser_use_external=false',
     'mcp_servers.cua_repl={command="/usr/bin/true", enabled=false}',
     'mcp_servers.node_repl={command="/usr/bin/true", enabled=false}',
+    `mcp_servers.agent_chrome.command=${JSON.stringify(AGENT_CHROME_LAUNCHER)}`,
+    'mcp_servers.agent_chrome.startup_timeout_sec=60',
+    'mcp_servers.agent_chrome.env_vars=["AGENT_ROOM_CHROME"]',
   ];
   for (const c of calls) {
-    assert.equal(c.opts.env, undefined);
+    assert.equal(c.opts.env?.AGENT_ROOM_CHROME, '1');
+    assert.equal(c.opts.env?.CODEX_HOME, process.env.CODEX_HOME);
     const overrides = [];
     for (let i = 0; i < c.args.length - 1; i++) {
       if (c.args[i] === '-c') overrides.push(c.args[i + 1]);
@@ -121,6 +127,62 @@ test('codex: disables apps, computer_use, browser_use, and cua_repl/node_repl on
     for (const flag of expected) {
       assert.ok(overrides.includes(flag), `missing -c ${flag} in ${JSON.stringify(c.args)}`);
     }
+  }
+});
+
+test('agy: passes AGENT_ROOM_CHROME=1 in env on fresh and resumed launches', async () => {
+  const calls = [];
+  const runner = async (command, args, opts) => {
+    calls.push({ command, args, opts });
+    return JSON.stringify({ status: 'SUCCESS', conversation_id: 'conv-1', response: 'ok' });
+  };
+  const agent = createAgyAgent({ name: 'Agy', runner });
+  await agent.turn('first');
+  await agent.turn('second');
+  assert.equal(calls.length, 2);
+  assert.ok(!calls[0].args.includes('--conversation'));
+  assert.ok(calls[1].args.includes('--conversation'));
+  for (const c of calls) {
+    assert.equal(c.opts.env?.AGENT_ROOM_CHROME, '1');
+  }
+});
+
+test('agent-chrome-mcp launcher: exits 0 when AGENT_ROOM_CHROME is unset, and refuses a port held by another process', async () => {
+  const execLauncher = (env) => new Promise((resolve) => {
+    execFile(AGENT_CHROME_LAUNCHER, [], { env, timeout: 10_000 }, (err, stdout, stderr) => {
+      resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr });
+    });
+  });
+  // Unset AGENT_ROOM_CHROME -> exits 0 immediately without starting Chrome.
+  const unsetEnv = { ...process.env };
+  delete unsetEnv.AGENT_ROOM_CHROME;
+  const skipped = await execLauncher(unsetEnv);
+  assert.equal(skipped.code, 0);
+
+  // Port 9339 held by another process (not Google Chrome with this HOME's chrome-profile) -> refuses with clear error.
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-test-home-'));
+  let server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ Browser: 'Fake/1.0' }));
+  });
+  let listening = false;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(9339, '127.0.0.1', () => { listening = true; resolve(); });
+    }).catch((err) => {
+      if (err?.code !== 'EADDRINUSE') throw err;
+      server = null;
+    });
+    const refused = await execLauncher({ ...process.env, HOME: fakeHome, AGENT_ROOM_CHROME: '1' });
+    assert.notEqual(refused.code, 0, 'launcher must refuse to connect to another process on port 9339');
+    assert.match(refused.stderr, /port 9339.*refusing to connect/i);
+  } finally {
+    if (listening && server) {
+      server.closeAllConnections?.();
+      await new Promise((done) => server.close(done));
+    }
+    rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 

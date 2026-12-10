@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+
+# Exit at once without starting anything when invoked outside agent-room.
+if [ -z "${AGENT_ROOM_CHROME:-}" ]; then
+  exit 0
+fi
+
+PORT=9339
+URL="http://127.0.0.1:${PORT}"
+PROFILE_DIR="${HOME}/.local/share/agent-room/chrome-profile"
+
+# Verify that a process listening on PORT is Google Chrome using PROFILE_DIR.
+is_agent_chrome_on_port() {
+  pids=$(lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN -t 2>/dev/null || true)
+  [ -n "$pids" ] || return 1
+  for pid in $pids; do
+    cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null || true)
+    case "$cmd" in
+      *"Google Chrome"*"--user-data-dir=${PROFILE_DIR}"|*"Google Chrome"*"--user-data-dir=${PROFILE_DIR} "*)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+port_answers() {
+  curl -fsS --max-time 2 "${URL}/json/version" >/dev/null 2>&1
+}
+
+port_listening() {
+  pids=$(lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN -t 2>/dev/null || true)
+  [ -n "$pids" ]
+}
+
+if port_answers || port_listening; then
+  if ! is_agent_chrome_on_port; then
+    echo "agent-chrome-mcp: port ${PORT} is already in use by another process (not Google Chrome with --user-data-dir=${PROFILE_DIR}); refusing to connect." >&2
+    exit 1
+  fi
+else
+  mkdir -p "${PROFILE_DIR}"
+  open -na "Google Chrome" --args \
+    "--user-data-dir=${PROFILE_DIR}" \
+    "--remote-debugging-port=${PORT}" \
+    --no-first-run \
+    --no-default-browser-check
+fi
+
+waited=0
+while ! port_answers; do
+  if [ "$waited" -ge 40 ]; then
+    echo "agent-chrome-mcp: timed out after 20s waiting for Chrome on ${URL}/json/version." >&2
+    exit 1
+  fi
+  sleep 0.5
+  waited=$((waited + 1))
+done
+
+if ! is_agent_chrome_on_port; then
+  echo "agent-chrome-mcp: port ${PORT} answered, but its process is not Google Chrome with --user-data-dir=${PROFILE_DIR}; refusing to connect." >&2
+  exit 1
+fi
+
+exec npx -y chrome-devtools-mcp@1.16.0 "--browserUrl=${URL}" --usageStatistics=false

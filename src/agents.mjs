@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as defaultInstructions from './instructions.mjs';
 
 // Claude: Bash and the file, web and sub-agent built-ins, plus the
@@ -32,6 +33,12 @@ export const CODEX_ROOM_ARGS = [
   '-c', 'mcp_servers.cua_repl={command="/usr/bin/true", enabled=false}',
   '-c', 'mcp_servers.node_repl={command="/usr/bin/true", enabled=false}',
 ];
+export const AGENT_CHROME_LAUNCHER = fileURLToPath(new URL('../bin/agent-chrome-mcp', import.meta.url));
+export const CODEX_CHROME_ARGS = [
+  '-c', `mcp_servers.agent_chrome.command=${JSON.stringify(AGENT_CHROME_LAUNCHER)}`,
+  '-c', 'mcp_servers.agent_chrome.startup_timeout_sec=60',
+  '-c', 'mcp_servers.agent_chrome.env_vars=["AGENT_ROOM_CHROME"]',
+];
 export const AGY_ROOM_ARGS = ['--output-format', 'json', '--dangerously-skip-permissions'];
 export const HERMES_ROOM_ARGS = ['chat', '--yolo', '--source', 'tool'];
 // Capabilities agent-room grants each provider via its launch flags (one source of truth for
@@ -40,8 +47,8 @@ export const HERMES_ROOM_ARGS = ['chat', '--yolo', '--source', 'tool'];
 // tested for shell network here, so `network` is recorded only for Codex and Agy.
 export const LAUNCH_CAPABILITIES = {
   claude: { browser: CLAUDE_CHROME, computer: false },
-  codex: { browser: false, computer: false, network: true },
-  agy: { browser: false, computer: false, network: true },
+  codex: { browser: true, computer: false, network: true },
+  agy: { browser: true, computer: false, network: true },
 };
 
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
@@ -265,8 +272,8 @@ export function parseClaudeStream(stdout, now = Date.now()) {
 // block unattended work, compared with the launch mode, is a problem: normal yolo is not.
 export const LAUNCH_MODES = {
   claude: `--allowedTools ${CLAUDE_ALLOWED.filter((t) => !t.startsWith('mcp__')).join(', ')} and ${CHROME_TOOLS.length} Claude in Chrome tools; no permission-mode flag`,
-  codex: 'sandbox_mode="danger-full-access" (-c, over config.toml); exec never stops for approvals; apps, computer_use, browser_use, browser_use_external, cua_repl and node_repl disabled',
-  agy: '--dangerously-skip-permissions',
+  codex: 'sandbox_mode="danger-full-access" (-c, over config.toml); exec never stops for approvals; apps, computer_use, browser_use, browser_use_external, cua_repl and node_repl disabled; agent_chrome MCP enabled (AGENT_ROOM_CHROME=1)',
+  agy: '--dangerously-skip-permissions; AGENT_ROOM_CHROME=1 (uses global agent-chrome MCP if added)',
 };
 export const permissionFiles = (home = homedir(), env = process.env) => ({
   claude: join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'settings.json'),
@@ -347,13 +354,13 @@ export function createCodexAgent({ name, model, cwd, timeoutMs, instructions, ru
       // `exec resume` has no -s flag, so the sandbox is set through -c on every call: none at all
       // (any file, any command, network). Web search is live rather than cached.
       const args = session.threadId ? ['exec', 'resume'] : ['exec'];
-      args.push(...CODEX_ROOM_ARGS, '-c', 'web_search="live"');
+      args.push(...CODEX_ROOM_ARGS, ...CODEX_CHROME_ARGS, '-c', 'web_search="live"');
       if (model) args.push('-m', model);
       // -c takes TOML; a JSON string is a valid TOML basic string.
       if (instructions) args.push('-c', `developer_instructions=${JSON.stringify(instructions)}`);
       if (session.threadId) args.push(session.threadId);
       args.push('-');
-      const out = await runner('codex', args, { input: prompt, cwd: at(cwd), timeoutMs, agent: name });
+      const out = await runner('codex', args, { input: prompt, cwd: at(cwd), env: { ...process.env, AGENT_ROOM_CHROME: '1' }, timeoutMs, agent: name });
       const { threadId: id, text, usage } = parseCodexEvents(out);
       if (id) session.threadId = id;
       agent.lastUsage = usage;
@@ -415,7 +422,7 @@ export function createAgyAgent({ name, model, cwd, timeoutMs, instructions, runn
       const rules = instructions ?? '';
       const includeRules = !session.conversationId || session.receivedInstructions !== rules;
       const input = includeRules && rules ? `${rules}\n\n${prompt}` : prompt;
-      const out = await runner('agy', args, { input, cwd: at(cwd), timeoutMs, agent: name });
+      const out = await runner('agy', args, { input, cwd: at(cwd), env: { ...process.env, AGENT_ROOM_CHROME: '1' }, timeoutMs, agent: name });
       const result = parseAgyOutput(out);
       if (!result.conversationId) throw new Error('agy: missing conversation ID');
       session.conversationId = result.conversationId;

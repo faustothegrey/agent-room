@@ -329,11 +329,12 @@ async function runCapabilityTest(ctx, runner, parsers, { timeoutMs = CAPABILITY_
   const baseUrl = probeBaseUrl ?? (hub.server?.address()?.port ? `http://127.0.0.1:${hub.server.address().port}` : null);
   try {
     const tasks = [];
-    if (launchCapabilities?.claude?.browser) {
+    const browserProviders = ['claude', 'codex', 'agy'].filter((p) => launchCapabilities?.[p]?.browser);
+    for (const provider of browserProviders) {
       tasks.push((async () => {
         const started = Date.now(), at = new Date(started).toISOString();
         if (!baseUrl) {
-          probed.set('claude:browser', { provider: 'claude', capability: 'browser', outcome: 'failed',
+          probed.set(`${provider}:browser`, { provider, capability: 'browser', outcome: 'failed',
             error: 'No HTTP server is listening for the capability probe.', at, durationMs: Date.now() - started });
           return;
         }
@@ -341,19 +342,30 @@ async function runCapabilityTest(ctx, runner, parsers, { timeoutMs = CAPABILITY_
         const probe = { kind: 'browser', code, opened: false, clicked: false };
         hub.capabilityProbes.set(code, probe);
         const probeUrl = `${baseUrl.replace(/\/+$/, '')}${PROBE_PREFIX}${code}`;
-        const prompt = `Open ${probeUrl} in a new browser tab, click the button on that page, then close that tab.`;
-        const args = ['-p', ...parsers.CLAUDE_STREAM, '--no-session-persistence', '--chrome', '--strict-mcp-config',
-          '--allowedTools', 'ToolSearch', ...parsers.CHROME_TOOLS, '--tools', 'ToolSearch'];
+        const prompt = provider === 'claude'
+          ? `Open ${probeUrl} in a new browser tab, click the button on that page, then close that tab.`
+          : `Using your browser MCP tools (not the shell), open ${probeUrl} in a new browser tab, click the button on that page, then close that tab.`;
+        const args = provider === 'claude'
+          ? ['-p', ...parsers.CLAUDE_STREAM, '--no-session-persistence', '--chrome', '--strict-mcp-config',
+            '--allowedTools', 'ToolSearch', ...parsers.CHROME_TOOLS, '--tools', 'ToolSearch']
+          : provider === 'codex'
+            ? ['exec', ...parsers.CODEX_ROOM_ARGS, ...(parsers.CODEX_CHROME_ARGS ?? []), '--ephemeral', '-']
+            : [...parsers.AGY_ROOM_ARGS];
+        const env = provider === 'claude' ? undefined : { ...process.env, AGENT_ROOM_CHROME: '1' };
         let dir, runError = null;
         try {
-          dir = mkdtempSync(join(tmpdir(), 'agent-room-capability-test-'));
-          const output = await runner('claude', args, { input: prompt, cwd: dir, timeoutMs, agent: 'capability test' });
-          if (parsers.parseClaudeStream) {
+          dir = mkdtempSync(join(tmpdir(), `agent-room-capability-test-${provider}-browser-`));
+          const output = await runner(provider, args, { input: prompt, cwd: dir, ...(env && { env }), timeoutMs, agent: 'capability test' });
+          if (provider === 'claude' && parsers.parseClaudeStream) {
             try {
               const parsed = parsers.parseClaudeStream(output);
               quota = parsed.quota ?? null;
               if (parsed.result?.is_error) runError = `claude: ${parsed.result.result || 'probe failed'}`;
             } catch {}
+          } else if (provider === 'codex' && parsers.parseCodexEvents) {
+            parsers.parseCodexEvents(output);
+          } else if (provider === 'agy' && parsers.parseAgyOutput) {
+            parsers.parseAgyOutput(output);
           }
         } catch (err) { runError = err?.message || String(err); }
         finally {
@@ -369,7 +381,7 @@ async function runCapabilityTest(ctx, runner, parsers, { timeoutMs = CAPABILITY_
           const reason = probe.opened ? 'page opened, button not clicked' : 'page never opened';
           error = runError ? `${reason} (${runError})` : reason;
         }
-        probed.set('claude:browser', { provider: 'claude', capability: 'browser', outcome, error, at, durationMs: Date.now() - started });
+        probed.set(`${provider}:browser`, { provider, capability: 'browser', outcome, error, at, durationMs: Date.now() - started });
       })());
     }
     const networkProviders = ['codex', 'agy'].filter((p) => launchCapabilities?.[p]?.network);
