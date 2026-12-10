@@ -346,8 +346,8 @@ async function runCapabilityTest(ctx, runner, parsers, { timeoutMs = CAPABILITY_
           ? `Open ${probeUrl} in a new browser tab, click the button on that page, then close that tab.`
           : `Using your browser MCP tools (not the shell), open ${probeUrl} in a new browser tab, click the button on that page, then close that tab.`;
         const args = provider === 'claude'
-          ? ['-p', ...parsers.CLAUDE_STREAM, '--no-session-persistence', '--chrome', '--strict-mcp-config',
-            '--allowedTools', 'ToolSearch', ...parsers.CHROME_TOOLS, '--tools', 'ToolSearch']
+          ? ['-p', ...parsers.CLAUDE_STREAM, '--no-session-persistence', '--mcp-config', parsers.CLAUDE_MCP_CONFIG, '--strict-mcp-config',
+            '--allowedTools', 'ToolSearch', parsers.CLAUDE_CHROME_TOOL, '--tools', 'ToolSearch']
           : provider === 'codex'
             ? ['exec', ...parsers.CODEX_ROOM_ARGS, ...(parsers.CODEX_CHROME_ARGS ?? []), '--ephemeral', '-']
             : [...parsers.AGY_ROOM_ARGS];

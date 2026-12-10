@@ -8497,7 +8497,7 @@ test('delete archived and deferred sprints/workbenches: succeeds, clears finishe
 test('capability tests: not-given rows derived from launch config, Claude Chrome probe and Codex/Agy network probes run in parallel with concurrent codes, verify all outcomes, and notify open rooms', async () => {
   const { existsSync } = await import('node:fs');
   const { createServer } = await import('node:http');
-  const { CHROME_TOOLS, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS, LAUNCH_CAPABILITIES, CLAUDE_STREAM, parseClaudeStream, parseCodexEvents, parseAgyOutput } = await import('../src/agents.mjs');
+  const { CLAUDE_MCP_CONFIG, CLAUDE_CHROME_TOOL, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS, LAUNCH_CAPABILITIES, CLAUDE_STREAM, parseClaudeStream, parseCodexEvents, parseAgyOutput } = await import('../src/agents.mjs');
   const { createMonitor, handleCapabilityProbe, capabilityRows } = await import('../src/monitor.mjs');
 
   // "Not given" and network rows come from LAUNCH_CAPABILITIES in src/agents.mjs (one source of truth).
@@ -8534,7 +8534,7 @@ test('capability tests: not-given rows derived from launch config, Claude Chrome
     programs: { running: new Set() }, state: {}, sessions: new Map() });
   const ctx = makeRoom('/a'), ctx2 = makeRoom('/b');
   hub.rooms.set('a', ctx); hub.rooms.set('b', ctx2);
-  const parsers = { CLAUDE_STREAM, CHROME_TOOLS, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS, parseClaudeStream, parseCodexEvents, parseAgyOutput };
+  const parsers = { CLAUDE_STREAM, CLAUDE_MCP_CONFIG, CLAUDE_CHROME_TOOL, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS, parseClaudeStream, parseCodexEvents, parseAgyOutput };
   const okStream = '{"type":"result","result":"Clicked the button.","is_error":false}\n';
   const codexReply = (text) => `{"type":"item.completed","item":{"type":"agent_message","text":${JSON.stringify(text)}}}\n`;
   const agyReply = (text) => JSON.stringify({ status: 'SUCCESS', conversation_id: 'c1', response: text });
@@ -8608,7 +8608,8 @@ test('capability tests: not-given rows derived from launch config, Claude Chrome
 
     // Verify Claude browser flags
     assert.equal(seenCalls['claude:browser'].command, 'claude');
-    assert.ok(seenCalls['claude:browser'].args.includes('--chrome'));
+    assert.ok(!seenCalls['claude:browser'].args.includes('--chrome'));
+    assert.equal(seenCalls['claude:browser'].args[seenCalls['claude:browser'].args.indexOf('--mcp-config') + 1], CLAUDE_MCP_CONFIG);
     assert.ok(seenCalls['claude:browser'].args.includes('--strict-mcp-config'));
     assert.ok(seenCalls['claude:browser'].args.includes('--no-session-persistence'));
     assert.ok(!seenCalls['claude:browser'].args.includes('--model'));
@@ -8618,7 +8619,7 @@ test('capability tests: not-given rows derived from launch config, Claude Chrome
     assert.ok(!seenCalls['claude:browser'].args.includes('Write'));
     const toolsIdx = seenCalls['claude:browser'].args.indexOf('--tools');
     assert.deepEqual(seenCalls['claude:browser'].args.slice(toolsIdx + 1), ['ToolSearch']);
-    for (const tool of CHROME_TOOLS) assert.ok(seenCalls['claude:browser'].args.includes(tool));
+    assert.ok(seenCalls['claude:browser'].args.includes(CLAUDE_CHROME_TOOL));
     assert.equal(seenCalls['claude:browser'].opts.timeoutMs, 90_000);
     assert.equal(existsSync(seenCalls['claude:browser'].opts.cwd), false, 'claude temporary folder is removed');
 

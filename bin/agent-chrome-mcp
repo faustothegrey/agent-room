@@ -48,14 +48,14 @@ else
     --no-default-browser-check
 fi
 
-waited=0
+WAIT_SECONDS="${AGENT_ROOM_CHROME_WAIT_SECONDS:-20}"
+deadline=$(( $(date +%s) + WAIT_SECONDS ))
 while ! port_answers; do
-  if [ "$waited" -ge 40 ]; then
-    echo "agent-chrome-mcp: timed out after 20s waiting for Chrome on ${URL}/json/version." >&2
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "agent-chrome-mcp: timed out after ${WAIT_SECONDS}s waiting for Chrome on ${URL}/json/version." >&2
     exit 1
   fi
   sleep 0.5
-  waited=$((waited + 1))
 done
 
 if ! is_agent_chrome_on_port; then

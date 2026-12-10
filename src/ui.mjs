@@ -240,7 +240,7 @@ export async function load(ctx, v) {
   const rulebookByLayer = { discussing: discussingInstructions, researching: researchingInstructions, analyzing: analyzingInstructions };
   const instructions = rulebookByLayer[boardKindsModule.rulebookForKind(activeKind)];
   const workerInstructions = readRulebooks('worker');
-  const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, CHROME_TOOLS, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
+  const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, CLAUDE_MCP_CONFIG, CLAUDE_CHROME_TOOL, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
   const { createRoom, closingStatement, formattedTurn } = await import(`./room.mjs${v}`);
   const docs = await import(`./docs.mjs${v}`);
   const lanes = await import(`./lanes.mjs${v}`);
@@ -311,7 +311,7 @@ export async function load(ctx, v) {
   const testPrompt = (room, provider, model, options) =>
     runPromptTest(room, provider, model, runner, { parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM }, options);
   const testCapabilities = (room, options) =>
-    runCapabilityTest(room, runner, { parseClaudeStream, parseCodexEvents, parseAgyOutput, CLAUDE_STREAM, CHROME_TOOLS, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS }, options);
+    runCapabilityTest(room, runner, { parseClaudeStream, parseCodexEvents, parseAgyOutput, CLAUDE_STREAM, CLAUDE_MCP_CONFIG, CLAUDE_CHROME_TOOL, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS }, options);
   return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
     permissions: { read: readPermissionConfig, report: permissionReport },
     shop: roomShop,

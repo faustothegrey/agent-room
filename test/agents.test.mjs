@@ -1,11 +1,11 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AGENT_CHROME_LAUNCHER, claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, createHermesAgent, parseAgyOutput, parseClaudeStream, parseHermesOutput, prepareHermesConfig, prepareHermesHome, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
+import { AGENT_CHROME_LAUNCHER, CLAUDE_CHROME_TOOL, CLAUDE_MCP_CONFIG, claudeTitle, permissionReport, readPermissionConfig, createAgyAgent, createClaudeAgent, createCodexAgent, createHermesAgent, parseAgyOutput, parseClaudeStream, parseHermesOutput, prepareHermesConfig, prepareHermesHome, findLeftovers, parseCodexEvents, probeProcess, recordProgram, run } from '../src/agents.mjs';
 import { validateSettings } from '../src/ui.mjs';
 
 // A fake runner that records each call and returns scripted stdout.
@@ -37,6 +37,16 @@ test('claude: first turn creates the session, later turns resume it, writes anyw
     assert.deepEqual(allowed.slice(0, 10), ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch']);
     // Writes and Bash are pre-approved (owner's call).
     assert.ok(allowed.includes('Bash'));
+    assert.ok(allowed.includes(CLAUDE_CHROME_TOOL));
+    assert.ok(!allowed.some((t) => t.startsWith('mcp__claude-in-chrome')));
+    assert.ok(!c.args.includes('--chrome'));
+    assert.ok(c.args.includes('--strict-mcp-config'));
+    const mcpIdx = c.args.indexOf('--mcp-config');
+    assert.ok(mcpIdx >= 0);
+    assert.equal(c.args[mcpIdx + 1], CLAUDE_MCP_CONFIG);
+    const mcpCfg = JSON.parse(c.args[mcpIdx + 1]);
+    assert.equal(mcpCfg.mcpServers?.agent_chrome?.command, AGENT_CHROME_LAUNCHER);
+    assert.equal(mcpCfg.mcpServers?.agent_chrome?.env?.AGENT_ROOM_CHROME, '1');
   }
   assert.equal(calls[0].input, 'p1');
 });
@@ -182,6 +192,43 @@ test('agent-chrome-mcp launcher: exits 0 when AGENT_ROOM_CHROME is unset, and re
       server.closeAllConnections?.();
       await new Promise((done) => server.close(done));
     }
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('agent-chrome-mcp launcher: gives up within its wall-clock deadline when the port never answers', async () => {
+  const stubDir = mkdtempSync(join(tmpdir(), 'agent-chrome-stubs-'));
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-home-'));
+  try {
+    const writeStub = (name, body) => {
+      const p = join(stubDir, name);
+      writeFileSync(p, `#!/bin/sh\n${body}\n`);
+      chmodSync(p, 0o755);
+    };
+    writeStub('lsof', 'exit 1');
+    writeStub('open', 'exit 0');
+    writeStub('curl', 'sleep 0.4; exit 7');
+    const started = Date.now();
+    const res = await new Promise((resolve) => {
+      execFile(AGENT_CHROME_LAUNCHER, [], {
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          PATH: `${stubDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          AGENT_ROOM_CHROME: '1',
+          AGENT_ROOM_CHROME_WAIT_SECONDS: '1',
+        },
+        timeout: 10_000,
+      }, (err, stdout, stderr) => {
+        resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr });
+      });
+    });
+    const elapsedMs = Date.now() - started;
+    assert.notEqual(res.code, 0);
+    assert.match(res.stderr, /timed out after 1s/i);
+    assert.ok(elapsedMs < 4000, `expected wall-clock deadline timeout well under 4s, got ${elapsedMs}ms`);
+  } finally {
+    rmSync(stubDir, { recursive: true, force: true });
     rmSync(fakeHome, { recursive: true, force: true });
   }
 });
@@ -533,7 +580,7 @@ test('permission check: launch modes against each CLI\'s config, problems only w
   // Claude: deny or ask rules on pre-approved tools, a plan mode (live wins over the file), unknown modes.
   const claude = (permissions, live) => verdict('claude', JSON.stringify({ permissions }), live);
   assert.deepEqual(claude({ defaultMode: 'bypassPermissions', allow: ['Bash'] }), ['ok', []]);
-  assert.deepEqual(claude({ deny: ['Bash(rm:*)', 'NotebookEdit'], ask: ['mcp__claude-in-chrome'] }), ['problem', ['deny rule Bash(rm:*)', 'ask rule mcp__claude-in-chrome']]);
+  assert.deepEqual(claude({ deny: ['Bash(rm:*)', 'NotebookEdit'], ask: ['mcp__agent_chrome', 'mcp__agent_chrome__click'] }), ['problem', ['deny rule Bash(rm:*)', 'ask rule mcp__agent_chrome', 'ask rule mcp__agent_chrome__click']]);
   assert.deepEqual(claude({ defaultMode: 'plan' }), ['problem', ['permission mode plan: tools never run']]);
   assert.deepEqual(claude({ defaultMode: 'plan' }, { mode: 'default', at: 't' }), ['ok', []]);
   assert.deepEqual(claude({}, { mode: 'plan', at: 't' })[0], 'problem');

@@ -13,17 +13,25 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as defaultInstructions from './instructions.mjs';
 
-// Claude: Bash and the file, web and sub-agent built-ins, plus the
-// look-and-click subset of Claude in Chrome (no JavaScript, forms, uploads or batches). The
-// claude.ai connectors (Gmail, Calendar, Drive, Docs) are left out: --strict-mcp-config drops them.
+// Separate Chrome launcher shared by Claude, Codex and Agy (its own profile on 127.0.0.1:9339).
+export const AGENT_CHROME_LAUNCHER = fileURLToPath(new URL('../bin/agent-chrome-mcp', import.meta.url));
+// Claude: Bash and the file, web and sub-agent built-ins, plus the agents' Chrome MCP server
+// (`agent_chrome`, all tools). --strict-mcp-config drops all other MCP servers and claude.ai
+// connectors (Gmail, Calendar, Drive, Docs).
 const CLAUDE_TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', 'Bash'];
-export const CHROME_TOOLS = ['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'computer', 'read_page',
-  'get_page_text', 'find', 'read_console_messages', 'read_network_requests', 'resize_window'].map((t) => `mcp__claude-in-chrome__${t}`);
+export const CLAUDE_CHROME_TOOL = 'mcp__agent_chrome__*';
+export const CLAUDE_MCP_CONFIG = JSON.stringify({
+  mcpServers: {
+    agent_chrome: {
+      command: AGENT_CHROME_LAUNCHER,
+      env: { AGENT_ROOM_CHROME: '1' },
+    },
+  },
+});
 // Headless claude refuses anything that would need a permission prompt, so these are pre-approved.
 // The plain tool names allow any path. The read tools are listed too: inside the working directory
 // they need no approval, but outside it they do.
-const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', ...CHROME_TOOLS, 'Bash'];
-const CLAUDE_CHROME = CHROME_TOOLS.length > 0 && CHROME_TOOLS.every((t) => CLAUDE_ALLOWED.includes(t));
+const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'WebFetch', 'Task', 'Skill', 'ToolSearch', CLAUDE_CHROME_TOOL, 'Bash'];
 export const CODEX_ROOM_ARGS = [
   '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="danger-full-access"',
   '-c', 'features.apps=false',
@@ -33,7 +41,6 @@ export const CODEX_ROOM_ARGS = [
   '-c', 'mcp_servers.cua_repl={command="/usr/bin/true", enabled=false}',
   '-c', 'mcp_servers.node_repl={command="/usr/bin/true", enabled=false}',
 ];
-export const AGENT_CHROME_LAUNCHER = fileURLToPath(new URL('../bin/agent-chrome-mcp', import.meta.url));
 export const CODEX_CHROME_ARGS = [
   '-c', `mcp_servers.agent_chrome.command=${JSON.stringify(AGENT_CHROME_LAUNCHER)}`,
   '-c', 'mcp_servers.agent_chrome.startup_timeout_sec=60',
@@ -42,11 +49,10 @@ export const CODEX_CHROME_ARGS = [
 export const AGY_ROOM_ARGS = ['--output-format', 'json', '--dangerously-skip-permissions'];
 export const HERMES_ROOM_ARGS = ['chat', '--yolo', '--source', 'tool'];
 // Capabilities agent-room grants each provider via its launch flags (one source of truth for
-// Providers' capability tests). Claude in Chrome's `computer` tool acts inside the browser tab,
-// not desktop control; no provider is launched with desktop computer-use tools. Claude isn't
-// tested for shell network here, so `network` is recorded only for Codex and Agy.
+// Providers' capability tests). No provider is launched with desktop computer-use tools. Claude
+// isn't tested for shell network here, so `network` is recorded only for Codex and Agy.
 export const LAUNCH_CAPABILITIES = {
-  claude: { browser: CLAUDE_CHROME, computer: false },
+  claude: { browser: true, computer: false },
   codex: { browser: true, computer: false, network: true },
   agy: { browser: true, computer: false, network: true },
 };
@@ -199,8 +205,7 @@ export function createClaudeAgent({ name, model, cwd, timeoutMs, instructions, r
         args.push(session.started ? '--resume' : '--session-id', session.id);
         if (model) args.push('--model', model);
         if (instructions) args.push('--append-system-prompt', instructions);
-        if (CLAUDE_CHROME) args.push('--chrome');
-        args.push('--strict-mcp-config', '--allowedTools', ...CLAUDE_ALLOWED);
+        args.push('--mcp-config', CLAUDE_MCP_CONFIG, '--strict-mcp-config', '--allowedTools', ...CLAUDE_ALLOWED);
         // --tools is variadic, so it must come last: the prompt goes on stdin.
         args.push('--tools', ...CLAUDE_TOOLS);
         return runner('claude', args, { input: prompt, cwd: at(cwd), timeoutMs, agent: name });
@@ -271,7 +276,7 @@ export function parseClaudeStream(stdout, now = Date.now()) {
 // A missing file is no local override; an unreadable one makes the mode "unknown". Only what could
 // block unattended work, compared with the launch mode, is a problem: normal yolo is not.
 export const LAUNCH_MODES = {
-  claude: `--allowedTools ${CLAUDE_ALLOWED.filter((t) => !t.startsWith('mcp__')).join(', ')} and ${CHROME_TOOLS.length} Claude in Chrome tools; no permission-mode flag`,
+  claude: `--allowedTools ${CLAUDE_ALLOWED.filter((t) => !t.startsWith('mcp__')).join(', ')} and ${CLAUDE_CHROME_TOOL} (via --mcp-config --strict-mcp-config); no permission-mode flag`,
   codex: 'sandbox_mode="danger-full-access" (-c, over config.toml); exec never stops for approvals; apps, computer_use, browser_use, browser_use_external, cua_repl and node_repl disabled; agent_chrome MCP enabled (AGENT_ROOM_CHROME=1)',
   agy: '--dangerously-skip-permissions; AGENT_ROOM_CHROME=1 (uses global agent-chrome MCP if added)',
 };
@@ -317,7 +322,7 @@ export function permissionReport(provider, config, live = null) {
     else if (report.mode && !CLAUDE_MODES.includes(report.mode)) { report.state = 'unknown'; report.problems.push(`permission mode ${report.mode} not recognised`); }
     // A deny or ask rule on a pre-approved tool refuses it (headless claude can't ask).
     const tool = (rule) => rule.replace(/\(.*$/s, '').trim();
-    const hits = (rule) => CLAUDE_ALLOWED.some((t) => t === tool(rule) || t.startsWith(tool(rule) + '__'));
+    const hits = (rule) => CLAUDE_ALLOWED.some((t) => t === tool(rule) || t.startsWith(tool(rule) + '__') || (t.endsWith('*') && tool(rule).startsWith(t.slice(0, -1))));
     for (const kind of ['deny', 'ask']) for (const rule of config[kind] ?? []) if (hits(rule)) problem(`${kind} rule ${rule}`);
   } else if (provider === 'codex' && !config.error) {
     report.mode = `approval_policy ${config.approval ?? 'not set'} · sandbox_mode ${config.sandbox ?? 'not set'} (overridden)`;
