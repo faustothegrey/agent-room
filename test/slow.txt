@@ -140,3 +140,4 @@ mergeLane: merges under lock, keeps board/worktree/branch/session open, records 
 mergeLane: handles recordMerged write failure after git merge cleanly without losing the merge
 pushMergedOnClose: pushes only unpushed merged work, skips when already upstream, and reports push failure without throwing
 Merge and Close (closeMergePreview + closeAndMerge): previews push target and pushes by default
+pushMergedOnClose: pushes each merge's own targetBranch after switching room branches, and keeps reset/deleted target records
