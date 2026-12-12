@@ -490,7 +490,7 @@ function briefing(ctx) {
   const summary = !s ? '' : `\n\nThe latest summary from the previous session (${s.outcome === 'agreed' ? `agreed, by ${s.by}` : `**not agreed**: the last version, by ${s.by}; treat its points as proposals`}):\n\n${s.text}`;
   const roomContext = hasRoomFile(ctx.cwd) ? ` Read ${join(ctx.cwd, ROOM_FILE)} as context about this room.` : '';
   if (ctx.state.brainstorm) {
-    const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/, and new follow-up job files in ${join(ctx.cwd, 'discussions', 'queue')}/. `
+    const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/ (and follow-up jobs for the room queue, per citizenship.md). `
       + `You may read the project in the room's root, ${ctx.cwd}.${roomContext}`;
     if (!continued) return rules;
     // A fresh start with no summary: its saved transcripts are the record to read first.
