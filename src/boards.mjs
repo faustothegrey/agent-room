@@ -2096,84 +2096,17 @@ async function runScheduledResearchBoard(ctx, { board, title, prompt, researchKi
   }
 }
 
-function readBoardTranscriptTexts(dir) {
-  const tDir = join(dir, 'transcripts');
-  if (!existsSync(tDir)) return [];
-  let entries;
-  try { entries = readdirSync(tDir, { withFileTypes: true }); } catch { return []; }
-  const out = [];
-  for (const e of entries) {
-    if (!e.isFile() || !e.name.endsWith('.md')) continue;
-    try { out.push(readFileSync(join(tDir, e.name), 'utf8').replace(/\r\n/g, '\n')); } catch {}
-  }
-  return out;
+function boardUrlForRef(ctx, boardRef) {
+  if (!boardRef) return null;
+  const existing = siblings(ctx).find((c) => !c.stopped && (folderOf(c) === boardRef || refOf(c) === boardRef));
+  return existing ? pageOf(existing) : null;
 }
 
-const TRANSCRIPT_NEXT_ENTRY_RE = /^\n\n(?:\*\*[^*\n]+\*\*(?: — failed)?(?: \([^)\n]*\))?|_[^_\n]+_)\n\n/;
-function matchesExactEntryBoundary(rest, expected) {
-  if (!rest.startsWith(expected)) return false;
-  const after = rest.slice(expected.length);
-  return /^\n*$/.test(after) || TRANSCRIPT_NEXT_ENTRY_RE.test(after);
-}
-
-function hasBoardAccepted(ctx, boardRef, job) {
-  const expected = String(job?.body ?? '').replace(/\r\n/g, '\n').trim();
-  if (!expected || !boardRef) return false;
-  const isBrain = boardRef.startsWith(`${BRAINSTORMS}/`);
-  let dir, checkpointKey, name;
-  if (isBrain) {
-    const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), boardRef);
-    name = b?.name ?? boardRef.split('/').at(-1);
-    dir = b ? join(ctx.cwd, BRAINSTORMS, b.section ?? '', b.name) : join(ctx.cwd, boardRef);
-    checkpointKey = `${BRAINSTORMS}/${name}`;
-  } else {
-    const inner = boardRef.startsWith('discussions/') ? boardRef.slice('discussions/'.length) : boardRef;
-    const located = resolveDiscussionRef(ctx, inner);
-    name = located?.ref?.split('/').at(-1) ?? inner.split('/').at(-1);
-    dir = located?.dir ?? join(ctx.cwd, boardRef);
-    checkpointKey = name;
-  }
-  const norm = (s) => String(s ?? '').replace(/\r\n/g, '\n').trim();
-
-  if (job.kind === 'workbench') {
-    const liveWork = workOf(shopOf(ctx), name);
-    if (norm(liveWork.running?.task) === expected || liveWork.queued?.some((r) => norm(r.task) === expected)) return true;
-    const saved = readCheckpoint(ctx, checkpointKey);
-    if (norm(saved?.work?.running?.task) === expected || saved?.work?.queued?.some((r) => norm(r.task) === expected)) return true;
-    const workerHeaderRe = /(?:^|\n\n)\*\*User → [^\n]+\*\* \(worker[^\n]*\)\n\n/g;
-    for (const text of readBoardTranscriptTexts(dir)) {
-      for (const m of text.matchAll(workerHeaderRe)) {
-        const rest = text.slice(m.index + m[0].length);
-        if (matchesExactEntryBoundary(rest, expected)) return true;
-      }
-    }
-    return false;
-  }
-
-  const open = siblings(ctx).find((c) => !c.stopped && (folderOf(c) === boardRef || refOf(c) === boardRef));
-  if (open?.state?.transcript?.some((m) => m.speaker === 'User' && norm(m.text) === expected)) return true;
-  const saved = readCheckpoint(ctx, checkpointKey);
-  if (saved?.state?.transcript?.some((m) => m.speaker === 'User' && norm(m.text) === expected)) return true;
-  const userHeaderRe = /(?:^|\n\n)\*\*User\*\*\n\n/g;
-  for (const text of readBoardTranscriptTexts(dir)) {
-    for (const m of text.matchAll(userHeaderRe)) {
-      const rest = text.slice(m.index + m[0].length);
-      if (matchesExactEntryBoundary(rest, expected)) return true;
-    }
-  }
-  return false;
-}
-
-async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreated, sendToBoard }) {
+async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreated, onBeforeSend, onAccepted, onRefused, sendToBoard }) {
   let targetCtx = null;
   let createdBeside = false;
   if (pendingBoardRef) {
     const existing = siblings(ctx).find((c) => !c.stopped && (folderOf(c) === pendingBoardRef || refOf(c) === pendingBoardRef));
-    if (hasBoardAccepted(ctx, pendingBoardRef, job)) {
-      const url = existing ? pageOf(existing) : null;
-      if (existing && existing !== ctx && ctx.screen) goto(ctx, existing);
-      return { boardRef: pendingBoardRef, url, alreadyAccepted: true };
-    }
     if (existing) {
       targetCtx = existing;
     } else {
@@ -2212,8 +2145,12 @@ async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreate
     const createdRef = folderOf(targetCtx);
     onBoardCreated?.(createdRef);
   }
-  await sendToBoard(targetCtx, job);
   const boardRefValue = folderOf(targetCtx);
+  onBeforeSend?.(boardRefValue);
+  await sendToBoard(targetCtx, job, {
+    onAccepted: () => onAccepted?.(boardRefValue),
+    onRefused: () => onRefused?.(boardRefValue),
+  });
   const url = pageOf(targetCtx);
   if (targetCtx !== ctx && ctx.screen) goto(ctx, targetCtx);
   return { boardRef: boardRefValue, url, alreadyAccepted: false };
@@ -2296,5 +2233,5 @@ const workshopBoards = {
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, startQueueBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
 }

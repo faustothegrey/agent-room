@@ -22,9 +22,9 @@ flowchart LR
 
 ## Interface boundary
 
-- Receives only a plain `{ root, queueStateFile }` room descriptor (never mutable `ctx` or `shop`), `boardKinds`, a narrow Boards interface (`roomType`, `startQueueJob`) owned by `src/boards.mjs`, an optional `startingFor` set per workshop, and `notify.onChange`.
+- Receives only a plain `{ root, queueStateFile }` room descriptor (never mutable `ctx` or `shop`), `boardKinds`, a narrow Boards interface (`roomType`, `boardUrlFor`, `startQueueJob`) owned by `src/boards.mjs`, an optional `startingFor` set per workshop, and `notify.onChange`.
 - Never rewrites a `.md` job file it did not create or edit from the UI; refuses Edit and Drop while a job is starting; refuses Start if the job's body changed since the User's preview.
-- Deletes a job only after Boards confirms the opening message is recorded in the board's transcript (or the workbench accepted the instruction); on retry after restart, Boards checks live state, checkpoints and `transcripts/*.md` so already-recorded jobs clear without resending.
+- Tracks explicit launch states (`created` → `sending` → `accepted`) in `pending[id]` in the queue state file without text-matching transcripts: records `sending` before dispatching text, records `accepted` in the same step the board records the opening message or queues/persists a workbench instruction, and clears `sending` back to `created` on an explicit refusal. On retry after a restart, `accepted` clears the job without resending; an unresolved `sending` never resends or clears on its own (returns HTTP 409 `ambiguous` and requires explicit **Send again** confirmation).
 - `src/ui.mjs` owns watcher lifecycle (`startQueueWatcher`, `stopQueueWatcherIfLast`) and `sendQueuedText`.
 - Tested in `test/queue.test.mjs` and `web/src/BoardQueue.test.tsx`.
 

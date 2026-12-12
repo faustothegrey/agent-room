@@ -58,6 +58,8 @@ export interface BoardQueueProps {
   post: (path: '__queue', body: QueueRequest) => Promise<Response>;
   onQueueChange: (jobs: QueueJob[]) => void;
   onStarted?: (url: string | null) => void;
+  boardUrlFor?: (boardRef: string) => string | null;
+  onOpenBoard?: (boardRef: string) => void;
   status: (text: string, error?: boolean) => void;
 }
 
@@ -74,13 +76,15 @@ export function BoardQueue({
   post,
   onQueueChange,
   onStarted,
+  boardUrlFor,
+  onOpenBoard,
   status,
 }: BoardQueueProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [formBusy, setFormBusy] = useState(false);
-  const [startTarget, setStartTarget] = useState<{ job: QueueJob; changed?: boolean; error: string | null } | null>(null);
+  const [startTarget, setStartTarget] = useState<{ job: QueueJob; changed?: boolean; ambiguous?: boolean; error: string | null } | null>(null);
   const [startBusy, setStartBusy] = useState(false);
   const formDialogRef = useRef<HTMLDialogElement>(null);
   const startDialogRef = useRef<HTMLDialogElement>(null);
@@ -221,7 +225,7 @@ export function BoardQueue({
     }
   };
 
-  const confirmStart = async () => {
+  const confirmStart = async (forceResend = false) => {
     if (!startTarget || startBusy) return;
     setStartBusy(true);
     setStartTarget((cur) => (cur ? { ...cur, error: null } : null));
@@ -230,6 +234,7 @@ export function BoardQueue({
         action: 'start',
         id: startTarget.job.id,
         expectedBody: startTarget.job.body,
+        ...(forceResend ? { forceResend: true } : {}),
       });
       if (!response.ok) {
         const raw = await response.text();
@@ -240,7 +245,17 @@ export function BoardQueue({
           setStartTarget({
             job: parsed.job,
             changed: true,
+            ambiguous: parsed.job.pendingStatus === 'sending',
             error: parsed.error ?? 'This job changed since you opened Start. Review the updated text below and confirm again.',
+          });
+          return;
+        }
+        if (parsed?.ambiguous && parsed.job) {
+          if (Array.isArray(parsed.jobs)) onQueueChange(parsed.jobs);
+          setStartTarget({
+            job: parsed.job,
+            ambiguous: true,
+            error: parsed.error ?? 'This may already have been sent. Check the board before sending again.',
           });
           return;
         }
@@ -260,6 +275,25 @@ export function BoardQueue({
     } finally {
       setStartBusy(false);
     }
+  };
+
+  const renderBoardLink = (boardRef: string) => {
+    const openUrl = boardUrlFor?.(boardRef) ?? null;
+    return (
+      <a
+        href={openUrl ?? '#'}
+        className="queue-board-link"
+        onClick={(e) => {
+          if (!openUrl) {
+            e.preventDefault();
+            setStartTarget(null);
+            onOpenBoard?.(boardRef);
+          }
+        }}
+      >
+        {boardRef}
+      </a>
+    );
   };
 
   const formKinds: BoardKind[] = form && !creatable.includes(form.kind) ? [form.kind, ...creatable] : creatable;
@@ -341,7 +375,7 @@ export function BoardQueue({
               <div className="local-label" title={job.from || undefined}>
                 {kindBadge && <><span className="research-kind-badge">{kindBadge}</span> </>}
                 {sourceLabel && <span>{sourceLabel}</span>}
-                {job.pendingBoard && (
+                {job.pendingBoard && job.pendingStatus !== 'sending' && (
                   <span
                     className="queue-pending-badge"
                     title={`Board already created (${job.pendingBoard}); Start will retry sending to it`}
@@ -350,6 +384,11 @@ export function BoardQueue({
                   </span>
                 )}
               </div>
+              {job.pendingBoard && job.pendingStatus === 'sending' && (
+                <div className="local-label queue-pending-badge">
+                  This may already have been sent · {renderBoardLink(job.pendingBoard)}
+                </div>
+              )}
               {isExpanded && (
                 <div className="queue-details">
                   {job.why && <div className="queue-why"><strong>Why:</strong> {job.why}</div>}
@@ -515,12 +554,16 @@ export function BoardQueue({
             <> · {[startTarget.job.researchKind?.deep && 'Deep', startTarget.job.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ') || 'Feasibility'}</>
           )}
         </p>
-        {startTarget.job.pendingBoard && (
+        {startTarget.job.pendingBoard && (startTarget.ambiguous || startTarget.job.pendingStatus === 'sending') ? (
+          <p className="discard-warn" role="alert">
+            This may already have been sent. Check {renderBoardLink(startTarget.job.pendingBoard)} before sending again.
+          </p>
+        ) : startTarget.job.pendingBoard ? (
           <p className="discard-warn">
             Board <code>{startTarget.job.pendingBoard}</code> was already created on an earlier attempt.
             Starting will send this text to that same board without creating a duplicate.
           </p>
-        )}
+        ) : null}
         {startTarget.changed && (
           <p className="discard-warn" role="alert">
             {startTarget.error ?? 'This job changed since you opened Start. Review the updated text below and confirm again.'}
@@ -528,11 +571,21 @@ export function BoardQueue({
         )}
         <p>{startTarget.job.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
         <pre className="queue-confirm-text">{startTarget.job.body}</pre>
-        {startTarget.error && !startTarget.changed && <p role="alert" className="queue-error">{startTarget.error}</p>}
+        {startTarget.error && !startTarget.changed && !startTarget.ambiguous && <p role="alert" className="queue-error">{startTarget.error}</p>}
         <div className="queue-dialog-actions">
           <button type="button" disabled={startBusy} onClick={() => setStartTarget(null)}>Cancel</button>
-          <button type="button" disabled={startBusy} onClick={() => void confirmStart()}>
-            {startBusy ? 'Starting…' : startTarget.job.pendingBoard ? 'Retry send' : 'Start and send'}
+          <button
+            type="button"
+            disabled={startBusy}
+            onClick={() => void confirmStart(!!(startTarget.ambiguous || startTarget.job.pendingStatus === 'sending'))}
+          >
+            {startBusy
+              ? 'Starting…'
+              : (startTarget.ambiguous || startTarget.job.pendingStatus === 'sending')
+                ? 'Send again'
+                : startTarget.job.pendingBoard
+                  ? 'Retry send'
+                  : 'Start and send'}
           </button>
         </div>
       </dialog>

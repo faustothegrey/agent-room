@@ -142,6 +142,7 @@ export type ScheduleRequest = { action: 'floor'; quotaFloor: number } | { action
   // researchKind: the kind the task's board is created with (missing: Feasibility); kept as it was once the task has a board.
   | ({ action: 'add' } | { action: 'edit'; id: string }) & { researchKind?: ResearchKind } & ({ kind: 'research'; title: string; date: string; time: string; prompt: string } | { kind: 'recurring'; title: string; time: string; prompt: string; enabled: boolean });
 // GET/POST __queue (Boards job queue): room-local Markdown jobs in discussions/queue/ with order and pending launch state.
+export type QueuePendingStatus = 'created' | 'sending' | 'accepted';
 export interface QueueJob {
   id: string;
   kind: BoardKind;
@@ -153,6 +154,7 @@ export interface QueueJob {
   researchKind: ResearchKind;
   body: string;
   pendingBoard: string | null;
+  pendingStatus: QueuePendingStatus | null;
   starting: boolean;
 }
 export interface QueueData { jobs: QueueJob[] }
@@ -161,8 +163,8 @@ export type QueueRequest =
   | { action: 'edit'; id: string; kind: BoardKind; title: string; why?: string; from?: string; researchKind?: ResearchKind; body: string }
   | { action: 'drop'; id: string }
   | { action: 'reorder'; order: string[] }
-  | { action: 'start'; id: string; expectedBody: string };
-export interface QueueStartReply extends QueueData { ok?: true; changed?: boolean; job?: QueueJob; error?: string; boardRef?: string; url?: string | null; alreadyAccepted?: boolean }
+  | { action: 'start'; id: string; expectedBody: string; forceResend?: boolean };
+export interface QueueStartReply extends QueueData { ok?: true; changed?: boolean; ambiguous?: boolean; job?: QueueJob; error?: string; boardRef?: string; url?: string | null; alreadyAccepted?: boolean }
 // GET __instructions (Instructions service): the prompt catalog, read-only.
 export interface InstructionSet { type: string; pieces: { id: string; intent: string; when: string; content: string }[] }
 // GET __provider-health (POST: check now) and POST __prompt-test { provider, model } (Providers service).

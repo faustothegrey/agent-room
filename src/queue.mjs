@@ -166,10 +166,12 @@ export function createQueue({
         for (const [id, entry] of Object.entries(parsed.pending)) {
           if (!SAFE_JOB_ID_RE.test(id) || !entry || typeof entry !== 'object') continue;
           if (typeof entry.boardRef === 'string' && entry.boardRef.trim()) {
+            const status = entry.status === 'sending' || entry.status === 'accepted' ? entry.status : 'created';
             pending[id] = {
               boardRef: entry.boardRef.trim(),
               kind: typeof entry.kind === 'string' ? entry.kind : 'sprint',
               at: typeof entry.at === 'string' ? entry.at : '',
+              status,
             };
           }
         }
@@ -260,6 +262,7 @@ export function createQueue({
       researchKind: job.kind === 'research' ? job.researchKind : { deep: false, theoretical: false },
       body: job.body,
       pendingBoard: state.pending[job.id]?.boardRef ?? null,
+      pendingStatus: state.pending[job.id]?.status ?? null,
       starting: starting.has(job.id),
     }));
   }
@@ -365,12 +368,45 @@ export function createQueue({
       return getQueue(room);
     }
     if (action === 'start') {
-      return startJob(room, req.id, req.expectedBody);
+      return startJob(room, req.id, req.expectedBody, { forceResend: req.forceResend === true });
     }
     throw new Error('Unknown queue action.');
   }
 
-  async function startJob(room, id, expectedBody) {
+  function jobView(job, state, starting = false) {
+    return {
+      id: job.id,
+      kind: job.kind,
+      title: job.title,
+      why: job.why,
+      from: job.from,
+      by: job.by,
+      date: job.date,
+      researchKind: job.kind === 'research' ? job.researchKind : { deep: false, theoretical: false },
+      body: job.body,
+      pendingBoard: state.pending[job.id]?.boardRef ?? null,
+      pendingStatus: state.pending[job.id]?.status ?? null,
+      starting,
+    };
+  }
+
+  function setPendingStatus(room, id, boardRef, kind, status) {
+    if (!boardRef) return;
+    const current = readState(room);
+    current.pending[id] = { boardRef, kind, at: new Date().toISOString(), status };
+    writeState(room, current);
+    onChange(room);
+  }
+
+  function clearJobAfterAcceptance(room, full, id) {
+    try { unlinkSync(full); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    const stateAfter = readState(room);
+    stateAfter.order = stateAfter.order.filter((item) => item !== id);
+    delete stateAfter.pending[id];
+    writeState(room, stateAfter);
+  }
+
+  async function startJob(room, id, expectedBody, { forceResend = false } = {}) {
     const full = jobPath(room, id);
     if (!existsSync(full)) throw new Error('Job not found.');
     const starting = startingSetFor(room);
@@ -379,35 +415,46 @@ export function createQueue({
     if (typeof expectedBody !== 'string') {
       throw new Error('Confirm the exact text to send before starting this job.');
     }
+    const stateBefore = readState(room);
     if (job.body !== expectedBody) {
-      const stateNow = readState(room);
-      const updated = {
-        id: job.id,
-        kind: job.kind,
-        title: job.title,
-        why: job.why,
-        from: job.from,
-        by: job.by,
-        date: job.date,
-        researchKind: job.kind === 'research' ? job.researchKind : { deep: false, theoretical: false },
-        body: job.body,
-        pendingBoard: stateNow.pending[job.id]?.boardRef ?? null,
-        starting: false,
-      };
+      const updated = jobView(job, stateBefore, false);
       const message = 'This job changed since you opened Start. Review the updated text below and confirm again.';
       const err = new Error(message);
       err.status = 409;
       err.payload = { changed: true, job: updated, error: message, ...getQueue(room) };
       throw err;
     }
+    const pending = stateBefore.pending[id] ?? null;
+
+    // If the board already recorded acceptance before a restart, clear the queue entry without resending.
+    if (pending?.status === 'accepted') {
+      clearJobAfterAcceptance(room, full, id);
+      onChange(room);
+      const url = boards?.boardUrlFor ? boards.boardUrlFor(room, pending.boardRef) : null;
+      return { ok: true, boardRef: pending.boardRef, url, alreadyAccepted: true, ...getQueue(room) };
+    }
+
+    // An unresolved `sending` (e.g. after a restart) never resends or clears automatically.
+    if (pending?.status === 'sending' && !forceResend) {
+      const message = 'This may already have been sent. Check the board before sending again.';
+      const err = new Error(message);
+      err.status = 409;
+      err.payload = {
+        ambiguous: true,
+        boardRef: pending.boardRef,
+        job: jobView(job, stateBefore, false),
+        error: message,
+        ...getQueue(room),
+      };
+      throw err;
+    }
+
     if (!job.body) {
       throw new Error(job.kind === 'workbench' ? 'Job has no worker instruction to send.' : 'Job has no opening message to send.');
     }
     if (job.kind !== 'workbench' && job.body.startsWith('/')) {
       throw new Error('Opening message for a discussion board cannot start with /.');
     }
-    const stateBefore = readState(room);
-    const pending = stateBefore.pending[id] ?? null;
     if (!pending) {
       const roomType = boards?.roomType ? boards.roomType(room) : 'app';
       if (!boardKinds.BOARD_KINDS.includes(job.kind) || !boardKinds.canCreateKind(job.kind, roomType)) {
@@ -423,19 +470,20 @@ export function createQueue({
         job,
         pendingBoardRef: pending?.boardRef ?? null,
         onBoardCreated(boardRef) {
-          if (!boardRef) return;
-          const current = readState(room);
-          current.pending[id] = { boardRef, kind: job.kind, at: new Date().toISOString() };
-          writeState(room, current);
-          onChange(room);
+          setPendingStatus(room, id, boardRef, job.kind, 'created');
+        },
+        onBeforeSend(boardRef) {
+          setPendingStatus(room, id, boardRef, job.kind, 'sending');
+        },
+        onAccepted(boardRef) {
+          setPendingStatus(room, id, boardRef, job.kind, 'accepted');
+        },
+        onRefused(boardRef) {
+          setPendingStatus(room, id, boardRef, job.kind, 'created');
         },
       });
       // Delete the job file only once the board accepted the text.
-      try { unlinkSync(full); } catch (err) { if (err.code !== 'ENOENT') throw err; }
-      const stateAfter = readState(room);
-      stateAfter.order = stateAfter.order.filter((item) => item !== id);
-      delete stateAfter.pending[id];
-      writeState(room, stateAfter);
+      clearJobAfterAcceptance(room, full, id);
       return { ok: true, boardRef: result.boardRef, url: result.url ?? null, alreadyAccepted: !!result.alreadyAccepted, ...getQueue(room) };
     } finally {
       starting.delete(id);

@@ -913,7 +913,7 @@ export async function reloaded(ctx) {
 // The room is over (Quit room, or the whole server ending): its screens say so and stop
 // reconnecting. After /restart they wait for the new process instead, and reload when it answers.
 export function ended(ctx, restarting = false) {
-  rejectQueueWaiter(ctx, new Error(restarting ? 'The room restarted before the board recorded the opening message.' : 'The room ended before the board recorded the opening message.'));
+  rejectQueueWaiter(ctx, new Error(restarting ? 'The room restarted before the board recorded the opening message.' : 'The room ended before the board recorded the opening message.'), { refused: false });
   if (ctx.replicaOwner && ctx.replica) ctx.replicate.stopPeers(ctx.replica); // its other discussions close with it (Quit room)
   clearInterval(ctx.quotaTimer);
   stopSchedulerIfLast(ctx);
@@ -1112,24 +1112,24 @@ async function handleMessage(line, ctx, staged) {
       if (staged) chooseResearchKind(ctx, staged.researchKind);
       const newBoard = !ctx.board;
       if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) {
-        rejectQueueWaiter(ctx, new Error('Could not open the board to record the opening message.'));
+        rejectQueueWaiter(ctx, new Error('Could not open the board to record the opening message.'), { refused: true });
         return;
       }
       if (staged && !newBoard) {
         try { line = staged.placeIn(join(ctx.board.dir, 'files')); }
         catch (err) {
-          rejectQueueWaiter(ctx, err);
+          rejectQueueWaiter(ctx, err, { refused: true });
           return note(ctx, `✗ Couldn't save the attachments: ${err.message}\nYour message was not sent. Here it is, to send again:\n\n${line}\n`, true);
         }
       }
     }
     return await runRound(line, ctx);
   } catch (err) {
-    rejectQueueWaiter(ctx, err);
+    rejectQueueWaiter(ctx, err, { refused: true });
     throw err;
   } finally {
     if (ctx.queueAcceptWaiter?.text === line) {
-      rejectQueueWaiter(ctx, new Error('The board did not record the opening message.'));
+      rejectQueueWaiter(ctx, new Error('The board did not record the opening message.'), { refused: true });
     }
   }
 }
@@ -1257,6 +1257,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
         if (m === ctx.state.transcript[openingIndex] && m.speaker === speaker && ctx.queueAcceptWaiter?.text === m.text) {
           const waiter = ctx.queueAcceptWaiter;
           ctx.queueAcceptWaiter = null;
+          try { waiter.onAccepted?.(); } catch {}
           waiter.resolve();
         }
         if (m.speaker !== speaker) setScreenThinking(ctx, null);
@@ -1317,7 +1318,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     return { ending, stoppedReason, failedError, turns, spoke };
   } catch (err) {
     // An unknown @name: nothing was sent or recorded.
-    rejectQueueWaiter(ctx, err);
+    rejectQueueWaiter(ctx, err, { refused: true });
     showHeader(ctx);
     if (onFirstTurn && !started) out(ctx, red(`✗ ${err.message}`));
     else note(ctx, `✗ ${err.message}`, true);
@@ -1778,7 +1779,7 @@ const boards = boardsModule.createBoards({
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
@@ -1887,33 +1888,50 @@ function queueRoom(ctx) {
   return room;
 }
 const ctxForQueueRoom = (room) => queueContexts.get(room);
-function rejectQueueWaiter(ctx, err) {
+function rejectQueueWaiter(ctx, err, { refused = false } = {}) {
   const waiter = ctx?.queueAcceptWaiter;
   if (!waiter) return;
   ctx.queueAcceptWaiter = null;
+  if (refused) {
+    try { waiter.onRefused?.(); } catch {}
+  }
   waiter.reject(err instanceof Error ? err : new Error(String(err)));
 }
-async function sendQueuedText(targetCtx, job) {
+async function sendQueuedText(targetCtx, job, { onAccepted, onRefused } = {}) {
   if (job.kind === 'workbench') {
     const err = await sendWorkbenchInstruction(targetCtx, job.body, undefined, { strict: true });
-    if (typeof err === 'string') throw new Error(err);
+    if (typeof err === 'string') {
+      onRefused?.();
+      throw new Error(err);
+    }
+    onAccepted?.();
     return;
   }
-  if (targetCtx.stopped || targetCtx.input?.closed) throw new Error('This board is no longer accepting messages.');
-  if (targetCtx.board && shopOf(targetCtx).closing?.has(targetCtx.board.name)) throw new Error('This board is closing.');
+  if (targetCtx.stopped || targetCtx.input?.closed) {
+    onRefused?.();
+    throw new Error('This board is no longer accepting messages.');
+  }
+  if (targetCtx.board && shopOf(targetCtx).closing?.has(targetCtx.board.name)) {
+    onRefused?.();
+    throw new Error('This board is closing.');
+  }
   const to = /^@(\w[\w-]*)/.exec(job.body)?.[1].toLowerCase();
   if (to && !targetCtx.room?.agents?.some((a) => a.name.toLowerCase() === to)) {
+    onRefused?.();
     throw new Error(`Unknown agent @${to}.`);
   }
   const sayFn = targetCtx.screen?.say ?? targetCtx.say;
-  if (typeof sayFn !== 'function') throw new Error('This board cannot accept messages.');
+  if (typeof sayFn !== 'function') {
+    onRefused?.();
+    throw new Error('This board cannot accept messages.');
+  }
   await new Promise((resolve, reject) => {
-    targetCtx.queueAcceptWaiter = { text: job.body, resolve, reject };
+    targetCtx.queueAcceptWaiter = { text: job.body, resolve, reject, onAccepted, onRefused };
     Promise.resolve().then(() => sayFn(job.body, false, job.kind === 'research' ? job.researchKind : undefined)).then(
       (warning) => {
-        if (typeof warning === 'string') rejectQueueWaiter(targetCtx, new Error(warning));
+        if (typeof warning === 'string') rejectQueueWaiter(targetCtx, new Error(warning), { refused: true });
       },
-      (err) => rejectQueueWaiter(targetCtx, err),
+      (err) => rejectQueueWaiter(targetCtx, err, { refused: true }),
     );
   });
 }
@@ -1921,6 +1939,7 @@ const jobQueue = queueModule.createQueue({
   boardKinds,
   boards: {
     roomType: (room) => readRoomType(ctxForQueueRoom(room).cwd),
+    boardUrlFor: (room, ref) => boardUrlForRef(ctxForQueueRoom(room), ref),
     startQueueJob: (room, req) => startQueueBoard(ctxForQueueRoom(room), { ...req, sendToBoard: sendQueuedText }),
   },
   notify: {

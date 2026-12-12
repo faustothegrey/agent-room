@@ -1809,6 +1809,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           post={(path, body) => post(path, body)}
           onQueueChange={setQueueJobs}
           onStarted={(url) => { if (url) notesGuard(() => navigate(url)); }}
+          boardUrlFor={(boardRef) => room?.open?.find((entry) => entry.active === boardRef)?.url ?? null}
+          onOpenBoard={(boardRef) => {
+            const openEntry = room?.open?.find((entry) => entry.active === boardRef);
+            if (openEntry) notesGuard(() => navigate(openEntry.url));
+            else void boardCommand('/resume ' + (boardRef.startsWith('discussions/') ? boardRef.slice('discussions/'.length) : boardRef));
+          }}
           status={(text, error) => addStatus(text, error)}
         />
         <details className="list-section" open={boardSections.has('archived-deferred')} onToggle={(e) => sectionToggle('archived-deferred', e.currentTarget.open)}><summary>Archived · Deferred ({inactive.length})</summary>{inactive.map(({ name, path, brainstorm }) => boardRow(name, path, brainstorm, true))}</details>

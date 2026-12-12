@@ -481,7 +481,7 @@ test('real message path: room ending before transcript recording keeps job for r
   while (!lastCreatedCtx?.queueAcceptWaiter) await new Promise((r) => setTimeout(r, 10));
   const createdName = lastCreatedCtx.board.name;
   assert.match(readFileSync(join(room.root, 'discussions', createdName, '.research'), 'utf8'), /research deep/);
-  // End the board before its input loop processes the queued line.
+  // End the board before its input loop processes the queued line (unresolved in-flight `sending`).
   lastCreatedCtx.stopped = true;
   lastCreatedCtx.input.closed = true;
   await ui1.ended(lastCreatedCtx);
@@ -489,16 +489,36 @@ test('real message path: room ending before transcript recording keeps job for r
   await assert.rejects(() => firstAttempt, /room ended before the board recorded the opening message/i);
   assert.equal(existsSync(jobFile), true, 'job file stays when room ends before transcript recording');
   assert.equal(ui1.getQueue(rootCtx1).jobs[0].pendingBoard, `discussions/${createdName}`);
+  assert.equal(ui1.getQueue(rootCtx1).jobs[0].pendingStatus, 'sending');
 
-  // 2. Simulate restart (fresh rooms map + fresh versioned ui.mjs) with input draining through real handleLine -> runRound.
+  // 2. Simulate restart (fresh rooms map + fresh versioned ui.mjs) with the job still marked `sending`.
   rooms.clear();
   drainInput = true;
   const ui2 = await import(`../src/ui.mjs?v=queue-real-2-${Date.now()}`);
   const rootCtx2 = await makeRealCtx(ui2);
+
+  // First Start without forceResend must send nothing and report ambiguous `sending` with boardRef.
+  await assert.rejects(
+    () => ui2.saveQueue(rootCtx2, {
+      action: 'start',
+      id: '2026-12-12-deep-check.md',
+      expectedBody: openingText,
+    }),
+    (err) => {
+      assert.equal(err.status, 409);
+      assert.equal(err.payload?.ambiguous, true);
+      assert.equal(err.payload?.boardRef, `discussions/${createdName}`);
+      return /may already have been sent/i.test(err.message);
+    },
+  );
+  assert.equal(existsSync(jobFile), true, 'ambiguous sending does not clear job');
+
+  // Explicit Send again (forceResend: true) sends once to the SAME board and clears once recorded.
   const res = await ui2.saveQueue(rootCtx2, {
     action: 'start',
     id: '2026-12-12-deep-check.md',
     expectedBody: openingText,
+    forceResend: true,
   });
   assert.equal(res.ok, true);
   assert.equal(res.alreadyAccepted, false);
@@ -514,16 +534,10 @@ test('real message path: room ending before transcript recording keeps job for r
   await activeHandlePromise;
 });
 
-test('restart after acceptance: retry recognizes already-recorded discussion and workbench entries without resending', async (t) => {
+test('restart after accepted: retry clears discussion and workbench jobs without resending', async (t) => {
   const room = makeTempRoom(t);
   const discText = 'Already recorded discussion prompt.';
   const discBoard = '2026-12-12-already-recorded';
-  const discTranscriptDir = join(room.root, 'discussions', discBoard, 'transcripts');
-  mkdirSync(discTranscriptDir, { recursive: true });
-  writeFileSync(
-    join(discTranscriptDir, 'session-2026-12-12-1800.md'),
-    `# Already recorded\n\n**User**\n\n${discText}\n\n`,
-  );
   const discJobFile = writeAgentJob(
     room.root,
     '2026-12-12-already-recorded.md',
@@ -532,20 +546,13 @@ test('restart after acceptance: retry recognizes already-recorded discussion and
 
   const wbText = 'Already accepted workbench instruction.';
   const wbBoard = '2026-12-12-already-wb';
-  const wbDir = join(room.root, 'discussions', wbBoard);
-  mkdirSync(join(wbDir, 'transcripts'), { recursive: true });
-  writeFileSync(join(wbDir, '.workbench'), 'workbench\n');
-  writeFileSync(
-    join(wbDir, 'transcripts', 'session-2026-12-12-1800.md'),
-    `# Already wb\n\n**User → Worker** (worker)\n\n${wbText}\n\n`,
-  );
   const wbJobFile = writeAgentJob(
     room.root,
     '2026-12-12-already-wb.md',
     serializeJobMarkdown({ kind: 'workbench', title: 'Already wb', body: wbText }),
   );
 
-  // Persist pending launch state as if agent-room restarted right after acceptance, before deleting the job files.
+  // Persist explicit `accepted` launch state as if agent-room restarted right after acceptance, before deleting the job files.
   writeFileSync(
     room.queueStateFile,
     JSON.stringify({
@@ -553,8 +560,8 @@ test('restart after acceptance: retry recognizes already-recorded discussion and
       root: room.root,
       order: ['2026-12-12-already-recorded.md', '2026-12-12-already-wb.md'],
       pending: {
-        '2026-12-12-already-recorded.md': { boardRef: `discussions/${discBoard}`, kind: 'sprint', at: '2026-12-12T18:00:00.000Z' },
-        '2026-12-12-already-wb.md': { boardRef: `discussions/${wbBoard}`, kind: 'workbench', at: '2026-12-12T18:00:00.000Z' },
+        '2026-12-12-already-recorded.md': { boardRef: `discussions/${discBoard}`, kind: 'sprint', status: 'accepted', at: '2026-12-12T18:00:00.000Z' },
+        '2026-12-12-already-wb.md': { boardRef: `discussions/${wbBoard}`, kind: 'workbench', status: 'accepted', at: '2026-12-12T18:00:00.000Z' },
       },
     }),
   );
@@ -608,7 +615,7 @@ test('restart after acceptance: retry recognizes already-recorded discussion and
   assert.deepEqual(ui.getQueue(ctx).jobs, []);
 });
 
-test('refused opening message rejects queueAcceptWaiter, clears starting, and returns an error', async (t) => {
+test('explicit refusal rejects queueAcceptWaiter, clears starting and sending so ordinary retry needs no forceResend', async (t) => {
   const room = makeTempRoom(t);
   const openingText = '@A Start with a disabled agent.';
   const jobFile = writeAgentJob(
@@ -648,6 +655,7 @@ test('refused opening message rejects queueAcceptWaiter, clears starting, and re
     Object.assign(ctx, await ui.load(ctx, `?v=queue-refused-${Date.now()}`));
     ctx.say = (line) => {
       activeHandlePromise = new Promise((resolve) => setImmediate(() => {
+        for (const agent of ctx.room.agents) agent.turn = async () => 'PASS';
         ui.handleLine(line, ctx).catch(() => {}).finally(resolve);
       }));
       return undefined;
@@ -671,36 +679,44 @@ test('refused opening message rejects queueAcceptWaiter, clears starting, and re
   const jobs = ui.getQueue(rootCtx).jobs;
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0].starting, false, 'starting flag is cleared after refusal');
+  assert.equal(jobs[0].pendingStatus, 'created', 'explicit refusal clears sending back to created');
+
+  // Re-enable A and retry without forceResend -> succeeds on the same board.
+  for (const c of rooms.values()) c.state.disabledAgents = [];
+  const retried = await ui.saveQueue(rootCtx, { action: 'start', id: '2026-12-12-refused.md', expectedBody: openingText });
+  await activeHandlePromise;
+  assert.equal(retried.ok, true);
+  assert.equal(existsSync(jobFile), false);
 });
 
-test('a longer transcript message sharing the same first line does not falsely count as acceptance on retry', async (t) => {
+test('transcript text alone (including Review notes + **Scope** heading) never clears a job without accepted state', async (t) => {
   const room = makeTempRoom(t);
-  const shortText = 'Check the queue';
-  const boardName = '2026-12-12-prefix-check';
+  const shortText = 'Review notes';
+  const boardName = '2026-12-12-review-notes';
   const tDir = join(room.root, 'discussions', boardName, 'transcripts');
   mkdirSync(tDir, { recursive: true });
   writeFileSync(
     join(tDir, 'session-2026-12-12-1815.md'),
-    `# Prefix check\n\n**User**\n\n${shortText}\nwith extra second line\n\n**A** (0s)\n\nPASS\n\n**User**\n\n${shortText}\n\nwith extra paragraph\n\n**A** (0s)\n\nPASS\n\n`,
+    `# Review notes\n\n**User**\n\nReview notes\n\n**Scope**\n\nDetails\n\n**A** (0s)\n\nPASS\n\n`,
   );
   const jobFile = writeAgentJob(
     room.root,
-    '2026-12-12-prefix.md',
-    serializeJobMarkdown({ kind: 'sprint', title: 'Prefix check', body: shortText }),
+    '2026-12-12-review.md',
+    serializeJobMarkdown({ kind: 'sprint', title: 'Review notes', body: shortText }),
   );
   writeFileSync(
     room.queueStateFile,
     JSON.stringify({
       version: 1,
       root: room.root,
-      order: ['2026-12-12-prefix.md'],
+      order: ['2026-12-12-review.md'],
       pending: {
-        '2026-12-12-prefix.md': { boardRef: `discussions/${boardName}`, kind: 'sprint', at: '2026-12-12T18:15:00.000Z' },
+        '2026-12-12-review.md': { boardRef: `discussions/${boardName}`, kind: 'sprint', status: 'created', at: '2026-12-12T18:15:00.000Z' },
       },
     }),
   );
 
-  const ui = await import(`../src/ui.mjs?v=queue-prefix-${Date.now()}`);
+  const ui = await import(`../src/ui.mjs?v=queue-no-text-match-${Date.now()}`);
   const rooms = new Map();
   let openedExistingBoard = false;
   const ctx = {
@@ -719,18 +735,18 @@ test('a longer transcript message sharing the same first line does not falsely c
       rooms,
       async addRoom() {
         openedExistingBoard = true;
-        throw new Error('STOP_AFTER_DETECTING_NOT_ACCEPTED');
+        throw new Error('STOP_AFTER_NOT_CLEARING');
       },
     },
   };
-  Object.assign(ctx, await ui.load(ctx, `?v=queue-prefix-${Date.now()}`));
+  Object.assign(ctx, await ui.load(ctx, `?v=queue-no-text-match-${Date.now()}`));
   rooms.set(ctx.key, ctx);
 
-  // Must NOT treat the longer messages as acceptance; must attempt to open the pending board to send.
+  // Must NOT clear the job from transcript text; must attempt to open the pending board to send.
   await assert.rejects(
-    () => ui.saveQueue(ctx, { action: 'start', id: '2026-12-12-prefix.md', expectedBody: shortText }),
-    /STOP_AFTER_DETECTING_NOT_ACCEPTED/,
+    () => ui.saveQueue(ctx, { action: 'start', id: '2026-12-12-review.md', expectedBody: shortText }),
+    /STOP_AFTER_NOT_CLEARING/,
   );
-  assert.equal(openedExistingBoard, true, 'did not falsely mark job as already accepted');
+  assert.equal(openedExistingBoard, true, 'transcript text alone did not clear the job');
   assert.equal(existsSync(jobFile), true);
 });

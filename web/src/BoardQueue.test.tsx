@@ -31,6 +31,7 @@ const makeJob = (overrides: Partial<QueueJob>): QueueJob => ({
   researchKind: { deep: false, theoretical: false },
   body: 'Implement step two cleanly.',
   pendingBoard: null,
+  pendingStatus: null,
   starting: false,
   ...overrides,
 });
@@ -115,12 +116,22 @@ beforeEach(() => {
           };
           return { ok: false, status: 409, text: async () => JSON.stringify(payload), json: async () => payload };
         }
+        if (current && current.pendingStatus === 'sending' && !body.forceResend) {
+          const payload = {
+            ambiguous: true,
+            boardRef: current.pendingBoard,
+            job: current,
+            jobs,
+            error: 'This may already have been sent. Check the board before sending again.',
+          };
+          return { ok: false, status: 409, text: async () => JSON.stringify(payload), json: async () => payload };
+        }
         if (startError) {
-          jobs = jobs.map((j) => (j.id === body.id ? { ...j, pendingBoard: 'discussions/2026-12-12-first-sprint' } : j));
+          jobs = jobs.map((j) => (j.id === body.id ? { ...j, pendingBoard: 'discussions/2026-12-12-first-sprint', pendingStatus: 'created' } : j));
           return { ok: false, status: 400, text: async () => startError, json: async () => ({}) };
         }
         jobs = jobs.filter((j) => j.id !== body.id);
-        return { ok: true, status: 200, json: async () => ({ ok: true, boardRef: 'discussions/2026-12-12-first-sprint', url: '/r/new/__room', jobs }), text: async () => '' };
+        return { ok: true, status: 200, json: async () => ({ ok: true, boardRef: current?.pendingBoard ?? 'discussions/2026-12-12-first-sprint', url: '/r/new/__room', jobs }), text: async () => '' };
       }
     }
     const files = [`discussions/${alpha}/notes.md`, 'discussions/queue/a.md', 'discussions/queue/b.md'];
@@ -282,6 +293,38 @@ it('Start refreshes the dialog and asks to confirm again when the job text chang
   await user.click(within(dialog).getByRole('button', { name: 'Start and send' }));
   await waitFor(() => expect(navigate).toHaveBeenCalledWith('/r/new/__room'));
   expect(queuePosts.at(-1)).toEqual({ action: 'start', id: 'a.md', expectedBody: 'Changed prompt on disk' });
+});
+
+it('unresolved sending shows "This may already have been sent", links to the board, sends nothing on Start, and requires explicit Send again', async () => {
+  jobs = [
+    makeJob({
+      id: 'ambig.md',
+      kind: 'sprint',
+      title: 'Ambiguous sprint',
+      body: 'Send me once.',
+      pendingBoard: 'discussions/2026-12-12-ambiguous',
+      pendingStatus: 'sending',
+    }),
+  ];
+  const { navigate } = setup();
+  await screen.findByText(/This may already have been sent/);
+  const rowLink = screen.getByRole('link', { name: 'discussions/2026-12-12-ambiguous' });
+  expect(rowLink).toBeTruthy();
+
+  const user = userEvent.setup();
+  await user.click(screen.getByLabelText('Queue actions for Ambiguous sprint'));
+  await user.click(screen.getByRole('button', { name: 'Start (retry)' }));
+
+  // First Start click opens confirmation without sending anything.
+  expect(queuePosts).toEqual([]);
+  const dialog = screen.getByRole('dialog', { name: 'Start Ambiguous sprint' });
+  expect(within(dialog).getByText(/This may already have been sent/i)).toBeTruthy();
+  expect(within(dialog).getByRole('link', { name: 'discussions/2026-12-12-ambiguous' })).toBeTruthy();
+
+  // Clicking Send again sends once with forceResend: true.
+  await user.click(within(dialog).getByRole('button', { name: 'Send again' }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith('/r/new/__room'));
+  expect(queuePosts).toEqual([{ action: 'start', id: 'ambig.md', expectedBody: 'Send me once.', forceResend: true }]);
 });
 
 it('offers data-analysis room kinds in + Add for data-analysis rooms', async () => {
