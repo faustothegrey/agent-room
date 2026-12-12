@@ -18,6 +18,7 @@ import {
   canCloseCurrent,
   canConvert,
   canCreateKind,
+  canMoveBoard,
   canPeekChatRow,
   closeRowEligibility,
   creatableKinds,
@@ -29,7 +30,10 @@ import {
   isDefaultEmptyBoard,
   isReplicated,
   isSchedulable,
+  kindLabel,
+  kindPossessive,
   markerForKind,
+  moveRowEligibility,
   normalizeRoomType,
   rulebookForKind,
 } from '../src/board-kinds.mjs';
@@ -177,36 +181,57 @@ test('boardPolicyFor builds serialized browser policy with server-computed per-r
   assert.deepEqual(appPolicy.rows['brainstorms/2026-11-01-idea'], {
     kind: 'brainstorm', hasWorker: false, canPeekChat: false,
     close: { shown: true, disabled: false }, delete: { shown: true, disabled: true },
+    archive: { shown: true, disabled: true, reason: 'Close this brainstorm before moving it into archive/.' },
+    defer: { shown: true, disabled: true, reason: 'Close this brainstorm before moving it into deferred/.' },
+    makeActive: { shown: false, disabled: false },
     conversions: ['sprint', 'research'],
   });
   assert.deepEqual(appPolicy.rows['brainstorms/2026-11-02-closed-idea'], {
     kind: 'brainstorm', hasWorker: false, canPeekChat: false,
     close: { shown: true, disabled: true }, delete: { shown: true, disabled: false },
+    archive: { shown: true, disabled: false },
+    defer: { shown: true, disabled: false },
+    makeActive: { shown: false, disabled: false },
     conversions: ['sprint', 'research'],
   });
   assert.deepEqual(appPolicy.rows['brainstorms/archive/2026-10-01-old-idea'], {
     kind: 'brainstorm', hasWorker: false, canPeekChat: true,
     close: { shown: false, disabled: true }, delete: { shown: true, disabled: false },
+    archive: { shown: false, disabled: false },
+    defer: { shown: true, disabled: false },
+    makeActive: { shown: true, disabled: false },
     conversions: [],
   });
   assert.deepEqual(appPolicy.rows['discussions/2026-11-03-study'], {
     kind: 'research', hasWorker: false, canPeekChat: true,
     close: { shown: false, disabled: false }, delete: { shown: true, disabled: false },
+    archive: { shown: true, disabled: false },
+    defer: { shown: true, disabled: false },
+    makeActive: { shown: false, disabled: false },
     conversions: ['sprint'],
   });
   assert.deepEqual(appPolicy.rows['discussions/2026-11-04-budget'], {
     kind: 'analysis', hasWorker: false, canPeekChat: true,
     close: { shown: false, disabled: false }, delete: { shown: true, disabled: false },
+    archive: { shown: true, disabled: false },
+    defer: { shown: true, disabled: false },
+    makeActive: { shown: false, disabled: false },
     conversions: [],
   });
   assert.deepEqual(appPolicy.rows['discussions/2026-11-05-sprint'], {
     kind: 'sprint', hasWorker: true, canPeekChat: true,
     close: { shown: false, disabled: false }, delete: { shown: false, disabled: false },
+    archive: { shown: true, disabled: false },
+    defer: { shown: true, disabled: false },
+    makeActive: { shown: false, disabled: false },
     conversions: [],
   });
   assert.deepEqual(appPolicy.rows['discussions/archive/2026-10-02-old-sprint'], {
     kind: 'sprint', hasWorker: true, canPeekChat: true,
     close: { shown: false, disabled: false }, delete: { shown: true, disabled: false },
+    archive: { shown: false, disabled: false },
+    defer: { shown: true, disabled: false },
+    makeActive: { shown: true, disabled: false },
     conversions: [],
   });
 
@@ -214,4 +239,64 @@ test('boardPolicyFor builds serialized browser policy with server-computed per-r
   assert.equal(daUnstartedSprint.current.canCancel, false);
   assert.equal(daUnstartedSprint.current.canClose, true);
   assert.deepEqual(daUnstartedSprint.current.conversions, []);
+});
+
+test('kind display names and possessives are defined in BOARD_KIND_TABLE and exposed on boardPolicyFor', () => {
+  assert.equal(kindLabel('sprint'), 'sprint');
+  assert.equal(kindPossessive('sprint'), 'sprint’s');
+  assert.equal(kindLabel('brainstorm'), 'brainstorm');
+  assert.equal(kindPossessive('brainstorm'), 'brainstorm’s');
+  assert.equal(kindLabel('workbench'), 'sprint');
+  assert.equal(kindPossessive('workbench'), 'sprint’s');
+  assert.equal(kindLabel('research'), 'research board');
+  assert.equal(kindPossessive('research'), 'research board’s');
+  assert.equal(kindLabel('analysis'), 'analysis board');
+  assert.equal(kindPossessive('analysis'), 'analysis board’s');
+
+  const policy = boardPolicyFor({ kind: 'sprint', roomType: 'app', active: true, multi: true, openCount: 1 });
+  for (const k of BOARD_KINDS) {
+    assert.equal(policy.kinds[k].label, kindLabel(k));
+    assert.equal(policy.kinds[k].possessive, kindPossessive(k));
+  }
+});
+
+test('canMoveBoard and moveRowEligibility cover active, archive and deferred move rules', () => {
+  // Core rule: non-brainstorms require closed for archive/deferred and never allow moving current.
+  assert.deepEqual(canMoveBoard({ kind: 'sprint', to: 'archive', closed: false, current: false, open: false }), { allowed: false, code: 'not-closed' });
+  assert.deepEqual(canMoveBoard({ kind: 'sprint', to: 'deferred', closed: false, current: true, open: false }), { allowed: false, code: 'not-closed' });
+  assert.deepEqual(canMoveBoard({ kind: 'sprint', to: 'archive', closed: true, current: true, open: false }), { allowed: false, code: 'current' });
+  assert.deepEqual(canMoveBoard({ kind: 'sprint', to: 'active', closed: false, current: true, open: false }), { allowed: false, code: 'current' });
+  assert.deepEqual(canMoveBoard({ kind: 'sprint', to: 'active', closed: false, current: false, open: false }), { allowed: true });
+  assert.deepEqual(canMoveBoard({ kind: 'sprint', to: 'archive', closed: true, current: false, open: true }), { allowed: true });
+
+  // Core rule: brainstorms cannot move while open or current.
+  assert.deepEqual(canMoveBoard({ kind: 'brainstorm', to: 'archive', closed: false, current: true, open: false }), { allowed: false, code: 'open-brainstorm' });
+  assert.deepEqual(canMoveBoard({ kind: 'brainstorm', to: 'deferred', closed: false, current: false, open: true }), { allowed: false, code: 'open-brainstorm' });
+  assert.deepEqual(canMoveBoard({ kind: 'brainstorm', to: 'active', closed: false, current: false, open: true }), { allowed: false, code: 'open-brainstorm' });
+  assert.deepEqual(canMoveBoard({ kind: 'brainstorm', to: 'archive', closed: true, current: false, open: false }), { allowed: true });
+
+  // Active row menu: disabled reasons for non-closed and current.
+  assert.deepEqual(moveRowEligibility({ kind: 'research', section: null, closed: false, current: false, open: false }), {
+    archive: { shown: true, disabled: true, reason: 'Close the research board before moving it into archive/.' },
+    defer: { shown: true, disabled: true, reason: 'Close the research board before moving it into deferred/.' },
+    makeActive: { shown: false, disabled: false },
+  });
+  assert.deepEqual(moveRowEligibility({ kind: 'analysis', section: null, closed: true, current: true, open: false }), {
+    archive: { shown: true, disabled: true, reason: 'The analysis board in use cannot be moved' },
+    defer: { shown: true, disabled: true, reason: 'The analysis board in use cannot be moved' },
+    makeActive: { shown: false, disabled: false },
+  });
+
+  // Archived row menu: shows Make active and Defer (hides Archive); requires closed for non-brainstorms.
+  assert.deepEqual(moveRowEligibility({ kind: 'sprint', section: 'archive', closed: false, current: false, open: false }), {
+    archive: { shown: false, disabled: false },
+    defer: { shown: true, disabled: true, reason: 'Close the sprint before moving it into deferred/.' },
+    makeActive: { shown: true, disabled: false },
+  });
+  // Deferred row menu: shows Make active and Archive (hides Defer); brainstorm skips closed check in menu.
+  assert.deepEqual(moveRowEligibility({ kind: 'brainstorm', section: 'deferred', closed: false, current: false, open: true }), {
+    archive: { shown: true, disabled: false },
+    defer: { shown: false, disabled: false },
+    makeActive: { shown: true, disabled: false },
+  });
 });

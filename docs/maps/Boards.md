@@ -1,6 +1,6 @@
 # Boards
 
-**Promise:** Own every board kind's policy per room type (markers, rulebook choice, worker/agent/summary/schedule/replication flags, creation, conversions, Close/Cancel/Peek/Delete eligibility) as well as board folders, session lifecycle, checkpoints, conversions, rollback requests, research lap stats, and the narrow Schedule-, LaneActions-, and Workshop-facing ports.
+**Promise:** Own every board kind's policy per room type (markers, display names, rulebook choice, worker/agent/summary/schedule/replication flags, creation, conversions, Close/Cancel/Peek/Delete and Move eligibility) as well as board folders, session lifecycle, checkpoints, conversions, rollback requests, research lap stats, and the narrow Schedule-, LaneActions-, and Workshop-facing ports.
 
 ```mermaid
 flowchart LR
@@ -16,6 +16,7 @@ flowchart LR
   WorkshopPort["WorkshopPort<br/>Plain board facts for Worker handoff"]
 
   BoardKinds -->|gates| Lifecycle
+  BoardKinds -->|gates| ArchiveMove
   BoardKinds -->|gates| Conversions
   BoardKinds -->|classifies refs for| ScheduleBridge
   BoardKinds -->|supplies eligibility to| WorkshopPort

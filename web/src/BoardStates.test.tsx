@@ -69,3 +69,37 @@ it('shows a research row’s kind as a badge, with none for Feasibility', async 
     expect(research.querySelector('.research-kind-badge')?.textContent ?? null).toBe(badge);
   }
 });
+
+it('resolves overlapping row status conditions in priority order', async () => {
+  const entry = room.open[0];
+  // Closing or ongoing work wins over closed.
+  setup({ open: [{ ...entry, ongoing: true }], closedBoards: [name] });
+  await screen.findByRole('button', { name: 'Alpha' });
+  expect(within(alpha()).getByText('ongoing')).toBeTruthy();
+  Source.current.send({ type: 'room', room: { ...room, open: [entry], closedBoards: [name], closingBoards: { [name]: 'writing' } } });
+  expect(within(alpha()).getByText('ongoing · closing · writing statement')).toBeTruthy();
+
+  // Closed wins over worker conflicts.
+  Source.current.send({ type: 'room', room: { ...room, open: [entry], closedBoards: [name], closingBoards: {} } });
+  Source.current.send({ type: 'workerinfo', info: { lines: [], pending: [{ lane: name, branch: 'worker/alpha', ahead: 1, dirty: false, conflicts: ['x.txt', 'y.txt'] }] } });
+  const closedStatus = within(alpha()).getByText('closed');
+  expect(closedStatus.getAttribute('title')).toBeNull();
+
+  // Conflicts on an open entry that is also waiting for input: conflict text wins the tooltip.
+  Source.current.send({ type: 'room', room: { ...room, open: [{ ...entry, waitingForInput: true, waitingReason: 'Need approval' }], closedBoards: [] } });
+  expect(within(alpha()).getByText('waiting for input').getAttribute('title')).toBe('Worker conflict: x.txt, y.txt');
+  expect(within(alpha()).getByText('⚠ Worker conflict: x.txt, y.txt')).toBeTruthy();
+
+  // Work ready with a blocked merge shows the suffix and disabled reason tooltip.
+  Source.current.send({ type: 'room', room: { ...room, open: [{ ...entry, workReady: true }] } });
+  Source.current.send({ type: 'workerinfo', info: { lines: [], mergeable: { [name]: { canMerge: false, catchUp: false, disabledReason: 'Branch has conflicts' } } } });
+  expect(within(alpha()).getByText('work ready · merge blocked').getAttribute('title')).toBe('Branch has conflicts');
+
+  // Ready for auto dev wins over work ready (and omits merge suffix).
+  Source.current.send({ type: 'room', room: { ...room, open: [{ ...entry, readyForAutoDev: true, workReady: true }] } });
+  expect(within(alpha()).getByText('ready for auto dev').getAttribute('title')).toBeNull();
+
+  // Not started wins over waiting for input.
+  Source.current.send({ type: 'room', room: { ...room, open: [{ ...entry, started: false, waitingForInput: true, waitingReason: 'Ignored' }] } });
+  expect(within(alpha()).getByText('not started').getAttribute('title')).toBeNull();
+});

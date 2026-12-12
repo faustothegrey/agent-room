@@ -62,6 +62,13 @@ export interface BoardKindPolicy {
   hasAgents: boolean;
   hasWorkerTab: boolean;
   allowsWorkReady: boolean;
+  label: string;
+  possessive: string;
+}
+export interface BoardRowMoveEligibility {
+  shown: boolean;
+  disabled: boolean;
+  reason?: string;
 }
 export interface BoardRowEligibility {
   kind: BoardKind;
@@ -69,6 +76,9 @@ export interface BoardRowEligibility {
   canPeekChat: boolean;
   close: { shown: boolean; disabled: boolean };
   delete: { shown: boolean; disabled: boolean };
+  archive: BoardRowMoveEligibility;
+  defer: BoardRowMoveEligibility;
+  makeActive: BoardRowMoveEligibility;
   conversions: BoardKind[];
 }
 export interface BoardPolicy {

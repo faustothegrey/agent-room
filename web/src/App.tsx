@@ -11,6 +11,7 @@ import { InstructionsPanel, ProvidersPanel, SchedulePanel } from './Services';
 import { providerHealth } from './RoomZones';
 import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
+import { boardRowStatus } from './boardRowStatus';
 import type { BoardKind, FinderRequest, PromptTestRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
@@ -1524,18 +1525,27 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const kp = policy?.kinds[kind];
     const hasWorker = !!(rowPolicy ? rowPolicy.hasWorker : kp?.hasWorker);
     const isResearch = kind === 'research', isAnalysis = kind === 'analysis', isNoWorker = !hasWorker && !brainstorm, isSprint = hasWorker;
-    const kindLabel = isResearch ? 'research board' : isAnalysis ? 'analysis board' : brainstorm ? 'brainstorm' : 'sprint';
-    const kindPossessive = isResearch ? 'research board’s' : isAnalysis ? 'analysis board’s' : brainstorm ? 'brainstorm’s' : 'sprint’s';
+    const kindLabel = kp?.label ?? 'sprint';
+    const kindPossessive = kp?.possessive ?? 'sprint’s';
     const closing = brainstorm ? null : room?.closingBoards?.[name];
-    const workerBusy = isSprint && !!(entry?.working || entry?.workerBusy || room?.busyWorkers?.includes(name));
-    const conflicts = isSprint ? work?.conflicts ?? [] : [];
-    const state = entry?.ongoing || entry?.working || closing || workerBusy ? 'ongoing' : closed ? 'closed' : conflicts.length ? 'waiting for input' : entry ? !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && kp?.allowsWorkReady ? 'work ready' : 'idle' : current && !room?.started ? 'not started' : 'idle';
-    const merge = workerInfo?.mergeable?.[name];
-    const suffix = state === 'work ready' && isSprint && merge ? merge.canMerge ? ' · mergeable' : merge.catchUp ? ' · needs catch-up' : ' · merge blocked' : '';
-    const conflictText = conflicts.length ? 'Worker conflict: ' + conflicts.join(', ') : '';
-    const tooltip = state === 'waiting for input' ? conflictText || entry?.waitingReason : suffix === ' · merge blocked' ? merge?.disabledReason : undefined;
-    const closingText = closing ? closing === 'waiting' ? ' · closing · waiting for worker' : ' · closing · writing statement' : '';
-    const changed = isSprint && !archived ? workerInfo?.merged?.includes(name) ? ' · merged' : workerInfo?.pending && !work ? ' · no changes' : '' : '';
+    const status = boardRowStatus({
+      kind,
+      path,
+      archived,
+      hasWorker,
+      allowsWorkReady: !!kp?.allowsWorkReady,
+      current,
+      roomStarted: !!room?.started,
+      closed,
+      closing,
+      entry,
+      workerBusyInRoom: !!room?.busyWorkers?.includes(name),
+      conflicts: work?.conflicts,
+      merge: workerInfo?.mergeable?.[name],
+      merged: !!workerInfo?.merged?.includes(name),
+      hasWorkerPendingList: !!workerInfo?.pending,
+      hasPendingWork: !!work,
+    });
     const pendingText = work ? [work.ahead && `${work.ahead} ${work.ahead === 1 ? 'commit' : 'commits'} not merged into main`, work.dirty && 'uncommitted changes'].filter(Boolean).join(' · ') : '';
     const stats = room?.researchStats?.[name];
     const count = Number.isSafeInteger(stats?.laps) && stats!.laps >= 0 ? stats!.laps : 0;
@@ -1564,16 +1574,15 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     };
     const kindBadge = isResearch ? [stats?.deep && 'Deep', stats?.theoretical && 'Theoretical'].filter(Boolean).join(' · ') : '';
     const content = <>{kind === 'workbench' ? '🔧 ' : kind === 'research' ? '🔬 ' : kind === 'analysis' ? '📊 ' : ''}{label}</>;
-    const archivedState = archived ? (path.includes('/archive/') ? 'archived' : 'deferred') + (brainstorm ? ' brainstorm' : isResearch ? ' research' : isAnalysis ? ' analysis' : '') + (!brainstorm && closed ? ' · closed' : '') + closingText + (isSprint && workerInfo?.merged?.includes(name) ? ' · merged' : '') : null;
     const index = ordering?.names.indexOf(name) ?? -1;
     const reorder = (from: string, to: number) => { if (!ordering) return; const next = ordering.names.filter((item) => item !== from); next.splice(Math.max(0, Math.min(to, next.length)), 0, from); saveOrder(ordering.kind, next); };
     return <div className={'board-row row discussion-row' + (current ? ' in-use' : '') + (peek?.path === path || filePeek?.path === path ? ' peeking' : '')} key={path} onDragOver={(event) => { if (dragged && ordering?.kind === dragged.kind) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }} onDrop={(event) => { if (!dragged || !ordering || dragged.kind !== ordering.kind || dragged.name === name) return; event.preventDefault(); const remaining = dragged.names.filter((item) => item !== dragged.name); const bounds = event.currentTarget.getBoundingClientRect(); const target = remaining.indexOf(name); if (target < 0) return; remaining.splice(target + (event.clientY > bounds.top + bounds.height / 2 ? 1 : 0), 0, dragged.name); saveOrder(dragged.kind, remaining); setDragged(null); }}>
       {ordering && ordering.names.length > 1 && <span className="drag-handle" draggable title="Drag to reorder" aria-label={`Drag ${label} to reorder`} onDragStart={(event) => { setDragged({ kind: ordering.kind, name, names: ordering.names }); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', name); }} onDragEnd={() => setDragged(null)}>⠿</span>}
       <div className="discussion-block">
       {open ? <a className={'entry ' + kind} title={path} href={open.url}>{content}</a> : <button type="button" className={'entry ' + kind} title={path} aria-current={current ? 'true' : undefined} onClick={action}>{content}</button>}
-      <div className="local-label" title={tooltip || undefined}>{archivedState ?? (state + suffix + (isSprint && entry?.working ? ' · worker working' : '') + closingText + changed)}</div>
+      <div className="local-label" title={status.tooltip}>{status.text}</div>
       {isSprint && !archived && work && <div className="worker-pending">⚠ Worker: {pendingText}</div>}
-      {!!conflictText && !workerBusy && <div className="worker-conflict">⚠ {conflictText}</div>}
+      {status.conflictWarning && <div className="worker-conflict">⚠ {status.conflictWarning}</div>}
       {isResearch && <div className="local-label">{kindBadge && <><span className="research-kind-badge" title="Research kind, chosen when the board was created">{kindBadge}</span> </>}<span className={count > 30 ? 'research-laps-high' : undefined}>Laps: {stats?.priorUnknown ? '≥' : ''}{count}</span> · Last: {date(stats?.lastRun)} · Next: {date(stats?.nextRun)}</div>}
       {!!(room && input && !viewing.current && isSprint && closing === 'waiting') && <button type="button" onClick={() => void cancelClose(name)}>Cancel close</button>}
       {!!(room && input && !viewing.current && rollback?.report) && <details><summary>Rollback report · {rollback.status}</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{rollback.report}</pre></details>}
@@ -1588,13 +1597,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           </>}
           {showRowClose && <button type="button" disabled={rowCloseDisabled} title={brainstorm ? current || open ? 'Close it: its agents stop; its checkpoint is kept' : 'It is not open' : undefined} onClick={() => { setRowMenu(null); void boardCommand('/close ' + ref); }}>{hasWorker && workerInfo?.pending?.some((item) => item.lane === name) ? 'Close with pending work' : 'Close'}</button>}
           {!archived && isSprint && !closed && mergeControls(name)}
-          {archived ? <>
-            <button type="button" onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' active'); }}>Make active</button>
-            {path.includes('/archive/') ? <button type="button" disabled={!brainstorm && !closed} title={!brainstorm && !closed ? `Close the ${kindLabel} before moving it into deferred/.` : undefined} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' deferred'); }}>Defer</button> : <button type="button" disabled={(!brainstorm && !closed) || pendingArchives.has(path)} aria-busy={pendingArchives.has(path)} title={!brainstorm && !closed ? `Close the ${kindLabel} before moving it into archive/.` : undefined} onClick={() => void archiveBoard(path, ref)}>Archive</button>}
-          </> : <>
-            <button type="button" disabled={current || !closed || pendingArchives.has(path)} aria-busy={pendingArchives.has(path)} title={!closed ? `Close ${brainstorm ? 'this brainstorm' : 'the ' + kindLabel} before moving it into archive/.` : current && !brainstorm ? `The ${kindLabel} in use cannot be moved` : `Move the whole ${kindLabel} into archive/`} onClick={() => void archiveBoard(path, ref)}>Archive</button>
-            <button type="button" disabled={current || !closed} title={!closed ? `Close ${brainstorm ? 'this brainstorm' : 'the ' + kindLabel} before moving it into deferred/.` : current && !brainstorm ? `The ${kindLabel} in use cannot be moved` : `Move the whole ${kindLabel} into deferred/`} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' deferred'); }}>Defer</button>
-          </>}
+          {rowPolicy?.makeActive.shown && <button type="button" disabled={rowPolicy.makeActive.disabled} title={rowPolicy.makeActive.reason} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' active'); }}>Make active</button>}
+          {rowPolicy?.archive.shown && <button type="button" disabled={rowPolicy.archive.disabled || pendingArchives.has(path)} aria-busy={pendingArchives.has(path)} title={rowPolicy.archive.reason ?? (archived ? undefined : `Move the whole ${kindLabel} into archive/`)} onClick={() => void archiveBoard(path, ref)}>Archive</button>}
+          {rowPolicy?.defer.shown && <button type="button" disabled={rowPolicy.defer.disabled} title={rowPolicy.defer.reason ?? (archived ? undefined : `Move the whole ${kindLabel} into deferred/`)} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' deferred'); }}>Defer</button>}
           {rowConversions.map((target) => target === 'analysis'
             ? <button key={target} type="button" title={isResearch ? 'Keep the folder and start fresh analysis sessions; linked recurring tasks are turned off.' : 'Move it to discussions/ with a .analysis marker: the same agents start fresh sessions with the analyzing rulebook, briefed from its transcripts and latest summary.'} onClick={() => runRowAction(rowKey('convert-analysis'), '/convert ' + path + ' analysis')}>{armedRows[rowKey('convert-analysis')] ? isResearch ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/ as an analysis board' : 'Turn into an analysis board'}</button>
             : target === 'research'

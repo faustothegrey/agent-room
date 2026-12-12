@@ -43,6 +43,7 @@ export function withBoardPolicy<T extends Record<string, any>>(event: T, files: 
     const parts = path.split('/');
     const brainstorm = parts[0] === 'brainstorms';
     const archived = parts[1] === 'archive' || parts[1] === 'deferred';
+    const section: 'archive' | 'deferred' | null = parts[1] === 'archive' ? 'archive' : parts[1] === 'deferred' ? 'deferred' : null;
     const name = parts.at(-1)!;
     const kind: BoardKind = brainstorm ? 'brainstorm'
       : workbenches.has(name) ? 'workbench'
@@ -52,7 +53,7 @@ export function withBoardPolicy<T extends Record<string, any>>(event: T, files: 
     const current = r.active === path;
     const open = openList.some((entry: any) => entry.active === path && !entry.current);
     const closed = brainstorm ? !current && !open : closedSet.has(name);
-    return { path, kind, archived, current, open, closed };
+    return { path, kind, archived, section, current, open, closed };
   });
 
   return {
