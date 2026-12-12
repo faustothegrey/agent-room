@@ -12,7 +12,8 @@ import { providerHealth } from './RoomZones';
 import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
 import { boardRowStatus } from './boardRowStatus';
-import type { BoardKind, FinderRequest, PromptTestRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
+import { BoardQueue } from './BoardQueue';
+import type { BoardKind, FinderRequest, PromptTestRequest, QueueData, QueueJob, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
@@ -376,7 +377,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     document.addEventListener('click', close); document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('click', close); document.removeEventListener('keydown', escape); for (const timer of Object.values(actionTimers.current)) clearTimeout(timer); };
   }, []);
-  const [boardSections, setBoardSections] = useState(() => new Set(['sprints', 'analysis', 'research', 'brainstorms']));
+  const [boardSections, setBoardSections] = useState(() => new Set(['sprints', 'analysis', 'research', 'brainstorms', 'queue']));
+  const [queueJobs, setQueueJobs] = useState<QueueJob[]>([]);
   const [orderRevision, setOrderRevision] = useState(0);
   const [dragged, setDragged] = useState<{ kind: OrderKind; name: string; names: string[] } | null>(null);
   const [subtab, setSubtab] = useState<'explorer' | 'document' | 'preview'>('explorer');
@@ -861,7 +863,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       state.fail = setTimeout(() => { state.fail = undefined; setBusy(state.command || state.posting > 0 ? 'on' : null); }, 1500);
     }
   };
-  const post = async (path: '__finder' | '__schedule' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__view' | '__pair' | '__newroom' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose', body: Record<string, never> | FinderRequest | ScheduleRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest) => {
+  const post = async (path: '__finder' | '__schedule' | '__queue' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__view' | '__pair' | '__newroom' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose', body: Record<string, never> | FinderRequest | ScheduleRequest | QueueRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest) => {
     const state = busyState.current; state.posting++; updateBusy();
     try {
       return await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-view-client': client.current }, body: JSON.stringify(body) });
@@ -1323,6 +1325,14 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       if ((event.type === 'reset' || event.type === 'room') && event.room?.brainstorm && !event.room.active && noteBrainstorm.current !== null) {
         setText(noteBrainstorm.current); openService(null); noteBrainstorm.current = null;
       }
+      const loadQueue = async () => {
+        try {
+          const response = await fetch('__queue');
+          if (!response?.ok) return;
+          const data = await response.json() as Partial<QueueData>;
+          if (Array.isArray(data?.jobs)) setQueueJobs(data.jobs);
+        } catch {}
+      };
       if (event.type === 'reset') {
         setWorkerInfo(event.workerInfo ?? null);
         setMonitor(event.monitor ?? {}); setQuota({ gauges: event.quota, at: event.quotaAt });
@@ -1343,7 +1353,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         roomRef.current = event.room; peekRef.current = event.peek ?? null;
         setRoom(event.room); setPeek(event.peek ?? null); setInput(event.input);
         if (event.peek) { setFilePeek(null); setExplorerMode('board'); void loadDetails(); }
-        else if (event.room?.folder) void loadDetails();
+        else if (event.room?.folder) { void loadDetails(); void loadQueue(); }
         if (!preservePeekDoc.current || event.peek) { docRef.current = event.doc ?? null; setDoc(event.doc ?? null); setSubtab(event.doc ? 'document' : 'explorer'); }
         if (!event.peek) preservePeekDoc.current = false;
         offerEpoch.current++; setOffers([]);
@@ -1410,6 +1420,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         setWorking(event.name);
       } else if (event.type === 'schedule') {
         if (serviceRef.current === 'schedule') setScheduleReload((n) => n + 1); // only while it is shown
+      } else if (event.type === 'queue') {
+        void loadQueue();
       } else if (event.type === 'replica') {
         setReplica(event.replica);
       } else if (event.type === 'quota') {
@@ -1784,6 +1796,27 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         {(canCreate('analysis') || analysis.length + unstartedOf('analysis').length > 0) && <details className="list-section" open={boardSections.has('analysis')} onToggle={(e) => sectionToggle('analysis', e.currentTarget.open)}><summary><span className="boards-header"><span>Analysis ({analysis.length + unstartedOf('analysis').length})</span>{room && canAddBoards && canCreate('analysis') && <span className="boards-new"><button type="button" title="Open an analysis board: analyze source documents and maintain shared facts in knowledge/, with no worker, saved in discussions/ with a .analysis marker." aria-label="New analysis" className={armedCreation['/analysis'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); createBoard('/analysis'); }}>+📊</button></span>}</span>{(armedCreation['/analysis']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('analysis')}{analysis.map((name) => boardRow(name, 'discussions/' + name, false))}{analysisHint && <span className="hint">{analysisHint}</span>}</details>}
         <details className="list-section" open={boardSections.has('research')} onToggle={(e) => sectionToggle('research', e.currentTarget.open)}><summary><span className="boards-header"><span>Research ({research.length + unstartedOf('research').length})</span>{room && canAddBoards && canCreate('research') && <span className="boards-new"><button type="button" title="Open a research board: investigate one question with no worker, saved in discussions/ with a .research marker." aria-label="New research" className={armedCreation['/research'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); createBoard('/research'); }}>+🔬</button></span>}</span>{(armedCreation['/research']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('research')}{research.map((name) => boardRow(name, 'discussions/' + name, false))}{researchHint && <span className="hint">{researchHint}</span>}</details>
         <details className="list-section" open={boardSections.has('brainstorms')} onToggle={(e) => sectionToggle('brainstorms', e.currentTarget.open)}><summary><span className="boards-header"><span>Brainstorms ({orderedBrainstorms.length + unstartedOf('brainstorms').length})</span>{room && canAddBoards && canCreate('brainstorm') && <span className="boards-new"><button type="button" title={isDataAnalysis ? (room.multi ? 'A conversation with the same agents, beside the open boards, saved in brainstorms/: its first message names it. It may read knowledge/ but does not write to it.' : 'A conversation with the same agents, saved in brainstorms/: its first message names it. It ends this session.') : (room.multi ? 'A conversation with the same agents, beside the open sprints and brainstorms, saved in brainstorms/: its first message names it. It sends no work to the worker; turn it into a sprint for that.' : 'A conversation with the same agents, saved in brainstorms/: its first message names it. It sends no work to the worker; turn it into a sprint for that. It ends this session.')} aria-label="New brainstorm" className={armedCreation['/brainstorm'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); createBoard('/brainstorm'); }}>+💡</button></span>}</span>{(armedCreation['/brainstorm']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('brainstorms')}{orderedBrainstorms.map((name) => boardRow(name, 'brainstorms/' + name, true, false, canOrder ? { kind: 'brainstorms', names: orderedBrainstorms } : undefined))}{brainstormsHint && <span className="hint">{brainstormsHint}</span>}</details>
+        <BoardQueue
+          jobs={queueJobs}
+          open={boardSections.has('queue')}
+          onToggle={(isOpen) => sectionToggle('queue', isOpen)}
+          creatable={policy?.creatable ?? (isDataAnalysis ? ['analysis', 'research', 'brainstorm'] : ['sprint', 'workbench', 'research', 'brainstorm'])}
+          currentBoard={room?.active ?? null}
+          canAct={canAddBoards}
+          rowMenu={rowMenu}
+          setRowMenu={(key) => { rowMenuRef.current = key; setRowMenu(key); }}
+          onOpenRowMenu={(key) => { if (actionsMenu.current) actionsMenu.current.open = false; rowMenuRef.current = key; setRowMenu(key); }}
+          post={(path, body) => post(path, body)}
+          onQueueChange={setQueueJobs}
+          onStarted={(url) => { if (url) notesGuard(() => navigate(url)); }}
+          boardUrlFor={(boardRef) => room?.open?.find((entry) => entry.active === boardRef)?.url ?? null}
+          onOpenBoard={(boardRef) => {
+            const openEntry = room?.open?.find((entry) => entry.active === boardRef);
+            if (openEntry) notesGuard(() => navigate(openEntry.url));
+            else void boardCommand('/resume ' + (boardRef.startsWith('discussions/') ? boardRef.slice('discussions/'.length) : boardRef));
+          }}
+          status={(text, error) => addStatus(text, error)}
+        />
         <details className="list-section" open={boardSections.has('archived-deferred')} onToggle={(e) => sectionToggle('archived-deferred', e.currentTarget.open)}><summary>Archived · Deferred ({inactive.length})</summary>{inactive.map(({ name, path, brainstorm }) => boardRow(name, path, brainstorm, true))}</details>
         {remoteOnly.length > 0 && <details className="list-section" open={boardSections.has('peers')} onToggle={(e) => sectionToggle('peers', e.currentTarget.open)}><summary>Received from peers ({remoteOnly.length})</summary>{remoteOnly.map((line) => {
           const folderName = line.name || line.local || line.board, label = displayTitle(folderName, line.title ?? undefined), key = 'peer:' + line.board + ':' + line.node;

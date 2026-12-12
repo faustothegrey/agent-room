@@ -74,9 +74,12 @@ discussion, with a 30-minute timeout per instruction.
   removed work. If the set or its dependencies are unclear, report before editing.
 - Follow the project's own instructions on testing and committing. Don't push. Commit as above.
 - **Write your implementation notes and plans in the active sprint's folder**, next to the
-  sprint's own documents (in the room's root, the one exception); the work itself (code and
+  sprint's own documents (in the room's root); the work itself (code and
   other artifacts) goes in your worktree. With
   no active sprint, don't create notes unless asked.
+- **Follow-up jobs go in the room root's `discussions/queue/`** (using the absolute path given in
+  your prompt, per `citizenship.md`) — never in your worktree and never committed on your branch,
+  so they appear in Boards immediately without a merge.
 - The User may point you at documents in `discussions/<name>/` (agent-room's own design history
   is indexed in `discussions/README.md`); read the relevant documents before acting on them. Archived work orders
   and deferred research are historical context, not fresh implementation instructions.

@@ -6,7 +6,7 @@
 flowchart LR
   subgraph DocsServer["DocsServer (Server HTTP, rendering & SSE)"]
     HttpFacade["HttpFacade<br/>Reloadable router & static assets"]
-    ScreenRoutes["ScreenRoutes<br/>__say, __work, __merge, __schedule"]
+    ScreenRoutes["ScreenRoutes<br/>__say, __work, __merge, __schedule, __queue"]
     DocRenderer["DocRenderer<br/>Markdown diff, CSV, charts & files"]
     EventStream["EventStream<br/>resetEvent & live SSE broadcast"]
   end
@@ -29,7 +29,7 @@ flowchart LR
 - `src/screen-events.mjs` — `messageView`, `roomView`, `broadcast`, `endAll`, `resetEvent` (`@ts-check`ed against `contract.d.ts`).
 - `src/docs.mjs`, `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-next.mjs` — reloadable HTTP facade, room input routes, file serving and Vite asset serving.
 - `src/docs-files.mjs` — file listing, Markdown diff, CSV formulas, Mermaid/Vega-Lite rendering, and reviewed-version storage.
-- `web/src/App.tsx`, `RoomZones.tsx`, `ChatList.tsx`, `Services.tsx`, `Settings.tsx`, `Notes.tsx`, `Terminal.tsx`, `Office.tsx`, `WorkerInfoLine.tsx` — React room page (reads server-computed `room.boardPolicy` — including per-row action decisions — and keeps only labels and confirmation wording).
+- `web/src/App.tsx`, `BoardQueue.tsx`, `RoomZones.tsx`, `ChatList.tsx`, `Services.tsx`, `Settings.tsx`, `Notes.tsx`, `Terminal.tsx`, `Office.tsx`, `WorkerInfoLine.tsx` — React room page (reads server-computed `room.boardPolicy` — including per-row action decisions — and keeps only labels and confirmation wording).
 
 ## What remains hard to draw cleanly
 

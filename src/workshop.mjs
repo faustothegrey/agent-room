@@ -801,11 +801,11 @@ async function retryWork(ctx, id, settings = null) {
 }
 
 const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
-async function sendWorkbenchInstruction(ctx, text, staged) {
+async function sendWorkbenchInstruction(ctx, text, staged, { strict = false } = {}) {
   const blocked = () => ctx.stopped ? 'This room is ending'
     : ctx.board && shopOf(ctx).closing?.has(ctx.board.name) ? 'This workbench is closing'
     : ctx.screen.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0] : null;
-  const refuse = (reason) => staged ? reason : note(ctx, `✗ ${reason} The instruction was not sent.`, true);
+  const refuse = (reason) => (staged || strict) ? reason : note(ctx, `✗ ${reason} The instruction was not sent.`, true);
   const reason = blocked();
   if (reason) return refuse(reason);
   let moved = false;
@@ -815,7 +815,7 @@ async function sendWorkbenchInstruction(ctx, text, staged) {
       ctx.openingWorkbench = openBoard(ctx, text, moved ? staged.folder : undefined).finally(() => { ctx.openingWorkbench = null; });
     }
     const ok = await ctx.openingWorkbench;
-    if (!ok || !ctx.logPath) return staged ? "Couldn't create the workbench folder or transcript." : undefined;
+    if (!ok || !ctx.logPath) return (staged || strict) ? "Couldn't create the workbench folder or transcript." : undefined;
     const afterOpening = blocked();
     if (afterOpening) {
       if (moved) staged.removeFrom(join(ctx.board.dir, 'files'));

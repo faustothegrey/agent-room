@@ -457,3 +457,17 @@ button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 
 #wchat .msg:not(.user):not(.error) { border-left-color: #a855f7; background: linear-gradient(#a855f712, #a855f712), Canvas; }
 .msg.error { border-left-color: #ef4444; }
 .tools { flex-wrap: wrap; }
+.queue-entry { text-align: left; }
+#board-list .entry.queue-entry::before { content: none; display: none; }
+.queue-details { margin-top: .3rem; padding: .35rem .45rem; border-left: 2px solid var(--line); font-size: .78rem; }
+.queue-why { margin-bottom: .25rem; }
+.queue-body, .queue-confirm-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: .25rem 0 0; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: Canvas; max-height: 14rem; overflow: auto; }
+.queue-pending-badge { color: light-dark(#b45309, #fcd34d); font-weight: 500; }
+.queue-dialog { max-width: 34rem; width: min(34rem, 92vw); }
+.queue-form { display: flex; flex-direction: column; gap: .55rem; }
+.queue-form label { display: flex; flex-direction: column; gap: .2rem; font-size: .82rem; }
+.queue-form input[type="text"], .queue-form select, .queue-form textarea { font: inherit; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: Canvas; color: CanvasText; }
+.queue-research-kind { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; font-size: .82rem; }
+.queue-form label.queue-check { flex-direction: row; align-items: center; gap: .35rem; }
+.queue-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .6rem; }
+.queue-error { color: light-dark(#b91c1c, #fca5a5); font-size: .82rem; margin: .25rem 0; }
