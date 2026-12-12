@@ -323,6 +323,7 @@ export function createQueue({
     }
     if (action === 'edit') {
       const full = jobPath(room, req.id);
+      if (startingSetFor(room).has(req.id)) throw new Error('This job is starting and cannot be edited right now.');
       if (!existsSync(full)) throw new Error('Job not found.');
       const existing = parseJobMarkdown(readFileSync(full, 'utf8'), { id: req.id, boardKinds });
       const fields = validateJobInput(room, req);
@@ -337,6 +338,7 @@ export function createQueue({
     }
     if (action === 'drop') {
       const full = jobPath(room, req.id);
+      if (startingSetFor(room).has(req.id)) throw new Error('This job is starting and cannot be dropped right now.');
       if (!existsSync(full)) throw new Error('Job not found.');
       unlinkSync(full);
       const state = readState(room);
@@ -363,17 +365,41 @@ export function createQueue({
       return getQueue(room);
     }
     if (action === 'start') {
-      return startJob(room, req.id);
+      return startJob(room, req.id, req.expectedBody);
     }
     throw new Error('Unknown queue action.');
   }
 
-  async function startJob(room, id) {
+  async function startJob(room, id, expectedBody) {
     const full = jobPath(room, id);
     if (!existsSync(full)) throw new Error('Job not found.');
     const starting = startingSetFor(room);
     if (starting.has(id)) throw new Error('This job is already starting.');
     const job = parseJobMarkdown(readFileSync(full, 'utf8'), { id, boardKinds });
+    if (typeof expectedBody !== 'string') {
+      throw new Error('Confirm the exact text to send before starting this job.');
+    }
+    if (job.body !== expectedBody) {
+      const stateNow = readState(room);
+      const updated = {
+        id: job.id,
+        kind: job.kind,
+        title: job.title,
+        why: job.why,
+        from: job.from,
+        by: job.by,
+        date: job.date,
+        researchKind: job.kind === 'research' ? job.researchKind : { deep: false, theoretical: false },
+        body: job.body,
+        pendingBoard: stateNow.pending[job.id]?.boardRef ?? null,
+        starting: false,
+      };
+      const message = 'This job changed since you opened Start. Review the updated text below and confirm again.';
+      const err = new Error(message);
+      err.status = 409;
+      err.payload = { changed: true, job: updated, error: message, ...getQueue(room) };
+      throw err;
+    }
     if (!job.body) {
       throw new Error(job.kind === 'workbench' ? 'Job has no worker instruction to send.' : 'Job has no opening message to send.');
     }
@@ -410,7 +436,7 @@ export function createQueue({
       stateAfter.order = stateAfter.order.filter((item) => item !== id);
       delete stateAfter.pending[id];
       writeState(room, stateAfter);
-      return { ok: true, boardRef: result.boardRef, url: result.url ?? null, ...getQueue(room) };
+      return { ok: true, boardRef: result.boardRef, url: result.url ?? null, alreadyAccepted: !!result.alreadyAccepted, ...getQueue(room) };
     } finally {
       starting.delete(id);
       onChange(room);

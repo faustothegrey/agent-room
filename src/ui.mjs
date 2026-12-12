@@ -913,6 +913,7 @@ export async function reloaded(ctx) {
 // The room is over (Quit room, or the whole server ending): its screens say so and stop
 // reconnecting. After /restart they wait for the new process instead, and reload when it answers.
 export function ended(ctx, restarting = false) {
+  rejectQueueWaiter(ctx, new Error(restarting ? 'The room restarted before the board recorded the opening message.' : 'The room ended before the board recorded the opening message.'));
   if (ctx.replicaOwner && ctx.replica) ctx.replicate.stopPeers(ctx.replica); // its other discussions close with it (Quit room)
   clearInterval(ctx.quotaTimer);
   stopSchedulerIfLast(ctx);
@@ -1105,17 +1106,28 @@ async function handleMessage(line, ctx, staged) {
   // then refuses it, and nothing is created).
   const to = /^@(\w[\w-]*)/.exec(line)?.[1].toLowerCase();
   const known = !to || ctx.room.agents.some((a) => a.name.toLowerCase() === to);
-  if (known) {
-    ctx.agentsStarted = true;
-    if (staged) chooseResearchKind(ctx, staged.researchKind);
-    const newBoard = !ctx.board;
-    if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) return;
-    if (staged && !newBoard) {
-      try { line = staged.placeIn(join(ctx.board.dir, 'files')); }
-      catch (err) { return note(ctx, `✗ Couldn't save the attachments: ${err.message}\nYour message was not sent. Here it is, to send again:\n\n${line}\n`, true); }
+  try {
+    if (known) {
+      ctx.agentsStarted = true;
+      if (staged) chooseResearchKind(ctx, staged.researchKind);
+      const newBoard = !ctx.board;
+      if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) {
+        rejectQueueWaiter(ctx, new Error('Could not open the board to record the opening message.'));
+        return;
+      }
+      if (staged && !newBoard) {
+        try { line = staged.placeIn(join(ctx.board.dir, 'files')); }
+        catch (err) {
+          rejectQueueWaiter(ctx, err);
+          return note(ctx, `✗ Couldn't save the attachments: ${err.message}\nYour message was not sent. Here it is, to send again:\n\n${line}\n`, true);
+        }
+      }
     }
+    return await runRound(line, ctx);
+  } catch (err) {
+    rejectQueueWaiter(ctx, err);
+    throw err;
   }
-  return runRound(line, ctx);
 }
 
 // One status line per turn, rewritten every second so a long (or silently passing) turn is visible.
@@ -1238,6 +1250,11 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
         const tokens = m.usage ? ` · ${ctx.usage.formatUsage(m.usage)}` : '';
         const secs = m.speaker === speaker ? '' : ` (${((Date.now() - started) / 1000).toFixed(0)}s${tokens})`;
         log(ctx, `**${m.speaker}**${m.error ? ' — failed' : ''}${secs}\n\n${m.text}\n\n`);
+        if (m === ctx.state.transcript[openingIndex] && m.speaker === speaker && ctx.queueAcceptWaiter?.text === m.text) {
+          const waiter = ctx.queueAcceptWaiter;
+          ctx.queueAcceptWaiter = null;
+          waiter.resolve();
+        }
         if (m.speaker !== speaker) setScreenThinking(ctx, null);
         toScreen(ctx, { type: 'message', message: ctx.docs.messageView(m) }); // the page hides passes
         if (m.speaker === speaker) return;
@@ -1865,8 +1882,13 @@ function queueRoom(ctx) {
   return room;
 }
 const ctxForQueueRoom = (room) => queueContexts.get(room);
+function rejectQueueWaiter(ctx, err) {
+  const waiter = ctx?.queueAcceptWaiter;
+  if (!waiter) return;
+  ctx.queueAcceptWaiter = null;
+  waiter.reject(err instanceof Error ? err : new Error(String(err)));
+}
 async function sendQueuedText(targetCtx, job) {
-  if (typeof targetCtx.queueSend === 'function') return targetCtx.queueSend(targetCtx, job);
   if (job.kind === 'workbench') {
     const err = await sendWorkbenchInstruction(targetCtx, job.body, undefined, { strict: true });
     if (typeof err === 'string') throw new Error(err);
@@ -1880,8 +1902,15 @@ async function sendQueuedText(targetCtx, job) {
   }
   const sayFn = targetCtx.screen?.say ?? targetCtx.say;
   if (typeof sayFn !== 'function') throw new Error('This board cannot accept messages.');
-  const warning = await sayFn(job.body, false, job.kind === 'research' ? job.researchKind : undefined);
-  if (typeof warning === 'string') throw new Error(warning);
+  await new Promise((resolve, reject) => {
+    targetCtx.queueAcceptWaiter = { text: job.body, resolve, reject };
+    Promise.resolve().then(() => sayFn(job.body, false, job.kind === 'research' ? job.researchKind : undefined)).then(
+      (warning) => {
+        if (typeof warning === 'string') rejectQueueWaiter(targetCtx, new Error(warning));
+      },
+      (err) => rejectQueueWaiter(targetCtx, err),
+    );
+  });
 }
 const jobQueue = queueModule.createQueue({
   boardKinds,

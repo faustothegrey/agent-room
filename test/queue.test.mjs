@@ -104,8 +104,9 @@ test('Start removes the job only on acceptance; create-board -> fail-send -> rel
   const q1 = createQueue({ boardKinds, boards: makeBoardsPort() });
 
   // Attempt 1: board is created, then sending fails -> job MUST stay queued and state records pendingBoard.
+  const bodyText = 'Start implementing the retry-safe queue.';
   await assert.rejects(
-    () => q1.saveQueue(room, { action: 'start', id: '2026-12-12-follow-up.md' }),
+    () => q1.saveQueue(room, { action: 'start', id: '2026-12-12-follow-up.md', expectedBody: bodyText }),
     /Board rejected the opening text/,
   );
   assert.equal(createdBoards.length, 1);
@@ -118,7 +119,7 @@ test('Start removes the job only on acceptance; create-board -> fail-send -> rel
   assert.equal(q2.listJobs(room)[0].pendingBoard, createdBoards[0]);
 
   // Attempt 2 (retry after reload): sends to the SAME board without creating a duplicate, then deletes the job.
-  const started = await q2.saveQueue(room, { action: 'start', id: '2026-12-12-follow-up.md' });
+  const started = await q2.saveQueue(room, { action: 'start', id: '2026-12-12-follow-up.md', expectedBody: bodyText });
   assert.equal(started.ok, true);
   assert.equal(started.boardRef, createdBoards[0]);
   assert.equal(createdBoards.length, 1, 'no duplicate board was created');
@@ -322,29 +323,102 @@ test('parseJobMarkdown handles missing front matter and quoted YAML values', () 
   assert.equal(quoted.body, 'Body text');
 });
 
-test('real ui.saveQueue start creates a research board with its kind, persists pendingBoard on send failure, and retries after reload without creating a duplicate', async (t) => {
+test('Start refuses if job text changed since preview, and refuses Edit/Drop while starting', async (t) => {
   const room = makeTempRoom(t);
-  writeAgentJob(
+  const jobFile = writeAgentJob(
+    room.root,
+    '2026-12-12-confirm.md',
+    serializeJobMarkdown({
+      kind: 'sprint',
+      title: 'Confirm me',
+      body: 'Original opening text',
+    }),
+  );
+
+  let releaseStart;
+  let startEntered;
+  const entered = new Promise((r) => { startEntered = r; });
+  let createdCount = 0;
+
+  const q = createQueue({
+    boardKinds,
+    boards: {
+      roomType: () => 'app',
+      async startQueueJob(_room, { job }) {
+        createdCount++;
+        startEntered?.();
+        await new Promise((r) => { releaseStart = r; });
+        return { boardRef: 'discussions/2026-12-12-confirm-me', url: '/r/x/__room', alreadyAccepted: false, text: job.body };
+      },
+    },
+  });
+
+  // File changes on disk after user opened the Start preview.
+  writeFileSync(
+    jobFile,
+    serializeJobMarkdown({
+      kind: 'sprint',
+      title: 'Confirm me',
+      body: 'Updated opening text',
+    }),
+  );
+
+  await assert.rejects(
+    () => q.saveQueue(room, { action: 'start', id: '2026-12-12-confirm.md', expectedBody: 'Original opening text' }),
+    (err) => {
+      assert.equal(err.status, 409);
+      assert.equal(err.payload?.changed, true);
+      assert.equal(err.payload?.job?.body, 'Updated opening text');
+      return /changed since you opened Start/i.test(err.message);
+    },
+  );
+  assert.equal(createdCount, 0, 'no board created when preview text is stale');
+
+  // Now confirm with the updated text; while starting, Edit and Drop must be refused.
+  const startPromise = q.saveQueue(room, { action: 'start', id: '2026-12-12-confirm.md', expectedBody: 'Updated opening text' });
+  await entered;
+
+  await assert.rejects(
+    () => q.saveQueue(room, { action: 'edit', id: '2026-12-12-confirm.md', kind: 'sprint', title: 'X', body: 'Y' }),
+    /starting and cannot be edited/,
+  );
+  await assert.rejects(
+    () => q.saveQueue(room, { action: 'drop', id: '2026-12-12-confirm.md' }),
+    /starting and cannot be dropped/,
+  );
+
+  releaseStart();
+  const done = await startPromise;
+  assert.equal(done.ok, true);
+  assert.equal(existsSync(jobFile), false);
+});
+
+test('real message path: room ending before transcript recording keeps job for retry; retry records and clears', async (t) => {
+  const room = makeTempRoom(t);
+  const openingText = 'Investigate the real message acceptance path.';
+  const jobFile = writeAgentJob(
     room.root,
     '2026-12-12-deep-check.md',
     serializeJobMarkdown({
       kind: 'research',
       title: 'Deep check',
-      why: 'Verify end-to-end start',
+      why: 'Verify real message path',
       from: 'discussions/2026-12-12-origin',
       by: 'Claude',
       date: '2026-12-12',
       researchKind: { deep: true, theoretical: false },
-      body: 'Investigate the queue launch path.',
+      body: openingText,
     }),
   );
 
-  const ui1 = await import(`../src/ui.mjs?v=queue-e2e-1-${Date.now()}`);
+  const ui1 = await import(`../src/ui.mjs?v=queue-real-1-${Date.now()}`);
   const rooms = new Map();
-  let failSend = true;
-  const sentMessages = [];
+  let drainInput = false;
+  let lastCreatedCtx = null;
+  let activeHandlePromise = Promise.resolve();
 
-  const makeCtx = async (uiMod, contextTag = null) => {
+  const makeRealCtx = async (uiMod, contextTag = null) => {
+    const queuedLines = [];
     const ctx = {
       cwd: room.root,
       queueStateFile: room.queueStateFile,
@@ -357,58 +431,178 @@ test('real ui.saveQueue start creates a research board with its kind, persists p
       noScreen: true,
       out: () => {},
       print: () => {},
+      input: { closed: false },
       hub: {
         rooms,
         async addRoom(_cwd, opts) {
-          const next = await makeCtx(uiMod, opts.context);
-          next.say = (line) => {
-            if (failSend) return 'Simulated send failure';
-            sentMessages.push({ board: next.board?.name, line });
-            return undefined;
-          };
-          next.screen.say = next.say;
+          const next = await makeRealCtx(uiMod, opts.context);
+          lastCreatedCtx = next;
           return { ctx: next, existing: false };
         },
       },
     };
-    Object.assign(ctx, await uiMod.load(ctx, `?v=queue-e2e-${Date.now()}`));
+    Object.assign(ctx, await uiMod.load(ctx, `?v=queue-real-${Date.now()}`));
+    for (const agent of ctx.room.agents) agent.turn = async () => 'PASS';
+    // Real input-queue path: say pushes a line; when draining, handleLine -> handleMessage -> runRound runs.
+    ctx.say = (line) => {
+      if (ctx.stopped || ctx.input.closed) return 'This room is ending.';
+      queuedLines.push(line);
+      if (drainInput) {
+        activeHandlePromise = new Promise((resolve) => setImmediate(() => {
+          const nextLine = queuedLines.shift();
+          if (nextLine !== undefined && !ctx.stopped) {
+            uiMod.handleLine(nextLine, ctx).catch(() => {}).finally(resolve);
+          } else {
+            resolve();
+          }
+        }));
+      }
+      return undefined;
+    };
+    ctx.screen.say = (line) => ctx.say(line);
     const key = contextTag ? `${ctx.key}#${contextTag}` : ctx.key;
     rooms.set(key, ctx);
     return ctx;
   };
 
-  const rootCtx1 = await makeCtx(ui1);
+  const rootCtx1 = await makeRealCtx(ui1);
   t.after(() => {
     for (const c of rooms.values()) c.stopped = true;
   });
 
-  // 1. First Start creates the board with .research deep marker, then send fails -> job remains with pendingBoard.
-  await assert.rejects(
-    () => ui1.saveQueue(rootCtx1, { action: 'start', id: '2026-12-12-deep-check.md' }),
-    /Simulated send failure/,
-  );
-  const dirsAfterFirst = readdirSync(join(room.root, 'discussions')).filter((n) => n !== 'queue');
-  assert.equal(dirsAfterFirst.length, 1);
-  const createdName = dirsAfterFirst[0];
+  // 1. Start queues the line in memory, then the room ends BEFORE runRound records it in the transcript.
+  const firstAttempt = ui1.saveQueue(rootCtx1, {
+    action: 'start',
+    id: '2026-12-12-deep-check.md',
+    expectedBody: openingText,
+  });
+  // Wait for the beside board to be created and queueAcceptWaiter registered.
+  while (!lastCreatedCtx?.queueAcceptWaiter) await new Promise((r) => setTimeout(r, 10));
+  const createdName = lastCreatedCtx.board.name;
   assert.match(readFileSync(join(room.root, 'discussions', createdName, '.research'), 'utf8'), /research deep/);
-  assert.equal(ui1.getQueue(rootCtx1).jobs.length, 1);
+  // End the board before its input loop processes the queued line.
+  lastCreatedCtx.stopped = true;
+  lastCreatedCtx.input.closed = true;
+  await ui1.ended(lastCreatedCtx);
+
+  await assert.rejects(() => firstAttempt, /room ended before the board recorded the opening message/i);
+  assert.equal(existsSync(jobFile), true, 'job file stays when room ends before transcript recording');
   assert.equal(ui1.getQueue(rootCtx1).jobs[0].pendingBoard, `discussions/${createdName}`);
 
-  // 2. Simulate a reload (fresh versioned ui.mjs module) and retry Start -> reuses the same board.
-  failSend = false;
-  const ui2 = await import(`../src/ui.mjs?v=queue-e2e-2-${Date.now()}`);
-  // Update existing open sibling's say handler to succeed now.
-  for (const c of rooms.values()) {
-    if (c.board?.name === createdName) {
-      c.say = (line) => { sentMessages.push({ board: c.board?.name, line }); return undefined; };
-      c.screen.say = c.say;
-    }
-  }
-  const res = await ui2.saveQueue(rootCtx1, { action: 'start', id: '2026-12-12-deep-check.md' });
+  // 2. Simulate restart (fresh rooms map + fresh versioned ui.mjs) with input draining through real handleLine -> runRound.
+  rooms.clear();
+  drainInput = true;
+  const ui2 = await import(`../src/ui.mjs?v=queue-real-2-${Date.now()}`);
+  const rootCtx2 = await makeRealCtx(ui2);
+  const res = await ui2.saveQueue(rootCtx2, {
+    action: 'start',
+    id: '2026-12-12-deep-check.md',
+    expectedBody: openingText,
+  });
   assert.equal(res.ok, true);
+  assert.equal(res.alreadyAccepted, false);
   assert.equal(res.boardRef, `discussions/${createdName}`);
   const dirsAfterRetry = readdirSync(join(room.root, 'discussions')).filter((n) => n !== 'queue');
   assert.deepEqual(dirsAfterRetry, [createdName], 'no duplicate board directory was created');
-  assert.deepEqual(sentMessages, [{ board: createdName, line: 'Investigate the queue launch path.' }]);
-  assert.deepEqual(ui2.getQueue(rootCtx1).jobs, []);
+  assert.equal(existsSync(jobFile), false, 'job deleted once transcript recorded the opening message');
+
+  // Verify the opening message is actually recorded in the board's transcript file on disk.
+  const tDir = join(room.root, 'discussions', createdName, 'transcripts');
+  const transcripts = readdirSync(tDir).map((f) => readFileSync(join(tDir, f), 'utf8')).join('\n');
+  assert.ok(transcripts.includes(`**User**\n\n${openingText}\n\n`), 'opening message recorded on disk');
+  await activeHandlePromise;
+});
+
+test('restart after acceptance: retry recognizes already-recorded discussion and workbench entries without resending', async (t) => {
+  const room = makeTempRoom(t);
+  const discText = 'Already recorded discussion prompt.';
+  const discBoard = '2026-12-12-already-recorded';
+  const discTranscriptDir = join(room.root, 'discussions', discBoard, 'transcripts');
+  mkdirSync(discTranscriptDir, { recursive: true });
+  writeFileSync(
+    join(discTranscriptDir, 'session-2026-12-12-1800.md'),
+    `# Already recorded\n\n**User**\n\n${discText}\n\n`,
+  );
+  const discJobFile = writeAgentJob(
+    room.root,
+    '2026-12-12-already-recorded.md',
+    serializeJobMarkdown({ kind: 'sprint', title: 'Already recorded', body: discText }),
+  );
+
+  const wbText = 'Already accepted workbench instruction.';
+  const wbBoard = '2026-12-12-already-wb';
+  const wbDir = join(room.root, 'discussions', wbBoard);
+  mkdirSync(join(wbDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(wbDir, '.workbench'), 'workbench\n');
+  writeFileSync(
+    join(wbDir, 'transcripts', 'session-2026-12-12-1800.md'),
+    `# Already wb\n\n**User → Worker** (worker)\n\n${wbText}\n\n`,
+  );
+  const wbJobFile = writeAgentJob(
+    room.root,
+    '2026-12-12-already-wb.md',
+    serializeJobMarkdown({ kind: 'workbench', title: 'Already wb', body: wbText }),
+  );
+
+  // Persist pending launch state as if agent-room restarted right after acceptance, before deleting the job files.
+  writeFileSync(
+    room.queueStateFile,
+    JSON.stringify({
+      version: 1,
+      root: room.root,
+      order: ['2026-12-12-already-recorded.md', '2026-12-12-already-wb.md'],
+      pending: {
+        '2026-12-12-already-recorded.md': { boardRef: `discussions/${discBoard}`, kind: 'sprint', at: '2026-12-12T18:00:00.000Z' },
+        '2026-12-12-already-wb.md': { boardRef: `discussions/${wbBoard}`, kind: 'workbench', at: '2026-12-12T18:00:00.000Z' },
+      },
+    }),
+  );
+
+  const ui = await import(`../src/ui.mjs?v=queue-restart-accepted-${Date.now()}`);
+  const rooms = new Map();
+  let addRoomCalls = 0;
+  const ctx = {
+    cwd: room.root,
+    queueStateFile: room.queueStateFile,
+    agentSpecs: 'claude:A',
+    workerSpec: 'claude:W',
+    board: null,
+    state: { transcript: [], seen: new Map() },
+    sessions: new Map(),
+    totals: {},
+    noScreen: true,
+    out: () => {},
+    print: () => {},
+    hub: {
+      rooms,
+      async addRoom() { addRoomCalls++; throw new Error('should not open/create a board to resend'); },
+    },
+  };
+  Object.assign(ctx, await ui.load(ctx, `?v=queue-restart-accepted-${Date.now()}`));
+  rooms.set(ctx.key, ctx);
+
+  // Retry discussion job -> clears without resending or creating a duplicate.
+  const discRes = await ui.saveQueue(ctx, {
+    action: 'start',
+    id: '2026-12-12-already-recorded.md',
+    expectedBody: discText,
+  });
+  assert.equal(discRes.ok, true);
+  assert.equal(discRes.alreadyAccepted, true);
+  assert.equal(discRes.boardRef, `discussions/${discBoard}`);
+  assert.equal(existsSync(discJobFile), false);
+  assert.equal(addRoomCalls, 0);
+
+  // Retry workbench job -> clears without resending or creating a duplicate.
+  const wbRes = await ui.saveQueue(ctx, {
+    action: 'start',
+    id: '2026-12-12-already-wb.md',
+    expectedBody: wbText,
+  });
+  assert.equal(wbRes.ok, true);
+  assert.equal(wbRes.alreadyAccepted, true);
+  assert.equal(wbRes.boardRef, `discussions/${wbBoard}`);
+  assert.equal(existsSync(wbJobFile), false);
+  assert.equal(addRoomCalls, 0);
+  assert.deepEqual(ui.getQueue(ctx).jobs, []);
 });

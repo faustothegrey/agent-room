@@ -161,8 +161,8 @@ export type QueueRequest =
   | { action: 'edit'; id: string; kind: BoardKind; title: string; why?: string; from?: string; researchKind?: ResearchKind; body: string }
   | { action: 'drop'; id: string }
   | { action: 'reorder'; order: string[] }
-  | { action: 'start'; id: string };
-export interface QueueStartReply extends QueueData { ok: true; boardRef: string; url: string | null }
+  | { action: 'start'; id: string; expectedBody: string };
+export interface QueueStartReply extends QueueData { ok?: true; changed?: boolean; job?: QueueJob; error?: string; boardRef?: string; url?: string | null; alreadyAccepted?: boolean }
 // GET __instructions (Instructions service): the prompt catalog, read-only.
 export interface InstructionSet { type: string; pieces: { id: string; intent: string; when: string; content: string }[] }
 // GET __provider-health (POST: check now) and POST __prompt-test { provider, model } (Providers service).

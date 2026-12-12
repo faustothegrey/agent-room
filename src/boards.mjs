@@ -2096,11 +2096,79 @@ async function runScheduledResearchBoard(ctx, { board, title, prompt, researchKi
   }
 }
 
+function readBoardTranscriptTexts(dir) {
+  const tDir = join(dir, 'transcripts');
+  if (!existsSync(tDir)) return [];
+  let entries;
+  try { entries = readdirSync(tDir, { withFileTypes: true }); } catch { return []; }
+  const out = [];
+  for (const e of entries) {
+    if (!e.isFile() || !e.name.endsWith('.md')) continue;
+    try { out.push(readFileSync(join(tDir, e.name), 'utf8').replace(/\r\n/g, '\n')); } catch {}
+  }
+  return out;
+}
+
+function hasBoardAccepted(ctx, boardRef, job) {
+  const expected = String(job?.body ?? '').replace(/\r\n/g, '\n').trim();
+  if (!expected || !boardRef) return false;
+  const isBrain = boardRef.startsWith(`${BRAINSTORMS}/`);
+  let dir, checkpointKey, name;
+  if (isBrain) {
+    const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), boardRef);
+    name = b?.name ?? boardRef.split('/').at(-1);
+    dir = b ? join(ctx.cwd, BRAINSTORMS, b.section ?? '', b.name) : join(ctx.cwd, boardRef);
+    checkpointKey = `${BRAINSTORMS}/${name}`;
+  } else {
+    const inner = boardRef.startsWith('discussions/') ? boardRef.slice('discussions/'.length) : boardRef;
+    const located = resolveDiscussionRef(ctx, inner);
+    name = located?.ref?.split('/').at(-1) ?? inner.split('/').at(-1);
+    dir = located?.dir ?? join(ctx.cwd, boardRef);
+    checkpointKey = name;
+  }
+  const norm = (s) => String(s ?? '').replace(/\r\n/g, '\n').trim();
+
+  if (job.kind === 'workbench') {
+    const liveWork = workOf(shopOf(ctx), name);
+    if (norm(liveWork.running?.task) === expected || liveWork.queued?.some((r) => norm(r.task) === expected)) return true;
+    const saved = readCheckpoint(ctx, checkpointKey);
+    if (norm(saved?.work?.running?.task) === expected || saved?.work?.queued?.some((r) => norm(r.task) === expected)) return true;
+    const workerHeaderRe = /\*\*User → [^\n]+\*\* \(worker[^\n]*\)\n\n/g;
+    for (const text of readBoardTranscriptTexts(dir)) {
+      for (const m of text.matchAll(workerHeaderRe)) {
+        const rest = text.slice(m.index + m[0].length);
+        if (rest === expected || rest.startsWith(expected + '\n\n') || rest.startsWith(expected + '\n')) return true;
+      }
+    }
+    return false;
+  }
+
+  const open = siblings(ctx).find((c) => !c.stopped && (folderOf(c) === boardRef || refOf(c) === boardRef));
+  if (open?.state?.transcript?.some((m) => m.speaker === 'User' && norm(m.text) === expected)) return true;
+  const saved = readCheckpoint(ctx, checkpointKey);
+  if (saved?.state?.transcript?.some((m) => m.speaker === 'User' && norm(m.text) === expected)) return true;
+  const userHeader = '**User**\n\n';
+  for (const text of readBoardTranscriptTexts(dir)) {
+    let idx = text.indexOf(userHeader);
+    while (idx !== -1) {
+      const rest = text.slice(idx + userHeader.length);
+      if (rest === expected || rest.startsWith(expected + '\n\n') || rest.startsWith(expected + '\n')) return true;
+      idx = text.indexOf(userHeader, idx + userHeader.length);
+    }
+  }
+  return false;
+}
+
 async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreated, sendToBoard }) {
   let targetCtx = null;
   let createdBeside = false;
   if (pendingBoardRef) {
     const existing = siblings(ctx).find((c) => !c.stopped && (folderOf(c) === pendingBoardRef || refOf(c) === pendingBoardRef));
+    if (hasBoardAccepted(ctx, pendingBoardRef, job)) {
+      const url = existing ? pageOf(existing) : null;
+      if (existing && existing !== ctx && ctx.screen) goto(ctx, existing);
+      return { boardRef: pendingBoardRef, url, alreadyAccepted: true };
+    }
     if (existing) {
       targetCtx = existing;
     } else {
@@ -2143,7 +2211,7 @@ async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreate
   const boardRefValue = folderOf(targetCtx);
   const url = pageOf(targetCtx);
   if (targetCtx !== ctx && ctx.screen) goto(ctx, targetCtx);
-  return { boardRef: boardRefValue, url };
+  return { boardRef: boardRefValue, url, alreadyAccepted: false };
 }
 
 // Narrow LaneActions-facing port owned by Boards: resolves sprints, checks closed state,

@@ -80,7 +80,7 @@ export function BoardQueue({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [formBusy, setFormBusy] = useState(false);
-  const [startTarget, setStartTarget] = useState<{ job: QueueJob; error: string | null } | null>(null);
+  const [startTarget, setStartTarget] = useState<{ job: QueueJob; changed?: boolean; error: string | null } | null>(null);
   const [startBusy, setStartBusy] = useState(false);
   const formDialogRef = useRef<HTMLDialogElement>(null);
   const startDialogRef = useRef<HTMLDialogElement>(null);
@@ -226,9 +226,25 @@ export function BoardQueue({
     setStartBusy(true);
     setStartTarget((cur) => (cur ? { ...cur, error: null } : null));
     try {
-      const response = await post('__queue', { action: 'start', id: startTarget.job.id });
+      const response = await post('__queue', {
+        action: 'start',
+        id: startTarget.job.id,
+        expectedBody: startTarget.job.body,
+      });
       if (!response.ok) {
-        const msg = (await response.text()) || `HTTP ${response.status}`;
+        const raw = await response.text();
+        let parsed: QueueStartReply | null = null;
+        try { parsed = raw ? (JSON.parse(raw) as QueueStartReply) : null; } catch {}
+        if (parsed?.changed && parsed.job) {
+          if (Array.isArray(parsed.jobs)) onQueueChange(parsed.jobs);
+          setStartTarget({
+            job: parsed.job,
+            changed: true,
+            error: parsed.error ?? 'This job changed since you opened Start. Review the updated text below and confirm again.',
+          });
+          return;
+        }
+        const msg = raw || `HTTP ${response.status}`;
         setStartTarget((cur) => (cur ? { ...cur, error: msg } : null));
         status(`Could not start queued job: ${msg}`, true);
         return;
@@ -504,9 +520,14 @@ export function BoardQueue({
             Starting will send this text to that same board without creating a duplicate.
           </p>
         )}
+        {startTarget.changed && (
+          <p className="discard-warn" role="alert">
+            {startTarget.error ?? 'This job changed since you opened Start. Review the updated text below and confirm again.'}
+          </p>
+        )}
         <p>{startTarget.job.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
         <pre className="queue-confirm-text">{startTarget.job.body}</pre>
-        {startTarget.error && <p role="alert" className="queue-error">{startTarget.error}</p>}
+        {startTarget.error && !startTarget.changed && <p role="alert" className="queue-error">{startTarget.error}</p>}
         <div className="queue-dialog-actions">
           <button type="button" disabled={startBusy} onClick={() => setStartTarget(null)}>Cancel</button>
           <button type="button" disabled={startBusy} onClick={() => void confirmStart()}>

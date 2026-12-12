@@ -105,6 +105,16 @@ beforeEach(() => {
         return { ok: true, status: 200, json: async () => ({ jobs }), text: async () => '' };
       }
       if (body.action === 'start') {
+        const current = jobs.find((j) => j.id === body.id);
+        if (current && body.expectedBody !== current.body) {
+          const payload = {
+            changed: true,
+            job: current,
+            jobs,
+            error: 'This job changed since you opened Start. Review the updated text below and confirm again.',
+          };
+          return { ok: false, status: 409, text: async () => JSON.stringify(payload), json: async () => payload };
+        }
         if (startError) {
           jobs = jobs.map((j) => (j.id === body.id ? { ...j, pendingBoard: 'discussions/2026-12-12-first-sprint' } : j));
           return { ok: false, status: 400, text: async () => startError, json: async () => ({}) };
@@ -238,6 +248,31 @@ it('Start shows the exact text to send, keeps the job on failure, and navigates 
   startError = null;
   await user.click(within(dialog).getByRole('button', { name: 'Start and send' }));
   await waitFor(() => expect(navigate).toHaveBeenCalledWith('/r/new/__room'));
+  expect(queuePosts.at(-1)).toEqual({ action: 'start', id: 'a.md', expectedBody: 'First exact prompt' });
+});
+
+it('Start refreshes the dialog and asks to confirm again when the job text changed since preview', async () => {
+  const { navigate } = setup();
+  await screen.findByLabelText('Queue actions for First sprint');
+  const user = userEvent.setup();
+
+  await user.click(screen.getByLabelText('Queue actions for First sprint'));
+  await user.click(screen.getByRole('button', { name: 'Start' }));
+  const dialog = screen.getByRole('dialog', { name: 'Start First sprint' });
+  expect(within(dialog).getByText('First exact prompt')).toBeTruthy();
+
+  // Simulate the job file changing on disk before confirmation.
+  jobs = jobs.map((j) => (j.id === 'a.md' ? { ...j, body: 'Changed prompt on disk' } : j));
+  await user.click(within(dialog).getByRole('button', { name: 'Start and send' }));
+
+  await within(dialog).findByText(/changed since you opened Start/i);
+  expect(within(dialog).getByText('Changed prompt on disk')).toBeTruthy();
+  expect(navigate).not.toHaveBeenCalled();
+
+  // Confirming the updated text succeeds.
+  await user.click(within(dialog).getByRole('button', { name: 'Start and send' }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith('/r/new/__room'));
+  expect(queuePosts.at(-1)).toEqual({ action: 'start', id: 'a.md', expectedBody: 'Changed prompt on disk' });
 });
 
 it('offers data-analysis room kinds in + Add for data-analysis rooms', async () => {
