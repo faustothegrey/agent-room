@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -735,4 +735,227 @@ test('workshop auto-merge (fast): clean catch-up, extra edit in merge commit, ex
   assert.equal(capped.closeCalls.length, 0);
   assert.equal(capped.run.status, 'paused');
   assert.match(capped.run.reason, /2 automatic catch-up attempts/);
+});
+
+test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges with 2 agents, and skips after board switch', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'workshop-report-timing-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const alphaDir = join(root, 'discussions', '2026-12-12-alpha');
+  const betaDir = join(root, 'discussions', '2026-12-12-beta');
+  const alphaTree = join(root, 'worktree-alpha');
+  const gitDir = join(root, 'git-alpha');
+  mkdirSync(alphaDir, { recursive: true });
+  mkdirSync(betaDir, { recursive: true });
+  mkdirSync(alphaTree, { recursive: true });
+  mkdirSync(gitDir, { recursive: true });
+
+  const sha = '1111111111111111111111111111111111111111';
+
+  function makeScenario(tag) {
+    const alphaLog = join(alphaDir, `session-${tag}.md`);
+    const betaLog = join(betaDir, `session-${tag}.md`);
+    writeFileSync(alphaLog, '# alpha\n\n');
+    writeFileSync(betaLog, '# beta\n\n');
+
+    let facts = {
+      kind: 'sprint',
+      roomType: 'app',
+      isDataAnalysis: false,
+      hasWorker: true,
+      allowsAutoDev: true,
+      started: true,
+      name: '2026-12-12-alpha',
+      dir: alphaDir,
+      logPath: alphaLog,
+      root,
+      brainstormId: null,
+      owner: '2026-12-12-alpha',
+      label: '2026-12-12-alpha',
+      enabledAgents: 2,
+    };
+
+    const alphaPlace = { root, top: root, path: alphaTree, cwd: alphaTree, branch: 'worker/2026-12-12-alpha', lane: '2026-12-12-alpha' };
+    const workQueues = new Map();
+    const sayQueue = [];
+    let sayPumping = null;
+    let cleanupRefreshCalls = 0;
+    let releaseCleanup;
+    let cleanupEntered;
+    const enteredCleanup = new Promise((r) => { cleanupEntered = r; });
+    const cleanupGate = new Promise((r) => { releaseCleanup = r; });
+    const reportRounds = [];
+    const mergeCalls = [];
+    let taskRunningAtMergeCheck = null;
+
+    const workshop = createWorkshop({
+      boards: {
+        boardFacts: () => ({ ...facts }),
+        markStarted: () => {},
+        hasBoard: () => true,
+        isWorkbenchBoard: () => false,
+        leftBehind: async () => '',
+        rollbackReport: async () => {},
+        saveWorkerProgress: () => {},
+      },
+      appendTranscript: appendToTranscript,
+      siblings: () => [],
+      ownerOf: () => facts.owner,
+      originLabel: () => facts.label,
+      toScreen: () => {},
+      out: () => {},
+      red: (s) => s,
+      bold: (s) => s,
+      dim: (s) => s,
+      note: () => {},
+      showHeader: () => {},
+      workOf: (_shop, name) => {
+        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+        return workQueues.get(name);
+      },
+      persistWork: () => {},
+      firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
+      clock: () => '00:00',
+      log: (_h, part) => { appendFileSync(facts.logPath, part); },
+      runRound: async (text, ctx, { run } = {}) => {
+        reportRounds.push({ owner: facts.owner, text });
+        ctx.state.transcript.push({
+          speaker: 'Summary',
+          outcome: 'agreed',
+          text: '**Agreed**\n- Complete\n\nOutcome: FINISH',
+        });
+        if (run) await workshop.decide(ctx, run, 'agreed');
+      },
+      saveSettings: () => {},
+      openBoard: async () => false,
+      refreshQuota: async () => {},
+      defaultInstructions,
+      defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
+        const text = await worker.turn(prompt);
+        await onTurn(text, 1);
+        return { text, problems: [], retried: false };
+      },
+      real: (p) => p,
+      git: async (_dir, ...args) => {
+        if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return gitDir;
+        if (args[0] === 'rev-parse') return sha;
+        if (args[0] === 'rev-list') return '0';
+        return '';
+      },
+      gitOk: async () => false,
+      labelledCommits: async () => [],
+      lanePlace: async () => alphaPlace,
+      existingLanes: async () => [],
+      worktreeStatus: async () => ({ exists: true, ahead: 1, treeDirty: false }),
+      workerGitFacts: async () => ({}),
+      checkWorkerReport: () => [],
+      NOTES: '.worker-notes',
+      WORKER_BRANCH: 'worker/main',
+      plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
+      laneOf: () => facts.name,
+      refreshWorker: async (_h, opts = {}) => {
+        if (opts.prepare) return opts.place;
+        cleanupRefreshCalls++;
+        if (cleanupRefreshCalls === 2) {
+          cleanupEntered();
+          await cleanupGate;
+        }
+        return alphaPlace;
+      },
+      worktreeFingerprint: async () => 'snap',
+      recordTested: async () => {},
+      mergeReadiness: async (ctx) => {
+        taskRunningAtMergeCheck = workshop.hasWorkerTask(ctx);
+        return { show: true, canMerge: !taskRunningAtMergeCheck, catchUp: false, targetBranch: 'main', branchHead: sha, disabledReason: taskRunningAtMergeCheck ? 'a worker task is running' : null };
+      },
+      catchUpWithBranch: async () => ({ ok: true }),
+      mergeLane: async (_h, name, _m, opts) => {
+        mergeCalls.push({ name, opts });
+        return { ok: true };
+      },
+    });
+
+    const run = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: true, autoMerge: null };
+    const handle = {
+      state: { transcript: [] },
+      screen: { worker: [] },
+      autoDev: run,
+      workReady: false,
+      worker: {
+        name: 'W',
+        provider: 'claude',
+        turn: async () => 'Implemented.\nDocs: none needed, because test.',
+      },
+      totals: {},
+      usage: {
+        agentUsageLine: () => '[usage]',
+        addUsage: (a, b) => b ?? a,
+        formatUsage: () => '',
+      },
+      say: (line) => {
+        sayQueue.push(line);
+        if (sayPumping) return;
+        sayPumping = (async () => {
+          while (sayQueue.length) {
+            const next = sayQueue.shift();
+            if (next === '/autodev report') await workshop.autoDevReport(handle);
+          }
+          sayPumping = null;
+        })();
+      },
+    };
+
+    return {
+      workshop,
+      handle,
+      run,
+      alphaLog,
+      betaLog,
+      enteredCleanup,
+      releaseCleanup,
+      reportRounds,
+      mergeCalls,
+      getTaskRunningAtMergeCheck: () => taskRunningAtMergeCheck,
+      switchToBeta: () => {
+        facts = {
+          ...facts,
+          name: '2026-12-12-beta',
+          dir: betaDir,
+          logPath: betaLog,
+          owner: '2026-12-12-beta',
+          label: '2026-12-12-beta',
+        };
+      },
+      drainSay: async () => { while (sayPumping) await sayPumping; },
+    };
+  }
+
+  // 1. Same board, 2 enabled agents: no report round while cleanup is held; after release, auto-merge succeeds and workReady stays false.
+  const same = makeScenario('same');
+  same.workshop.queueWork(same.handle, 'implement feature', same.run);
+  await same.enteredCleanup;
+  await same.drainSay();
+  assert.equal(same.reportRounds.length, 0, 'report round must not start while pumpLane cleanup is held');
+  same.releaseCleanup();
+  await same.handle.workQueue;
+  await same.drainSay();
+  assert.equal(same.reportRounds.length, 1);
+  assert.equal(same.getTaskRunningAtMergeCheck(), false);
+  assert.equal(same.mergeCalls.length, 1);
+  assert.equal(same.run.status, 'finished');
+  assert.equal(same.handle.workReady, false);
+
+  // 2. Board switched while cleanup is held: report never starts a round on the new board; reply stays in alpha's transcript.
+  const switched = makeScenario('switched');
+  switched.workshop.queueWork(switched.handle, 'implement feature', switched.run);
+  await switched.enteredCleanup;
+  await switched.drainSay();
+  assert.equal(switched.reportRounds.length, 0);
+  switched.switchToBeta();
+  switched.releaseCleanup();
+  await switched.handle.workQueue;
+  await switched.drainSay();
+  assert.equal(switched.reportRounds.length, 0);
+  assert.equal(switched.mergeCalls.length, 0);
+  assert.match(readFileSync(switched.alphaLog, 'utf8'), /Implemented\./);
+  assert.doesNotMatch(readFileSync(switched.betaLog, 'utf8'), /Implemented\./);
 });

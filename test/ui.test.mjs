@@ -6666,6 +6666,7 @@ test('workReady: set on finishAutoDev, kept across catchUpWithBranch, cleared by
     })();
   };
 
+  first.state.disabledAgents = ['B']; // 1 enabled agent: FINISH stops at manual review (workReady) instead of auto-merging
   let replies = [
     'Let us build feat.',
     'PASS',
