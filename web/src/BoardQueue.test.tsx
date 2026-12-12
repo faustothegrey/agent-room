@@ -144,6 +144,15 @@ it('shows Queue section with kind icons, source board, hover/expand details, and
   expect(firstBtn.getAttribute('title')).toContain('Why first');
   expect(firstBtn.getAttribute('title')).toContain('First exact prompt');
 
+  // Each queue row renders its kind icon exactly once (and does not carry the .sprint/.research CSS ::before icon class).
+  expect(firstBtn.textContent).toBe('🏃 First sprint');
+  expect(firstBtn.classList.contains('sprint')).toBe(false);
+  expect(firstBtn.getAttribute('data-kind')).toBe('sprint');
+  const secondBtn = screen.getByRole('button', { name: /Second research/ });
+  expect(secondBtn.textContent).toBe('🔬 Second research');
+  expect(secondBtn.classList.contains('research')).toBe(false);
+  expect(secondBtn.getAttribute('data-kind')).toBe('research');
+
   // discussions/queue/ never appears in Sprints.
   const sprintsSection = screen.getByText('Sprints (1)').closest('details')!;
   expect(within(sprintsSection).queryByText(/queue/i)).toBeNull();

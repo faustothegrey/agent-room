@@ -451,6 +451,7 @@ test('real message path: room ending before transcript recording keeps job for r
         activeHandlePromise = new Promise((resolve) => setImmediate(() => {
           const nextLine = queuedLines.shift();
           if (nextLine !== undefined && !ctx.stopped) {
+            for (const agent of ctx.room.agents) agent.turn = async () => 'PASS';
             uiMod.handleLine(nextLine, ctx).catch(() => {}).finally(resolve);
           } else {
             resolve();
@@ -605,4 +606,131 @@ test('restart after acceptance: retry recognizes already-recorded discussion and
   assert.equal(existsSync(wbJobFile), false);
   assert.equal(addRoomCalls, 0);
   assert.deepEqual(ui.getQueue(ctx).jobs, []);
+});
+
+test('refused opening message rejects queueAcceptWaiter, clears starting, and returns an error', async (t) => {
+  const room = makeTempRoom(t);
+  const openingText = '@A Start with a disabled agent.';
+  const jobFile = writeAgentJob(
+    room.root,
+    '2026-12-12-refused.md',
+    serializeJobMarkdown({ kind: 'sprint', title: 'Refused sprint', body: openingText }),
+  );
+
+  const ui = await import(`../src/ui.mjs?v=queue-refused-${Date.now()}`);
+  const rooms = new Map();
+  let activeHandlePromise = Promise.resolve();
+
+  const makeCtx = async (contextTag = null) => {
+    const ctx = {
+      cwd: room.root,
+      queueStateFile: room.queueStateFile,
+      agentSpecs: 'claude:A',
+      workerSpec: 'claude:W',
+      board: null,
+      state: { transcript: [], seen: new Map() },
+      sessions: new Map(),
+      totals: {},
+      noScreen: true,
+      out: () => {},
+      print: () => {},
+      input: { closed: false },
+      hub: {
+        rooms,
+        async addRoom(_cwd, opts) {
+          const next = await makeCtx(opts.context);
+          // Disable agent A so room.round's selectFor refuses @A without recording the message.
+          next.state.disabledAgents = ['A'];
+          return { ctx: next, existing: false };
+        },
+      },
+    };
+    Object.assign(ctx, await ui.load(ctx, `?v=queue-refused-${Date.now()}`));
+    ctx.say = (line) => {
+      activeHandlePromise = new Promise((resolve) => setImmediate(() => {
+        ui.handleLine(line, ctx).catch(() => {}).finally(resolve);
+      }));
+      return undefined;
+    };
+    ctx.screen.say = (line) => ctx.say(line);
+    const key = contextTag ? `${ctx.key}#${contextTag}` : ctx.key;
+    rooms.set(key, ctx);
+    return ctx;
+  };
+
+  const rootCtx = await makeCtx();
+  t.after(() => { for (const c of rooms.values()) c.stopped = true; });
+
+  await assert.rejects(
+    () => ui.saveQueue(rootCtx, { action: 'start', id: '2026-12-12-refused.md', expectedBody: openingText }),
+    /Unknown agent "@A"/,
+  );
+  await activeHandlePromise;
+
+  assert.equal(existsSync(jobFile), true, 'job file stays queued when refused');
+  const jobs = ui.getQueue(rootCtx).jobs;
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].starting, false, 'starting flag is cleared after refusal');
+});
+
+test('a longer transcript message sharing the same first line does not falsely count as acceptance on retry', async (t) => {
+  const room = makeTempRoom(t);
+  const shortText = 'Check the queue';
+  const boardName = '2026-12-12-prefix-check';
+  const tDir = join(room.root, 'discussions', boardName, 'transcripts');
+  mkdirSync(tDir, { recursive: true });
+  writeFileSync(
+    join(tDir, 'session-2026-12-12-1815.md'),
+    `# Prefix check\n\n**User**\n\n${shortText}\nwith extra second line\n\n**A** (0s)\n\nPASS\n\n**User**\n\n${shortText}\n\nwith extra paragraph\n\n**A** (0s)\n\nPASS\n\n`,
+  );
+  const jobFile = writeAgentJob(
+    room.root,
+    '2026-12-12-prefix.md',
+    serializeJobMarkdown({ kind: 'sprint', title: 'Prefix check', body: shortText }),
+  );
+  writeFileSync(
+    room.queueStateFile,
+    JSON.stringify({
+      version: 1,
+      root: room.root,
+      order: ['2026-12-12-prefix.md'],
+      pending: {
+        '2026-12-12-prefix.md': { boardRef: `discussions/${boardName}`, kind: 'sprint', at: '2026-12-12T18:15:00.000Z' },
+      },
+    }),
+  );
+
+  const ui = await import(`../src/ui.mjs?v=queue-prefix-${Date.now()}`);
+  const rooms = new Map();
+  let openedExistingBoard = false;
+  const ctx = {
+    cwd: room.root,
+    queueStateFile: room.queueStateFile,
+    agentSpecs: 'claude:A',
+    workerSpec: 'claude:W',
+    board: null,
+    state: { transcript: [], seen: new Map() },
+    sessions: new Map(),
+    totals: {},
+    noScreen: true,
+    out: () => {},
+    print: () => {},
+    hub: {
+      rooms,
+      async addRoom() {
+        openedExistingBoard = true;
+        throw new Error('STOP_AFTER_DETECTING_NOT_ACCEPTED');
+      },
+    },
+  };
+  Object.assign(ctx, await ui.load(ctx, `?v=queue-prefix-${Date.now()}`));
+  rooms.set(ctx.key, ctx);
+
+  // Must NOT treat the longer messages as acceptance; must attempt to open the pending board to send.
+  await assert.rejects(
+    () => ui.saveQueue(ctx, { action: 'start', id: '2026-12-12-prefix.md', expectedBody: shortText }),
+    /STOP_AFTER_DETECTING_NOT_ACCEPTED/,
+  );
+  assert.equal(openedExistingBoard, true, 'did not falsely mark job as already accepted');
+  assert.equal(existsSync(jobFile), true);
 });

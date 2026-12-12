@@ -458,6 +458,7 @@ button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 
 .msg.error { border-left-color: #ef4444; }
 .tools { flex-wrap: wrap; }
 .queue-entry { text-align: left; }
+#board-list .entry.queue-entry::before { content: none; display: none; }
 .queue-details { margin-top: .3rem; padding: .35rem .45rem; border-left: 2px solid var(--line); font-size: .78rem; }
 .queue-why { margin-bottom: .25rem; }
 .queue-body, .queue-confirm-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: .25rem 0 0; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: Canvas; max-height: 14rem; overflow: auto; }

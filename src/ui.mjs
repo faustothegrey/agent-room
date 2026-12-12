@@ -1127,6 +1127,10 @@ async function handleMessage(line, ctx, staged) {
   } catch (err) {
     rejectQueueWaiter(ctx, err);
     throw err;
+  } finally {
+    if (ctx.queueAcceptWaiter?.text === line) {
+      rejectQueueWaiter(ctx, new Error('The board did not record the opening message.'));
+    }
   }
 }
 
@@ -1313,6 +1317,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     return { ending, stoppedReason, failedError, turns, spoke };
   } catch (err) {
     // An unknown @name: nothing was sent or recorded.
+    rejectQueueWaiter(ctx, err);
     showHeader(ctx);
     if (onFirstTurn && !started) out(ctx, red(`✗ ${err.message}`));
     else note(ctx, `✗ ${err.message}`, true);

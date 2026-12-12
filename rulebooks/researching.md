@@ -71,8 +71,8 @@ is capped: 30 on a Deep board, 6 on any other.
 - No feasibility scorecard or verdict. End with what was understood, and how certain it is.
 
 ## What you may write
-Only in the board's folder: `quest.md`, `learnings.md`, drawings in `drawings/`, and data files your
-figures need. Use the labels **documented** (official source, with link), **tested** (actually
+Only in the board's folder (`quest.md`, `learnings.md`, drawings in `drawings/`, and data files your
+figures need), plus new follow-up job files in `discussions/queue/` (per `citizenship.md`). Use the labels **documented** (official source, with link), **tested** (actually
 tried) or **assumed / from memory** in `quest.md` where they help a later reader judge a finding.
 
 ## No worker

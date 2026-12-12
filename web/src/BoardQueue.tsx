@@ -329,12 +329,13 @@ export function BoardQueue({
             <div className="discussion-block">
               <button
                 type="button"
-                className={'entry queue-entry ' + job.kind}
+                className="entry queue-entry"
+                data-kind={job.kind}
                 title={tip}
                 aria-expanded={isExpanded}
                 onClick={() => toggleExpand(job.id)}
               >
-                <span aria-hidden="true">{KIND_ICON[job.kind] ?? '🏃'} </span>
+                <span className="queue-kind-icon" aria-hidden="true">{KIND_ICON[job.kind] ?? '🏃'} </span>
                 {job.title}
               </button>
               <div className="local-label" title={job.from || undefined}>

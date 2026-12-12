@@ -490,7 +490,7 @@ function briefing(ctx) {
   const summary = !s ? '' : `\n\nThe latest summary from the previous session (${s.outcome === 'agreed' ? `agreed, by ${s.by}` : `**not agreed**: the last version, by ${s.by}; treat its points as proposals`}):\n\n${s.text}`;
   const roomContext = hasRoomFile(ctx.cwd) ? ` Read ${join(ctx.cwd, ROOM_FILE)} as context about this room.` : '';
   if (ctx.state.brainstorm) {
-    const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/. `
+    const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/, and new follow-up job files in ${join(ctx.cwd, 'discussions', 'queue')}/. `
       + `You may read the project in the room's root, ${ctx.cwd}.${roomContext}`;
     if (!continued) return rules;
     // A fresh start with no summary: its saved transcripts are the record to read first.
@@ -2109,6 +2109,13 @@ function readBoardTranscriptTexts(dir) {
   return out;
 }
 
+const TRANSCRIPT_NEXT_ENTRY_RE = /^\n\n(?:\*\*[^*\n]+\*\*(?: — failed)?(?: \([^)\n]*\))?|_[^_\n]+_)\n\n/;
+function matchesExactEntryBoundary(rest, expected) {
+  if (!rest.startsWith(expected)) return false;
+  const after = rest.slice(expected.length);
+  return /^\n*$/.test(after) || TRANSCRIPT_NEXT_ENTRY_RE.test(after);
+}
+
 function hasBoardAccepted(ctx, boardRef, job) {
   const expected = String(job?.body ?? '').replace(/\r\n/g, '\n').trim();
   if (!expected || !boardRef) return false;
@@ -2133,11 +2140,11 @@ function hasBoardAccepted(ctx, boardRef, job) {
     if (norm(liveWork.running?.task) === expected || liveWork.queued?.some((r) => norm(r.task) === expected)) return true;
     const saved = readCheckpoint(ctx, checkpointKey);
     if (norm(saved?.work?.running?.task) === expected || saved?.work?.queued?.some((r) => norm(r.task) === expected)) return true;
-    const workerHeaderRe = /\*\*User → [^\n]+\*\* \(worker[^\n]*\)\n\n/g;
+    const workerHeaderRe = /(?:^|\n\n)\*\*User → [^\n]+\*\* \(worker[^\n]*\)\n\n/g;
     for (const text of readBoardTranscriptTexts(dir)) {
       for (const m of text.matchAll(workerHeaderRe)) {
         const rest = text.slice(m.index + m[0].length);
-        if (rest === expected || rest.startsWith(expected + '\n\n') || rest.startsWith(expected + '\n')) return true;
+        if (matchesExactEntryBoundary(rest, expected)) return true;
       }
     }
     return false;
@@ -2147,13 +2154,11 @@ function hasBoardAccepted(ctx, boardRef, job) {
   if (open?.state?.transcript?.some((m) => m.speaker === 'User' && norm(m.text) === expected)) return true;
   const saved = readCheckpoint(ctx, checkpointKey);
   if (saved?.state?.transcript?.some((m) => m.speaker === 'User' && norm(m.text) === expected)) return true;
-  const userHeader = '**User**\n\n';
+  const userHeaderRe = /(?:^|\n\n)\*\*User\*\*\n\n/g;
   for (const text of readBoardTranscriptTexts(dir)) {
-    let idx = text.indexOf(userHeader);
-    while (idx !== -1) {
-      const rest = text.slice(idx + userHeader.length);
-      if (rest === expected || rest.startsWith(expected + '\n\n') || rest.startsWith(expected + '\n')) return true;
-      idx = text.indexOf(userHeader, idx + userHeader.length);
+    for (const m of text.matchAll(userHeaderRe)) {
+      const rest = text.slice(m.index + m[0].length);
+      if (matchesExactEntryBoundary(rest, expected)) return true;
     }
   }
   return false;
