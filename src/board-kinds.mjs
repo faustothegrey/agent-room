@@ -5,6 +5,7 @@
 /** @typedef {import("./contract.d.ts").BoardKind} BoardKind */
 /** @typedef {import("./contract.d.ts").RoomType} RoomType */
 /** @typedef {import("./contract.d.ts").BoardKindPolicy} BoardKindPolicy */
+/** @typedef {import("./contract.d.ts").BoardRowMoveEligibility} BoardRowMoveEligibility */
 /** @typedef {import("./contract.d.ts").BoardRowEligibility} BoardRowEligibility */
 /** @typedef {import("./contract.d.ts").BoardPolicy} BoardPolicy */
 
@@ -23,6 +24,8 @@ export const ROOM_TYPES = Object.freeze(['app', 'data-analysis']);
  *   marker: string | null;
  *   parentDir: 'discussions' | 'brainstorms';
  *   rulebook: 'discussing' | 'researching' | 'analyzing' | null;
+ *   label: string;
+ *   possessive: string;
  *   hasWorker: boolean;
  *   hasAgents: boolean;
  *   hasWorkerTab: boolean;
@@ -43,6 +46,8 @@ export const BOARD_KIND_TABLE = Object.freeze({
     marker: null,
     parentDir: 'discussions',
     rulebook: 'discussing',
+    label: 'sprint',
+    possessive: 'sprint’s',
     hasWorker: true,
     hasAgents: true,
     hasWorkerTab: true,
@@ -59,6 +64,8 @@ export const BOARD_KIND_TABLE = Object.freeze({
     marker: null,
     parentDir: 'brainstorms',
     rulebook: 'discussing',
+    label: 'brainstorm',
+    possessive: 'brainstorm’s',
     hasWorker: false,
     hasAgents: true,
     hasWorkerTab: true,
@@ -75,6 +82,9 @@ export const BOARD_KIND_TABLE = Object.freeze({
     marker: WORKBENCH_MARKER,
     parentDir: 'discussions',
     rulebook: null,
+    // Kept as 'sprint' / 'sprint’s' to preserve today's UI strings until approved to change to 'workbench' / 'workbench’s'.
+    label: 'sprint',
+    possessive: 'sprint’s',
     hasWorker: true,
     hasAgents: false,
     hasWorkerTab: true,
@@ -91,6 +101,8 @@ export const BOARD_KIND_TABLE = Object.freeze({
     marker: RESEARCH_MARKER,
     parentDir: 'discussions',
     rulebook: 'researching',
+    label: 'research board',
+    possessive: 'research board’s',
     hasWorker: false,
     hasAgents: true,
     hasWorkerTab: false,
@@ -107,6 +119,8 @@ export const BOARD_KIND_TABLE = Object.freeze({
     marker: ANALYSIS_MARKER,
     parentDir: 'discussions',
     rulebook: 'analyzing',
+    label: 'analysis board',
+    possessive: 'analysis board’s',
     hasWorker: false,
     hasAgents: true,
     hasWorkerTab: false,
@@ -195,6 +209,16 @@ export function rulebookForKind(kind) {
 /** @param {BoardKind} kind @returns {string | null} */
 export function markerForKind(kind) {
   return kindSpec(kind).marker;
+}
+
+/** @param {BoardKind} kind @returns {string} */
+export function kindLabel(kind) {
+  return kindSpec(kind).label;
+}
+
+/** @param {BoardKind} kind @returns {string} */
+export function kindPossessive(kind) {
+  return kindSpec(kind).possessive;
 }
 
 /** @param {BoardKind} kind @returns {boolean} */
@@ -310,18 +334,94 @@ export function closeRowEligibility({ kind, closed, archived, current, open }) {
 }
 
 /**
+ * Shared core eligibility check for moving a board to active, archive/ or deferred/.
+ * Used by both moveRowEligibility (row menu) and moveBoard/moveBrainstorm (/move command).
+ * Command-time checks the menu cannot know (closing, writing, busy round, unmerged commits,
+ * rollback confirmation, existing destination) stay in src/boards.mjs.
+ *
+ * @param {{
+ *   kind: BoardKind;
+ *   to: 'active' | 'archive' | 'deferred';
+ *   closed: boolean;
+ *   current: boolean;
+ *   open: boolean;
+ * }} opts
+ * @returns {{ allowed: true } | { allowed: false; code: 'open-brainstorm' | 'not-closed' | 'current' }}
+ */
+export function canMoveBoard({ kind, to, closed, current, open }) {
+  if (kind === 'brainstorm') {
+    if (current || open || !closed) return { allowed: false, code: 'open-brainstorm' };
+    return { allowed: true };
+  }
+  if (to !== 'active' && !closed) return { allowed: false, code: 'not-closed' };
+  if (current) return { allowed: false, code: 'current' };
+  return { allowed: true };
+}
+
+/**
+ * Computes Archive, Defer and Make active eligibility for one board row menu, using canMoveBoard.
+ * Existing menu-vs-command differences are kept explicit at this boundary until approved to consolidate:
+ * - For archived/deferred rows (section !== null), the menu does not check `current` (for non-brainstorms)
+ *   or open state (for brainstorms), whereas moveBoard/moveBrainstorm do.
+ * - For archived/deferred rows, Make active is always enabled without checking `current` or open brainstorms.
+ *
+ * @param {{
+ *   kind: BoardKind;
+ *   section: 'archive' | 'deferred' | null;
+ *   closed: boolean;
+ *   current: boolean;
+ *   open: boolean;
+ * }} opts
+ * @returns {{
+ *   archive: BoardRowMoveEligibility;
+ *   defer: BoardRowMoveEligibility;
+ *   makeActive: BoardRowMoveEligibility;
+ * }}
+ */
+export function moveRowEligibility({ kind, section, closed, current, open }) {
+  const label = kindLabel(kind);
+  const archived = section !== null;
+
+  /** @param {'archive' | 'deferred'} to @returns {BoardRowMoveEligibility} */
+  const checkTarget = (to) => {
+    if (section === to) return { shown: false, disabled: false };
+    if (archived && kind === 'brainstorm') return { shown: true, disabled: false };
+    const result = canMoveBoard({ kind, to, closed, current: archived ? false : current, open });
+    if (result.allowed) return { shown: true, disabled: false };
+    if (result.code === 'open-brainstorm') {
+      return { shown: true, disabled: true, reason: `Close this brainstorm before moving it into ${to}/.` };
+    }
+    if (result.code === 'not-closed') {
+      return { shown: true, disabled: true, reason: `Close the ${label} before moving it into ${to}/.` };
+    }
+    return { shown: true, disabled: true, reason: `The ${label} in use cannot be moved` };
+  };
+
+  return {
+    archive: checkTarget('archive'),
+    defer: checkTarget('deferred'),
+    makeActive: { shown: archived, disabled: false },
+  };
+}
+
+/**
  * Computes per-row action eligibility for one board row.
- * @param {{ kind: BoardKind; roomType: string | null | undefined; archived: boolean; current: boolean; open: boolean; closed: boolean }} opts
+ * @param {{ kind: BoardKind; roomType: string | null | undefined; archived: boolean; section?: 'archive' | 'deferred' | null; current: boolean; open: boolean; closed: boolean }} opts
  * @returns {BoardRowEligibility}
  */
-export function boardRowEligibility({ kind, roomType, archived, current, open, closed }) {
+export function boardRowEligibility({ kind, roomType, archived, section, current, open, closed }) {
   const rt = normalizeRoomType(roomType);
+  const resolvedSection = section !== undefined ? section : archived ? 'archive' : null;
+  const move = moveRowEligibility({ kind, section: resolvedSection, closed, current, open });
   return {
     kind,
     hasWorker: hasWorker(kind),
     canPeekChat: canPeekChatRow({ kind, closed, archived }),
     close: closeRowEligibility({ kind, closed, archived, current, open }),
     delete: deleteRowEligibility({ kind, archived, current, open, closed }),
+    archive: move.archive,
+    defer: move.defer,
+    makeActive: move.makeActive,
     conversions: archived ? [] : allowedConversions(kind, rt),
   };
 }
@@ -334,7 +434,7 @@ export function boardRowEligibility({ kind, roomType, archived, current, open, c
  *   active: boolean;
  *   multi: boolean;
  *   openCount: number;
- *   boards?: { path: string; kind: BoardKind; archived: boolean; current: boolean; open: boolean; closed: boolean }[];
+ *   boards?: { path: string; kind: BoardKind; archived: boolean; section?: 'archive' | 'deferred' | null; current: boolean; open: boolean; closed: boolean }[];
  * }} opts
  * @returns {BoardPolicy}
  */
@@ -350,12 +450,15 @@ export function boardPolicyFor({ kind, roomType, active, multi, openCount, board
       hasAgents: s.hasAgents,
       hasWorkerTab: s.hasWorkerTab,
       allowsWorkReady: s.autoDev,
+      label: s.label,
+      possessive: s.possessive,
     };
   }
   /** @type {Record<string, BoardRowEligibility>} */
   const rows = {};
   for (const b of boards) {
-    rows[b.path] = boardRowEligibility({ ...b, roomType: rt });
+    const section = b.section !== undefined ? b.section : b.archived ? (b.path.includes('/archive/') ? 'archive' : 'deferred') : null;
+    rows[b.path] = boardRowEligibility({ ...b, section, roomType: rt });
   }
   return {
     creatable: creatableKinds(rt),

@@ -27,7 +27,7 @@ const BRAINSTORMS = 'brainstorms';
 const {
   WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER,
   normalizeRoomType, boardKindFromState, hasWorker, canCreateKind, canConvert,
-  isDefaultEmptyBoard, canCancelSingle,
+  isDefaultEmptyBoard, canCancelSingle, canMoveBoard,
 } = boardKinds;
 const isWorkbenchDir = (dir) => !!dir && existsSync(join(dir, WORKBENCH_MARKER));
 function isWorkbenchName(ctx, name) {
@@ -72,7 +72,7 @@ function listedBoards(ctx) {
         const full = join(dir, e.name);
         const path = section ? `${root}/${section}/${e.name}` : `${root}/${e.name}`;
         const kind = boardKindAt(full, root);
-        rows.push({ path, name: e.name, kind, archived: !!section });
+        rows.push({ path, name: e.name, kind, archived: !!section, section });
       }
     }
   }
@@ -215,10 +215,19 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
   const target = to === 'active' ? null : to;
   if (to !== 'active' && !SECTIONS.includes(to)) return note(ctx, '✗ Move it to active, archive or deferred.', true), null;
   if (d.section === target) return { name: d.name }; // already there
-  if (target && !closedBoards(ctx).includes(d.name)) return note(ctx, `✗ ${d.name} must be closed before it can be moved to ${target}/.`, true), null;
-  await recoverWorkerOwner(ctx);
   const from = join(parent, d.section ?? '', d.name);
-  if (ctx.board?.dir === from) return note(ctx, `✗ ${d.name} is the board in use in this room: it can't move now.`, true), null;
+  const moveCheck = canMoveBoard({
+    kind: boardKindAt(from, 'discussions'),
+    to,
+    closed: closedBoards(ctx).includes(d.name),
+    current: ctx.board?.dir === from,
+    open: false,
+  });
+  if (!moveCheck.allowed) {
+    if (moveCheck.code === 'not-closed') return note(ctx, `✗ ${d.name} must be closed before it can be moved to ${target}/.`, true), null;
+    return note(ctx, `✗ ${d.name} is the board in use in this room: it can't move now.`, true), null;
+  }
+  await recoverWorkerOwner(ctx);
   const shop = shopOf(ctx);
   if (target === 'archive' && shop.rollbacks?.has(d.name) && !rollbackConfirmed)
     return note(ctx, '✗ Review the rollback report and use its explicit archive confirmation; the sprint has not been archived.', true), null;
@@ -274,7 +283,10 @@ function moveBrainstorm(ctx, ref, to) {
   if (to !== 'active' && !SECTIONS.includes(to)) return note(ctx, '✗ Move it to active, archive or deferred.', true), null;
   if (b.section === target) return { name: b.name };
   const from = join(parent, b.section ?? '', b.name);
-  if (ctx.board?.dir === from || siblings(ctx).some((c) => !c.stopped && (c.board?.dir === from || isBrainstorm(c, b.name))))
+  const isCurrent = ctx.board?.dir === from;
+  const isOpen = siblings(ctx).some((c) => !c.stopped && (c.board?.dir === from || isBrainstorm(c, b.name)));
+  const moveCheck = canMoveBoard({ kind: 'brainstorm', to, closed: !isCurrent && !isOpen, current: isCurrent, open: isOpen });
+  if (!moveCheck.allowed)
     return note(ctx, `✗ ${b.name} is open: close it before moving it.`, true), null;
   const dest = join(parent, target ?? '', b.name);
   if (existsSync(dest)) return note(ctx, `✗ There is already a brainstorm ${b.name} in ${target ?? BRAINSTORMS}/.`, true), null;

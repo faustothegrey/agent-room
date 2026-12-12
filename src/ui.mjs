@@ -446,7 +446,7 @@ function header(ctx) {
     const isCurrent = active === b.path;
     const isOpen = open.some((entry) => entry.active === b.path && !entry.current);
     const isClosed = b.kind === 'brainstorm' ? !isCurrent && !isOpen : closedSet.has(b.name);
-    return { path: b.path, kind: b.kind, archived: b.archived, current: isCurrent, open: isOpen, closed: isClosed };
+    return { path: b.path, kind: b.kind, archived: b.archived, section: b.section, current: isCurrent, open: isOpen, closed: isClosed };
   });
   const assemble = ctx.docs?.roomView ?? ((r) => r);
   return assemble({ folder: ctx.cwd, roomType, boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, boards: rows }),

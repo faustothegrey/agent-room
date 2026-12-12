@@ -1525,8 +1525,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const kp = policy?.kinds[kind];
     const hasWorker = !!(rowPolicy ? rowPolicy.hasWorker : kp?.hasWorker);
     const isResearch = kind === 'research', isAnalysis = kind === 'analysis', isNoWorker = !hasWorker && !brainstorm, isSprint = hasWorker;
-    const kindLabel = isResearch ? 'research board' : isAnalysis ? 'analysis board' : brainstorm ? 'brainstorm' : 'sprint';
-    const kindPossessive = isResearch ? 'research board’s' : isAnalysis ? 'analysis board’s' : brainstorm ? 'brainstorm’s' : 'sprint’s';
+    const kindLabel = kp?.label ?? 'sprint';
+    const kindPossessive = kp?.possessive ?? 'sprint’s';
     const closing = brainstorm ? null : room?.closingBoards?.[name];
     const status = boardRowStatus({
       kind,
@@ -1597,13 +1597,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           </>}
           {showRowClose && <button type="button" disabled={rowCloseDisabled} title={brainstorm ? current || open ? 'Close it: its agents stop; its checkpoint is kept' : 'It is not open' : undefined} onClick={() => { setRowMenu(null); void boardCommand('/close ' + ref); }}>{hasWorker && workerInfo?.pending?.some((item) => item.lane === name) ? 'Close with pending work' : 'Close'}</button>}
           {!archived && isSprint && !closed && mergeControls(name)}
-          {archived ? <>
-            <button type="button" onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' active'); }}>Make active</button>
-            {path.includes('/archive/') ? <button type="button" disabled={!brainstorm && !closed} title={!brainstorm && !closed ? `Close the ${kindLabel} before moving it into deferred/.` : undefined} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' deferred'); }}>Defer</button> : <button type="button" disabled={(!brainstorm && !closed) || pendingArchives.has(path)} aria-busy={pendingArchives.has(path)} title={!brainstorm && !closed ? `Close the ${kindLabel} before moving it into archive/.` : undefined} onClick={() => void archiveBoard(path, ref)}>Archive</button>}
-          </> : <>
-            <button type="button" disabled={current || !closed || pendingArchives.has(path)} aria-busy={pendingArchives.has(path)} title={!closed ? `Close ${brainstorm ? 'this brainstorm' : 'the ' + kindLabel} before moving it into archive/.` : current && !brainstorm ? `The ${kindLabel} in use cannot be moved` : `Move the whole ${kindLabel} into archive/`} onClick={() => void archiveBoard(path, ref)}>Archive</button>
-            <button type="button" disabled={current || !closed} title={!closed ? `Close ${brainstorm ? 'this brainstorm' : 'the ' + kindLabel} before moving it into deferred/.` : current && !brainstorm ? `The ${kindLabel} in use cannot be moved` : `Move the whole ${kindLabel} into deferred/`} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' deferred'); }}>Defer</button>
-          </>}
+          {rowPolicy?.makeActive.shown && <button type="button" disabled={rowPolicy.makeActive.disabled} title={rowPolicy.makeActive.reason} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' active'); }}>Make active</button>}
+          {rowPolicy?.archive.shown && <button type="button" disabled={rowPolicy.archive.disabled || pendingArchives.has(path)} aria-busy={pendingArchives.has(path)} title={rowPolicy.archive.reason ?? (archived ? undefined : `Move the whole ${kindLabel} into archive/`)} onClick={() => void archiveBoard(path, ref)}>Archive</button>}
+          {rowPolicy?.defer.shown && <button type="button" disabled={rowPolicy.defer.disabled} title={rowPolicy.defer.reason ?? (archived ? undefined : `Move the whole ${kindLabel} into deferred/`)} onClick={() => { setRowMenu(null); void boardCommand('/move ' + ref + ' deferred'); }}>Defer</button>}
           {rowConversions.map((target) => target === 'analysis'
             ? <button key={target} type="button" title={isResearch ? 'Keep the folder and start fresh analysis sessions; linked recurring tasks are turned off.' : 'Move it to discussions/ with a .analysis marker: the same agents start fresh sessions with the analyzing rulebook, briefed from its transcripts and latest summary.'} onClick={() => runRowAction(rowKey('convert-analysis'), '/convert ' + path + ' analysis')}>{armedRows[rowKey('convert-analysis')] ? isResearch ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/ as an analysis board' : 'Turn into an analysis board'}</button>
             : target === 'research'
