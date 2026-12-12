@@ -12,7 +12,12 @@ import {
   closedDirectory,
   closedEntries,
   closedFile,
+  clearMerged,
+  mergedDirectory,
+  mergedFile,
   readCheckpoint,
+  readMerged,
+  recordMerged,
   setClosed,
   writeCheckpoint,
 } from '../src/checkpoints.mjs';
@@ -122,4 +127,33 @@ test('checkpoints: corrupt checkpoint and closed files degrade safely without cr
   writeFileSync(cFile, '{broken-json');
   assert.deepEqual(closedEntries(root, stateDir), []);
   assert.deepEqual(closedBoards(root, stateDir), []);
+});
+
+test('checkpoints: merged work record is stored separately, appends across merges, and clears cleanly', (t) => {
+  const { root, stateDir } = makeStoreFixture(t);
+  const name = '2026-12-12-merge-rec';
+
+  assert.equal(readMerged(root, name, stateDir), null);
+
+  recordMerged(root, name, { mergeCommit: '1111111', targetBranch: 'main', at: '2026-12-12T10:00:00.000Z' }, stateDir);
+  assert.ok(existsSync(mergedFile(root, name, stateDir)));
+  assert.ok(mergedFile(root, name, stateDir).startsWith(mergedDirectory(root, stateDir)));
+  assert.deepEqual(readMerged(root, name, stateDir), {
+    name,
+    merges: [{ mergeCommit: '1111111', targetBranch: 'main', at: '2026-12-12T10:00:00.000Z' }],
+  });
+
+  // A second merge appends to the board's record.
+  recordMerged(root, name, { mergeCommit: '2222222', targetBranch: 'main', at: '2026-12-12T11:00:00.000Z' }, stateDir);
+  assert.deepEqual(readMerged(root, name, stateDir), {
+    name,
+    merges: [
+      { mergeCommit: '1111111', targetBranch: 'main', at: '2026-12-12T10:00:00.000Z' },
+      { mergeCommit: '2222222', targetBranch: 'main', at: '2026-12-12T11:00:00.000Z' },
+    ],
+  });
+
+  clearMerged(root, name, stateDir);
+  clearMerged(root, name, stateDir); // idempotent
+  assert.equal(readMerged(root, name, stateDir), null);
 });

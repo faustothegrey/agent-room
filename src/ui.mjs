@@ -413,6 +413,8 @@ function wire(ctx) {
   ctx.screen.cancelClose = (name) => cancelClose(ctx, name);
   ctx.screen.discardPreview = (name) => discardPreview(ctx, name);
   ctx.screen.closeAndDiscard = (name, snapshot) => closeAndDiscard(ctx, name, snapshot);
+  ctx.screen.mergePreview = (name) => mergeLanePreview(ctx, name);
+  ctx.screen.mergeLane = (name, snapshot) => mergeLane(ctx, name, snapshot);
   ctx.screen.mergePreviewClose = (name) => closeMergePreview(ctx, name);
   ctx.screen.closeAndMerge = (name, snapshot) => closeAndMerge(ctx, name, snapshot);
   ctx.screen.catchUpMerge = (name) => catchUpWithBranch(ctx, name);
@@ -1775,8 +1777,8 @@ const laneActions = laneModule.createLaneActions({
   boards: laneActionsBoards,
   workshop: laneActionsWorkshop,
 });
-export const { discardPreview, closeAndDiscard, mergeReadiness, closeMergePreview,
-  catchUpWithBranch, closeAndMerge, refreshWorker } = laneActions;
+export const { discardPreview, closeAndDiscard, mergeReadiness, mergeLanePreview, closeMergePreview,
+  catchUpWithBranch, mergeLane, closeAndMerge, refreshWorker } = laneActions;
 const { laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested, workerFacts } = laneActions;
 
 // Schedule receives only a plain { root, scheduleFile } descriptor and narrow domain interfaces;

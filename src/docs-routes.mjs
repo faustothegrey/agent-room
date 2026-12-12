@@ -284,10 +284,13 @@ function handleScreen(req, res, url, dir, screen) {
       }
       if (url.pathname === '/__merge') {
         if (screen.isViewing?.(req.headers['x-view-client'])) return send(409, 'text/plain', 'Read-only: return to this node before merging worker work.');
-        if (!screen.mergePreviewClose || !screen.closeAndMerge) return send(409, 'text/plain; charset=utf-8', 'Close and Merge is unavailable.');
+        const keepOpen = body?.keepOpen === true;
+        const previewFn = keepOpen ? screen.mergePreview : screen.mergePreviewClose;
+        const mergeFn = keepOpen ? screen.mergeLane : screen.closeAndMerge;
+        if (!previewFn || !mergeFn) return send(409, 'text/plain; charset=utf-8', keepOpen ? 'Merge is unavailable.' : 'Close and Merge is unavailable.');
         const name = typeof body?.name === 'string' ? body.name.trim() : '';
         if (!name) return send(400, 'text/plain; charset=utf-8', 'Sprint name is required.');
-        const act = body?.snapshot ? screen.closeAndMerge(name, String(body.snapshot)) : screen.mergePreviewClose(name);
+        const act = body?.snapshot ? mergeFn(name, String(body.snapshot)) : previewFn(name);
         return Promise.resolve(act).then(
           (result) => send(200, 'application/json', JSON.stringify(result)),
           (err) => send(409, 'text/plain; charset=utf-8', err.message));

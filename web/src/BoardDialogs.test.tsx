@@ -26,9 +26,12 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('shows merge and discard only when available and gives blocked reason', async () => {
   setup({}, { lines: [], mergeable: { [name]: { canMerge: false, catchUp: false, disabledReason: 'Dirty worktree', targetBranch: 'main' } }, discardable: [name] });
   await openActions(); const disabled = screen.getByRole('button', { name: 'Close and Merge' }) as HTMLButtonElement;
-  expect(disabled.disabled).toBe(true); expect(disabled.title).toBe('Dirty worktree'); expect(screen.getByRole('button', { name: 'Close and Discard' })).toBeTruthy();
+  const mergeOnlyDisabled = screen.getByRole('button', { name: 'Merge' }) as HTMLButtonElement;
+  expect(disabled.disabled).toBe(true); expect(disabled.title).toBe('Dirty worktree');
+  expect(mergeOnlyDisabled.disabled).toBe(true); expect(mergeOnlyDisabled.title).toBe('Dirty worktree');
+  expect(screen.getByRole('button', { name: 'Close and Discard' })).toBeTruthy();
   Source.current.send({ type: 'workerinfo', info: { lines: [], mergeable: {}, discardable: [] } });
-  expect(screen.queryByRole('button', { name: 'Close and Merge' })).toBeNull(); expect(screen.queryByRole('button', { name: 'Close and Discard' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Merge' })).toBeNull(); expect(screen.queryByRole('button', { name: 'Close and Merge' })).toBeNull(); expect(screen.queryByRole('button', { name: 'Close and Discard' })).toBeNull();
 });
 
 it('previews a merge, rechecks the snapshot and requires another confirmation when it changes', async () => {
@@ -122,4 +125,41 @@ it('cancels a preview without confirming the operation', async () => {
   const user = userEvent.setup(); await openActions(); await user.click(screen.getByRole('button', { name: 'Close and Discard' }));
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
   expect(calls('__discard')).toEqual([{ name }]); expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('previews and confirms manual Merge (keepOpen) from Actions and row menu without closing copy', async () => {
+  setup(); fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === '__merge') { const body = JSON.parse(String(init?.body)); return respond(!body.snapshot ? { preview: mergePreview } : body.snapshot === 's1' ? { changed: true, preview: { ...mergePreview, snapshot: 's2', commits: [{ hash: 'def456', subject: 'new change' }] } } : { ok: true }); }
+    return url === '__files?detail=1' ? respond({ files: [`discussions/${name}/notes.md`], unviewable: [], branch: null }) : respond({});
+  });
+  const user = userEvent.setup();
+  // Row menu offers Merge next to Close and Merge.
+  await user.click(await screen.findByLabelText('Board actions for Live'));
+  const rowMenu = screen.getByLabelText('Board actions for Live').parentElement!;
+  expect(within(rowMenu).getByRole('button', { name: 'Merge' })).toBeTruthy();
+  expect(within(rowMenu).getByRole('button', { name: 'Close and Merge' })).toBeTruthy();
+  await user.click(within(rowMenu).getByRole('button', { name: 'Merge' }));
+  let dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(/stay open; nothing is pushed/)).toBeTruthy();
+  expect(within(dialog).queryByText(/worktree and branch will be removed/)).toBeNull();
+  expect(calls('__merge')).toEqual([{ name, keepOpen: true }]);
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm ' + mergePreview.title }));
+  dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(/changed since your first click/)).toBeTruthy();
+  expect(calls('__merge')).toEqual([{ name, keepOpen: true }, { name, snapshot: 's1', keepOpen: true }]);
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm ' + mergePreview.title }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls('__merge')[2]).toEqual({ name, snapshot: 's2', keepOpen: true });
+});
+
+it('offers Merge next to Close and Merge on workbenches in Actions and row menu', async () => {
+  setup({ workbench: true, workbenches: [name] });
+  const user = userEvent.setup();
+  await openActions();
+  expect(screen.getByRole('button', { name: 'Merge' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Close and Merge' })).toBeTruthy();
+  await user.click(await screen.findByLabelText('Board actions for Live'));
+  const rowMenu = screen.getByLabelText('Board actions for Live').parentElement!;
+  expect(within(rowMenu).getByRole('button', { name: 'Merge' })).toBeTruthy();
+  expect(within(rowMenu).getByRole('button', { name: 'Close and Merge' })).toBeTruthy();
 });

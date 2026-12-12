@@ -61,6 +61,39 @@ export function setClosed(root, name, closed, snapshot = null, stateDir = DEFAUL
   }
 }
 
+// Boards that have merged worker work into the room's branch (used by Close to decide whether to
+// push the room branch). Stored separately from checkpoints so checkpoint updates never clear it.
+export function mergedDirectory(root, stateDir = DEFAULT_STATE_DIR()) {
+  return join(checkpointDirectory(root, stateDir), 'merged');
+}
+
+export function mergedFile(root, name, stateDir = DEFAULT_STATE_DIR()) {
+  return join(mergedDirectory(root, stateDir), createHash('sha256').update(name).digest('hex'));
+}
+
+export function readMerged(root, name, stateDir = DEFAULT_STATE_DIR()) {
+  const file = mergedFile(root, name, stateDir);
+  if (!existsSync(file)) return null;
+  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+export function recordMerged(root, name, entry, stateDir = DEFAULT_STATE_DIR()) {
+  const file = mergedFile(root, name, stateDir);
+  const prev = readMerged(root, name, stateDir);
+  const merges = Array.isArray(prev?.merges) ? [...prev.merges, entry] : [entry];
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify({ name, merges }), { mode: 0o600 });
+    renameSync(temp, file);
+  } finally { if (existsSync(temp)) unlinkSync(temp); }
+}
+
+export function clearMerged(root, name, stateDir = DEFAULT_STATE_DIR()) {
+  const file = mergedFile(root, name, stateDir);
+  try { unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+}
+
 const listedCheckpoints = new Map(); // file → { stamp, entry }: the header lists them often
 
 export function clearCheckpointListCache() {

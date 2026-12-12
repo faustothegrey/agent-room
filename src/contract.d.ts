@@ -291,7 +291,8 @@ export type ShowReplyStatus = 204 | 403 | 404;
 export type WorkerInfoRequest = Record<string, never>;
 
 // Preview requests omit snapshot; confirmations send the snapshot returned by the preview.
-export interface BoardActionRequest { name: string; snapshot?: string }
+// keepOpen: true merges into the room branch and keeps the board, worktree, branch and worker session open.
+export interface BoardActionRequest { name: string; snapshot?: string; keepOpen?: boolean }
 export interface BoardCommit { hash: string; subject: string }
 export interface MergePreview { name: string; branch: string; targetBranch: string; title: string; path: string; commits: BoardCommit[]; untracked: string[]; activeNotice?: string; snapshot: string }
 export interface DiscardPreview { name: string; branch: string; path: string; worktreeExists: boolean; branchExists: boolean; commits: BoardCommit[]; tracked: { status: string; path: string }[]; untracked: string[]; ignored: { label: string }[]; snapshot: string }

@@ -28,6 +28,7 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   const clearedSessions = [];
   const clearedHolds = [];
   const closeCalls = [];
+  const mergedRecords = [];
   const queuedCatchUps = [];
   const notifications = [];
   const workerDirPaths = [];
@@ -45,6 +46,7 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
     countOtherActiveRounds: () => otherRounds,
     clearWorkerSession: (_h, n) => { clearedSessions.push(n); },
     closeBoard: async (_h, n, opts) => { closed.add(n); closeCalls.push({ name: n, opts }); },
+    recordMerged: (_h, n, entry) => { mergedRecords.push({ name: n, ...entry }); },
   };
 
   const workshop = {
@@ -83,7 +85,7 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
       getLock: () => activeLock,
       setLock: (v) => { activeLock = v; },
     },
-    clearedSessions, clearedHolds, closeCalls, queuedCatchUps, notifications, workerDirPaths, workerInfoUpdates,
+    clearedSessions, clearedHolds, closeCalls, mergedRecords, queuedCatchUps, notifications, workerDirPaths, workerInfoUpdates,
   };
 }
 
@@ -284,6 +286,95 @@ test('closeAndMerge: merges only expectedBranchHead and keeps worktree, branch, 
   assert.equal(f.closeCalls.length, 0);
   assert.equal(f.state.getLock(), null);
   assert.ok(f.notifications.some((n) => n.error && n.text.includes('partial merge')));
+});
+
+test('mergeLane: merges under lock, keeps board/worktree/branch/session open, records merge, shows Restart notice, and supports a second Merge after follow-up commits', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-12-manual-merge' });
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-manual-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  f.git(f.root, 'push', '-q', '-u', 'origin', 'main');
+  const bareBefore = f.git(bare, 'rev-parse', 'main');
+
+  // Make the repo look like agent-room's checkout so restartOnlyChanges triggers for src/cli.mjs.
+  mkdirSync(join(f.root, 'src'), { recursive: true });
+  writeFileSync(join(f.root, 'package.json'), JSON.stringify({ name: 'agent-room' }) + '\n');
+  writeFileSync(join(f.root, 'src', 'cli.mjs'), '// v0\n');
+  f.git(f.root, 'add', 'package.json', 'src/cli.mjs');
+  f.git(f.root, 'commit', '-q', '-m', 'setup restart check');
+  f.git(f.root, 'push', '-q', 'origin', 'main');
+  const bareSetup = f.git(bare, 'rev-parse', 'main');
+  assert.notEqual(bareSetup, bareBefore);
+
+  const place = await workerPlace(f.root, f.name);
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+
+  // First commit touches src/cli.mjs (restart-only file).
+  writeFileSync(join(place.path, 'src', 'cli.mjs'), '// v1\n');
+  f.git(place.path, 'add', 'src/cli.mjs');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] first change`);
+  const sha1 = f.git(place.path, 'rev-parse', 'HEAD');
+  const main1 = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${sha1} with main ${main1}: tests passed`, f.name, 'W');
+
+  // Lock contention is refused.
+  f.state.setLock('Close and Discard for other');
+  await assert.rejects(() => f.actions.mergeLanePreview(f.handle, f.name), /already in progress/);
+  f.state.setLock(null);
+
+  const preview1 = await f.actions.mergeLanePreview(f.handle, f.name);
+  assert.equal(preview1.ok, true);
+  assert.equal(preview1.preview.commits.length, 1);
+
+  // First Merge: merges into main, keeps board/worktree/branch/session open, does not push, records merge, shows Restart notice.
+  const m1 = await f.actions.mergeLane(f.handle, f.name, preview1.preview.snapshot, { _serverSource: join(place.top, 'src') });
+  assert.equal(m1.ok, true);
+  assert.equal(m1.targetBranch, 'main');
+  assert.deepEqual(m1.restart, ['cli.mjs']);
+  assert.equal(f.git(f.root, 'show', '-s', '--format=%s', 'main'), `[${f.name}] Merge worker/${f.name}`);
+  assert.equal(existsSync(place.path), true, 'worktree stays open');
+  assert.equal(f.git(f.root, 'branch', '--list', place.branch).replace(/^[+* ]+/, ''), place.branch, 'branch stays open');
+  assert.deepEqual(f.clearedHolds, [], 'lane hold not cleared');
+  assert.deepEqual(f.clearedSessions, [], 'worker session not cleared');
+  assert.equal(f.closeCalls.length, 0, 'board stays open');
+  assert.equal(f.git(bare, 'rev-parse', 'main'), bareSetup, 'nothing was pushed');
+  assert.equal(f.state.getLock(), null);
+  assert.equal(f.mergedRecords.length, 1);
+  assert.equal(f.mergedRecords[0].name, f.name);
+  assert.equal(f.mergedRecords[0].mergeCommit, m1.mergeCommit);
+  assert.equal(f.mergedRecords[0].targetBranch, 'main');
+  assert.ok(f.notifications.some((n) => n.text.includes('Restart to apply it')));
+
+  // Follow-up instruction on the same board: refreshWorker({ prepare: true }) fast-forwards worker branch to merged main.
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  const mainAfterM1 = f.git(f.root, 'rev-parse', 'HEAD');
+  assert.equal(f.git(place.path, 'rev-parse', 'HEAD'), mainAfterM1, 'worker branch fast-forwarded onto merged main');
+
+  writeFileSync(join(place.path, 'followup.txt'), 'v2\n');
+  f.git(place.path, 'add', 'followup.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] follow-up`);
+  const sha2 = f.git(place.path, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${sha2} with main ${mainAfterM1}: tests passed`, f.name, 'W');
+
+  // expectedBranchHead mismatch refuses before merging.
+  const refused = await f.actions.mergeLane(f.handle, f.name, null, { skipSnapshot: true, expectedBranchHead: sha1 });
+  assert.deepEqual(refused, { branchMoved: true, expected: sha1, actual: sha2 });
+  assert.equal(f.git(f.root, 'rev-parse', 'HEAD'), mainAfterM1);
+
+  // Second Merge succeeds and appends to the board's merged record.
+  const preview2 = await f.actions.mergeLanePreview(f.handle, f.name);
+  assert.equal(preview2.ok, true);
+  assert.equal(preview2.preview.commits.length, 1);
+  const m2 = await f.actions.mergeLane(f.handle, f.name, preview2.preview.snapshot, { expectedBranchHead: sha2 });
+  assert.equal(m2.ok, true);
+  assert.notEqual(m2.mergeCommit, m1.mergeCommit);
+  assert.equal(existsSync(join(f.root, 'followup.txt')), true);
+  assert.equal(existsSync(place.path), true);
+  assert.equal(f.closeCalls.length, 0);
+  assert.equal(f.git(bare, 'rev-parse', 'main'), bareSetup, 'still nothing pushed');
+  assert.equal(f.mergedRecords.length, 2);
+  assert.equal(f.mergedRecords[1].mergeCommit, m2.mergeCommit);
 });
 
 test('gitRaw preserves leading whitespace/trailing delimiters and gitStatus reports merge-tree conflict exit 1', async (t) => {

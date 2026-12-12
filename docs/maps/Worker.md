@@ -29,7 +29,7 @@ flowchart LR
 ## Source files
 
 - `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, `runWork`, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`, `autoDevMerge`), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, `laneActionsWorkshop` (Workshop port for `createLaneActions`), and `boards` (`workshopBoards` port for plain board facts and board-owned persistence/reporting on the summary → queued-task handoff and `runWork`).
-- `src/lanes.mjs` — Git helpers (`checkMergeTreeClean`, `pushBranch`), shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `branchDiagram`, and `createLaneActions({ boards, workshop })` (`discardPreview`, `closeAndDiscard`, `mergeReadiness`, `closeMergePreview`, `catchUpWithBranch`, `closeAndMerge` with optional non-interactive push, `refreshWorker`, `cleanupMergedOnClose`, `worktreeFingerprint`, `recordTested`, and the Boards-facing `workerFacts` port).
+- `src/lanes.mjs` — Git helpers (`checkMergeTreeClean`, `pushBranch`), shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `branchDiagram`, and `createLaneActions({ boards, workshop })` (`discardPreview`, `closeAndDiscard`, `mergeReadiness`, `mergeLanePreview`, `closeMergePreview`, `catchUpWithBranch`, `mergeLane`, `closeAndMerge` with optional non-interactive push, `refreshWorker`, `cleanupMergedOnClose`, `worktreeFingerprint`, `recordTested`, and the Boards-facing `workerFacts` port).
 
 ## Boundaries & what remains hard to draw
 
