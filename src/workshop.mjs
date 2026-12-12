@@ -223,7 +223,8 @@ async function pumpLane(shop, lane) {
       t.origin.workPending--;
       lane.running = t;
       const recovery = lane.blockedBy?.owner && lane.blockedBy.owner === t.owner ? lane.blockedBy : null;
-      try { t.before = await runWork(t.origin, t.text, t.run, t.cycle, recovery, t.rollback, t, recovery ? recovery.place : place); }
+      let report = null;
+      try { ({ before: t.before, report } = await runWork(t.origin, t.text, t.run, t.cycle, recovery, t.rollback, t, recovery ? recovery.place : place)); }
       catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
       finally { lane.running = null; showHeader(t.origin); } // its stop buttons go
       // After it: edits left uncommitted hold the lane; a recovery keeps the first task's details.
@@ -234,6 +235,9 @@ async function pumpLane(shop, lane) {
         else if (dirty === false && lane.blockedBy) release(t.origin, lane);
       } catch (err) { note(t.origin, `✗ ${err.message}`, true); }
       await refreshWorker(t.origin).catch(() => {}); // lane.running is null and hold/release settled: Close actions & Worker tab see final state
+      try {
+        if (report && ownerOf(t.origin) === t.owner) reportBack(t.origin, report.run, report.entry, report.retry);
+      } catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
       t.done();
       // A place is free: the lanes waiting for one can start.
       for (const other of lanesOf(shop)) if (other !== lane && other.tasks.length && !other.running) pumpLane(shop, other).catch(() => {});
@@ -861,7 +865,9 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
 }
 
 // One task, for its origin `ctx`. `recovery`: the edits this origin left uncommitted, which this
-// task is to resolve; `lane`: the place it runs in. Resolves to its branch's commit before the task (or null).
+// task is to resolve; `lane`: the place it runs in. Resolves to `{ before, report }`, where
+// `before` is its branch's commit before the task (or null) and `report` is the pending auto-dev
+// report for `pumpLane` to dispatch once lane cleanup settles (or null).
 async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollback = null, t = null, lane = null) {
   // The worker it was sent to. One its discussion left meanwhile (/new, Resume, Start fresh in the
   // terminal) keeps that discussion's session and briefing in its seat (see detachWorker).
@@ -887,7 +893,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   const told = work ? [...work.interrupted] : [];
   if (!rollback && recovery && shop.rollbacks?.get(label)?.task === recovery.task) rollback = shop.rollbacks.get(label);
   if (rollback) { rollback.status = 'running'; showHeader(ctx); }
-  let before = null, mainAtStart = null;
+  let before = null, mainAtStart = null, report = null;
   const leftUsages = [];
   const history = own.handoff ? screen.worker.filter((m) => m.owner === owner && m.speaker).map((m) =>
     `${m.speaker}${m.error ? ' (failed)' : ''}:\n${m.html}`).join('\n\n') : '';
@@ -1091,7 +1097,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const reported = !entry.error && formatProblems.length
         ? { ...entry, text: `${entry.text}\n\nFormat check still wrong: ${formatProblems.join('; ')}.` }
         : entry;
-      reportBack(ctx, run, reported, !!t?.retry);
+      report = { run, entry: reported, retry: !!t?.retry };
     }
   } finally {
     if (ctx.workingIn) shop.writing.delete(ctx.workingIn);
@@ -1104,7 +1110,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   showHeader(ctx);
   await refreshWorker(ctx).catch(() => {}); // the tab's checks are current when the task counts as done
   refreshQuota(ctx).catch(() => {});
-  return before;
+  return { before, report };
 }
 
 
