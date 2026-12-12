@@ -216,18 +216,15 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
   if (to !== 'active' && !SECTIONS.includes(to)) return note(ctx, '✗ Move it to active, archive or deferred.', true), null;
   if (d.section === target) return { name: d.name }; // already there
   const from = join(parent, d.section ?? '', d.name);
-  const moveCheck = canMoveBoard({
-    kind: boardKindAt(from, 'discussions'),
-    to,
-    closed: closedBoards(ctx).includes(d.name),
-    current: ctx.board?.dir === from,
-    open: false,
-  });
-  if (!moveCheck.allowed) {
-    if (moveCheck.code === 'not-closed') return note(ctx, `✗ ${d.name} must be closed before it can be moved to ${target}/.`, true), null;
-    return note(ctx, `✗ ${d.name} is the board in use in this room: it can't move now.`, true), null;
-  }
+  const kind = boardKindAt(from, 'discussions');
+  const closed = closedBoards(ctx).includes(d.name);
+  const closedCheck = canMoveBoard({ kind, to, closed, current: false, open: false });
+  if (!closedCheck.allowed && closedCheck.code === 'not-closed')
+    return note(ctx, `✗ ${d.name} must be closed before it can be moved to ${target}/.`, true), null;
   await recoverWorkerOwner(ctx);
+  const currentCheck = canMoveBoard({ kind, to, closed, current: ctx.board?.dir === from, open: false });
+  if (!currentCheck.allowed && currentCheck.code === 'current')
+    return note(ctx, `✗ ${d.name} is the board in use in this room: it can't move now.`, true), null;
   const shop = shopOf(ctx);
   if (target === 'archive' && shop.rollbacks?.has(d.name) && !rollbackConfirmed)
     return note(ctx, '✗ Review the rollback report and use its explicit archive confirmation; the sprint has not been archived.', true), null;
