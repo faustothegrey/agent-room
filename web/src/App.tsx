@@ -1724,8 +1724,15 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </RoomZones>
     {busy && <div id="busy" aria-label="Busy" data-state={busy}><span hidden>{busy === 'on' ? 'Working…' : 'Action failed'}</span></div>}
     </header>
-    {boardDialog && <dialog ref={dialogElement} aria-label={boardDialog.kind === 'merge' ? boardDialog.preview.title : boardDialog.kind === 'discard' ? `Close and Discard ${boardDialog.name}?` : `Catch up with ${boardDialog.target}?`} className="board-dialog discard-dialog" onCancel={(event) => { event.preventDefault(); if (!dialogBusy) setBoardDialog(null); }}>
-      <h3>{boardDialog.kind === 'merge' ? boardDialog.preview.title : boardDialog.kind === 'discard' ? `Close and Discard ${boardDialog.name}?` : `Catch up with ${boardDialog.target}?`}</h3>
+    {boardDialog && (() => {
+      const dialogTitle = boardDialog.kind === 'merge'
+        ? (boardDialog.keepOpen ? boardDialog.preview.title : `Merge and Close: merge ${boardDialog.preview.branch} into ${boardDialog.preview.targetBranch}`)
+        : boardDialog.kind === 'discard' ? `Close and Discard ${boardDialog.name}?` : `Catch up with ${boardDialog.target}?`;
+      const confirmLabel = boardDialog.kind === 'merge'
+        ? (boardDialog.keepOpen ? 'Confirm ' + boardDialog.preview.title : 'Confirm Merge and Close')
+        : boardDialog.kind === 'discard' ? 'Confirm Close and Discard' : 'Catch up with ' + boardDialog.target;
+      return <dialog ref={dialogElement} aria-label={dialogTitle} className="board-dialog discard-dialog" onCancel={(event) => { event.preventDefault(); if (!dialogBusy) setBoardDialog(null); }}>
+      <h3>{dialogTitle}</h3>
       {boardDialog.changed && <p className="discard-warn">{boardDialog.kind === 'merge' ? 'The room branch or worktree changed since your first click. Review the updated preview below and confirm again.' : boardDialog.kind === 'discard' ? 'The worktree or branch changed since your first click. Review the updated list below and confirm again.' : 'The target or readiness changed. Review the updated information and confirm again.'}</p>}
       {boardDialog.kind === 'catchup' ? <p>{boardDialog.message}</p> : boardDialog.kind === 'merge' ? <>
         <p>Worktree: {boardDialog.preview.path}</p>
@@ -1744,8 +1751,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       </>}
       {boardDialog.kind !== 'catchup' && <details><summary>Snapshot</summary><code>{boardDialog.preview.snapshot}</code></details>}
       {boardDialog.error && <p role="alert">{boardDialog.error}</p>}
-      <button type="button" disabled={dialogBusy} onClick={() => setBoardDialog(null)}>Cancel</button> <button type="button" disabled={dialogBusy} onClick={() => void confirmBoardAction()}>{boardDialog.kind === 'merge' ? 'Confirm ' + boardDialog.preview.title : boardDialog.kind === 'discard' ? 'Confirm Close and Discard' : 'Catch up with ' + boardDialog.target}</button>
-    </dialog>}
+      <button type="button" disabled={dialogBusy} onClick={() => setBoardDialog(null)}>Cancel</button> <button type="button" disabled={dialogBusy} onClick={() => void confirmBoardAction()}>{confirmLabel}</button>
+    </dialog>; })()}
     <nav id="control-bar" aria-label="Services">
       <div id="server-head" ref={setServerSlot} />
       <button type="button" className="ctrl-btn" id="ctrl-boards" aria-pressed={service === null} title="Boards and conversation" onClick={() => { if (service) openService(null); else if (boardsClosed) { setBoardsClosed(false); refreshWorker(); try { localStorage.setItem('agent-room:list-collapsed', '0'); } catch {} } }}><span className="ctrl-ico">💬</span> <span className="ctrl-lbl">Boards</span></button>

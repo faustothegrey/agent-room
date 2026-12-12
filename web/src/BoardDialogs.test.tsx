@@ -40,13 +40,15 @@ it('previews a merge, rechecks the snapshot and requires another confirmation wh
     return url === '__files?detail=1' ? respond({ files: [`discussions/${name}/notes.md`], unviewable: [], branch: null }) : respond({});
   });
   const user = userEvent.setup(); await openActions(); await user.click(screen.getByRole('button', { name: 'Merge and Close' }));
-  let dialog = await screen.findByRole('dialog'); expect(within(dialog).getByText('abc123 change')).toBeTruthy();
+  let dialog = await screen.findByRole('dialog', { name: `Merge and Close: merge worker/${name} into main` });
+  expect(within(dialog).getByRole('heading', { name: `Merge and Close: merge worker/${name} into main` })).toBeTruthy();
+  expect(within(dialog).getByText('abc123 change')).toBeTruthy();
   expect(within(dialog).getByText(/main pushed to origin\/main/)).toBeTruthy();
   expect(within(dialog).getByText(/local.txt/)).toBeTruthy(); expect(within(dialog).getByText('Other branches may need catch-up.')).toBeTruthy(); expect(calls('__merge')).toEqual([{ name }]);
-  await user.click(within(dialog).getByRole('button', { name: 'Confirm ' + mergePreview.title }));
-  dialog = await screen.findByRole('dialog'); expect(within(dialog).getByText(/changed since your first click/)).toBeTruthy(); expect(within(dialog).getByText('def456 new change')).toBeTruthy();
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm Merge and Close' }));
+  dialog = await screen.findByRole('dialog', { name: `Merge and Close: merge worker/${name} into main` }); expect(within(dialog).getByText(/changed since your first click/)).toBeTruthy(); expect(within(dialog).getByText('def456 new change')).toBeTruthy();
   expect(calls('__merge')).toEqual([{ name }, { name, snapshot: 's1' }]);
-  await user.click(within(dialog).getByRole('button', { name: 'Confirm ' + mergePreview.title }));
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm Merge and Close' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull()); expect(calls('__merge')[2]).toEqual({ name, snapshot: 's2' });
 });
 
@@ -105,9 +107,9 @@ it.each(['__merge', '__discard'] as const)('refreshes worker info when %s previe
 it('keeps a failed merge confirmation open and refreshes worker information', async () => {
   setup(); fetchMock.mockImplementation(async (url: string, init?: RequestInit) => url === '__merge' ? JSON.parse(String(init?.body)).snapshot ? respond('Merge stopped after partial work', false) : respond({ preview: mergePreview }) : url === '__files?detail=1' ? respond({ files: [`discussions/${name}/notes.md`], unviewable: [], branch: null }) : respond({}));
   const user = userEvent.setup(); await openActions(); const before = calls('__workerinfo').length;
-  await user.click(screen.getByRole('button', { name: 'Merge and Close' })); const dialog = await screen.findByRole('dialog');
+  await user.click(screen.getByRole('button', { name: 'Merge and Close' })); const dialog = await screen.findByRole('dialog', { name: `Merge and Close: merge worker/${name} into main` });
   expect(within(dialog).getByText('s1')).toBeTruthy(); expect(within(dialog).getByText('Worktree: /fixture')).toBeTruthy();
-  await user.click(within(dialog).getByRole('button', { name: 'Confirm ' + mergePreview.title }));
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm Merge and Close' }));
   expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', 'Merge stopped after partial work');
   await waitFor(() => expect(calls('__workerinfo').length).toBe(before + 1));
 });
