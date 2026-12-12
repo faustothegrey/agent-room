@@ -25,6 +25,7 @@ const workshopModule = await import(`./workshop.mjs${new URL(import.meta.url).se
 const boardsModule = await import(`./boards.mjs${new URL(import.meta.url).search}`);
 const monitorModule = await import(`./monitor.mjs${new URL(import.meta.url).search}`);
 const schedulerModule = await import(`./scheduler.mjs${new URL(import.meta.url).search}`);
+const queueModule = await import(`./queue.mjs${new URL(import.meta.url).search}`);
 const { SCHEDULE_TIME_RE } = schedulerModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
@@ -249,6 +250,7 @@ export async function load(ctx, v) {
   const checkpointsModule = await import(`./checkpoints.mjs${v}`);
   const monitorModule = await import(`./monitor.mjs${v}`);
   const schedulerModule = await import(`./scheduler.mjs${v}`);
+  const queueModule = await import(`./queue.mjs${v}`);
   const usage = await import(`./usage.mjs${v}`);
   const hub = hubOf(ctx);
   usage.useQuotaCache(hub.quotaCache ??= { value: null });
@@ -312,7 +314,7 @@ export async function load(ctx, v) {
     runPromptTest(room, provider, model, runner, { parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM }, options);
   const testCapabilities = (room, options) =>
     runCapabilityTest(room, runner, { parseClaudeStream, parseCodexEvents, parseAgyOutput, CLAUDE_STREAM, CLAUDE_MCP_CONFIG, CLAUDE_CHROME_TOOL, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS }, options);
-  return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
+  return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, queueModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
     permissions: { read: readPermissionConfig, report: permissionReport },
     shop: roomShop,
     testPrompt,
@@ -421,6 +423,8 @@ function wire(ctx) {
   ctx.screen.setAgentEnabled = (name, enabled, member) => setAgentEnabled(ctx, name, enabled, { member });
   ctx.screen.getSchedule = () => getSchedule(ctx);
   ctx.screen.saveSchedule = (body) => saveSchedule(ctx, body);
+  ctx.screen.getQueue = () => getQueue(ctx);
+  ctx.screen.saveQueue = (body) => saveQueue(ctx, body);
 }
 
 // The screen's header: the full root path, the active discussion (active: its folder, under the
@@ -850,6 +854,7 @@ export async function start(ctx) {
   watchMonitor(ctx);
   ctx.refreshQuota();
   startScheduler(ctx);
+  startQueueWatcher(ctx);
   ctx.code = { ...await codeInfo(), startedAt: ctx.screen.startedAt };
   if (ctx.replica) { ctx.project = await codeInfo(ctx.cwd); await pushReplica(ctx); }
   showHeader(ctx);
@@ -889,6 +894,7 @@ export async function reloaded(ctx) {
   ctx.refreshQuota = () => refreshQuota(ctx).catch(() => {});
   watchMonitor(ctx);
   startScheduler(ctx);
+  startQueueWatcher(ctx);
   log(ctx, '_(code reloaded)_\n\n');
   // A relay whose worker result can't come back any more: pause visibly rather than send again.
   const run = ctx.autoDev;
@@ -907,9 +913,11 @@ export async function reloaded(ctx) {
 // The room is over (Quit room, or the whole server ending): its screens say so and stop
 // reconnecting. After /restart they wait for the new process instead, and reload when it answers.
 export function ended(ctx, restarting = false) {
+  rejectQueueWaiter(ctx, new Error(restarting ? 'The room restarted before the board recorded the opening message.' : 'The room ended before the board recorded the opening message.'), { refused: false });
   if (ctx.replicaOwner && ctx.replica) ctx.replicate.stopPeers(ctx.replica); // its other discussions close with it (Quit room)
   clearInterval(ctx.quotaTimer);
   stopSchedulerIfLast(ctx);
+  stopQueueWatcherIfLast(ctx);
   if (!restarting) showHeader(ctx);
   return ctx.docs.endAll(ctx.screen, { type: restarting ? 'restarting' : 'ended' });
 }
@@ -1098,17 +1106,32 @@ async function handleMessage(line, ctx, staged) {
   // then refuses it, and nothing is created).
   const to = /^@(\w[\w-]*)/.exec(line)?.[1].toLowerCase();
   const known = !to || ctx.room.agents.some((a) => a.name.toLowerCase() === to);
-  if (known) {
-    ctx.agentsStarted = true;
-    if (staged) chooseResearchKind(ctx, staged.researchKind);
-    const newBoard = !ctx.board;
-    if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) return;
-    if (staged && !newBoard) {
-      try { line = staged.placeIn(join(ctx.board.dir, 'files')); }
-      catch (err) { return note(ctx, `✗ Couldn't save the attachments: ${err.message}\nYour message was not sent. Here it is, to send again:\n\n${line}\n`, true); }
+  try {
+    if (known) {
+      ctx.agentsStarted = true;
+      if (staged) chooseResearchKind(ctx, staged.researchKind);
+      const newBoard = !ctx.board;
+      if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) {
+        rejectQueueWaiter(ctx, new Error('Could not open the board to record the opening message.'), { refused: true });
+        return;
+      }
+      if (staged && !newBoard) {
+        try { line = staged.placeIn(join(ctx.board.dir, 'files')); }
+        catch (err) {
+          rejectQueueWaiter(ctx, err, { refused: true });
+          return note(ctx, `✗ Couldn't save the attachments: ${err.message}\nYour message was not sent. Here it is, to send again:\n\n${line}\n`, true);
+        }
+      }
+    }
+    return await runRound(line, ctx);
+  } catch (err) {
+    rejectQueueWaiter(ctx, err, { refused: true });
+    throw err;
+  } finally {
+    if (ctx.queueAcceptWaiter?.text === line) {
+      rejectQueueWaiter(ctx, new Error('The board did not record the opening message.'), { refused: true });
     }
   }
-  return runRound(line, ctx);
 }
 
 // One status line per turn, rewritten every second so a long (or silently passing) turn is visible.
@@ -1231,6 +1254,12 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
         const tokens = m.usage ? ` · ${ctx.usage.formatUsage(m.usage)}` : '';
         const secs = m.speaker === speaker ? '' : ` (${((Date.now() - started) / 1000).toFixed(0)}s${tokens})`;
         log(ctx, `**${m.speaker}**${m.error ? ' — failed' : ''}${secs}\n\n${m.text}\n\n`);
+        if (m === ctx.state.transcript[openingIndex] && m.speaker === speaker && ctx.queueAcceptWaiter?.text === m.text) {
+          const waiter = ctx.queueAcceptWaiter;
+          ctx.queueAcceptWaiter = null;
+          try { waiter.onAccepted?.(); } catch {}
+          waiter.resolve();
+        }
         if (m.speaker !== speaker) setScreenThinking(ctx, null);
         toScreen(ctx, { type: 'message', message: ctx.docs.messageView(m) }); // the page hides passes
         if (m.speaker === speaker) return;
@@ -1289,6 +1318,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     return { ending, stoppedReason, failedError, turns, spoke };
   } catch (err) {
     // An unknown @name: nothing was sent or recorded.
+    rejectQueueWaiter(ctx, err, { refused: true });
     showHeader(ctx);
     if (onFirstTurn && !started) out(ctx, red(`✗ ${err.message}`));
     else note(ctx, `✗ ${err.message}`, true);
@@ -1749,7 +1779,7 @@ const boards = boardsModule.createBoards({
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
@@ -1848,5 +1878,93 @@ function stopSchedulerIfLast(ctx) {
   if (!siblings(ctx).some((c) => c !== ctx && !c.stopped)) {
     clearInterval(shop.schedulerTimer);
     shop.schedulerTimer = null;
+  }
+}
+
+const queueContexts = new WeakMap();
+function queueRoom(ctx) {
+  const room = { root: ctx.cwd, queueStateFile: ctx.queueStateFile };
+  queueContexts.set(room, ctx);
+  return room;
+}
+const ctxForQueueRoom = (room) => queueContexts.get(room);
+function rejectQueueWaiter(ctx, err, { refused = false } = {}) {
+  const waiter = ctx?.queueAcceptWaiter;
+  if (!waiter) return;
+  ctx.queueAcceptWaiter = null;
+  if (refused) {
+    try { waiter.onRefused?.(); } catch {}
+  }
+  waiter.reject(err instanceof Error ? err : new Error(String(err)));
+}
+async function sendQueuedText(targetCtx, job, { onAccepted, onRefused } = {}) {
+  if (job.kind === 'workbench') {
+    const err = await sendWorkbenchInstruction(targetCtx, job.body, undefined, { strict: true });
+    if (typeof err === 'string') {
+      onRefused?.();
+      throw new Error(err);
+    }
+    onAccepted?.();
+    return;
+  }
+  if (targetCtx.stopped || targetCtx.input?.closed) {
+    onRefused?.();
+    throw new Error('This board is no longer accepting messages.');
+  }
+  if (targetCtx.board && shopOf(targetCtx).closing?.has(targetCtx.board.name)) {
+    onRefused?.();
+    throw new Error('This board is closing.');
+  }
+  const to = /^@(\w[\w-]*)/.exec(job.body)?.[1].toLowerCase();
+  if (to && !targetCtx.room?.agents?.some((a) => a.name.toLowerCase() === to)) {
+    onRefused?.();
+    throw new Error(`Unknown agent @${to}.`);
+  }
+  const sayFn = targetCtx.screen?.say ?? targetCtx.say;
+  if (typeof sayFn !== 'function') {
+    onRefused?.();
+    throw new Error('This board cannot accept messages.');
+  }
+  await new Promise((resolve, reject) => {
+    targetCtx.queueAcceptWaiter = { text: job.body, resolve, reject, onAccepted, onRefused };
+    Promise.resolve().then(() => sayFn(job.body, false, job.kind === 'research' ? job.researchKind : undefined)).then(
+      (warning) => {
+        if (typeof warning === 'string') rejectQueueWaiter(targetCtx, new Error(warning), { refused: true });
+      },
+      (err) => rejectQueueWaiter(targetCtx, err, { refused: true }),
+    );
+  });
+}
+const jobQueue = queueModule.createQueue({
+  boardKinds,
+  boards: {
+    roomType: (room) => readRoomType(ctxForQueueRoom(room).cwd),
+    boardUrlFor: (room, ref) => boardUrlForRef(ctxForQueueRoom(room), ref),
+    startQueueJob: (room, req) => startQueueBoard(ctxForQueueRoom(room), { ...req, sendToBoard: sendQueuedText }),
+  },
+  notify: {
+    onChange(room) {
+      const ctx = ctxForQueueRoom(room);
+      for (const c of siblings(ctx)) if (!c.stopped && c.screen) toScreen(c, { type: 'queue' });
+    },
+  },
+  startingFor: (room) => (shopOf(ctxForQueueRoom(room)).queueStarting ??= new Set()),
+});
+export const queueStateFile = (ctx) => jobQueue.queueStateFile(queueRoom(ctx));
+export const getQueue = (ctx) => jobQueue.getQueue(queueRoom(ctx));
+export const saveQueue = (ctx, body) => jobQueue.saveQueue(queueRoom(ctx), body);
+function startQueueWatcher(ctx) {
+  const shop = shopOf(ctx);
+  shop.stopQueueWatcher?.();
+  const room = queueRoom(ctx);
+  jobQueue.ensureWatcher(room);
+  shop.stopQueueWatcher = () => jobQueue.stopWatcher(room);
+}
+function stopQueueWatcherIfLast(ctx) {
+  const shop = ctx.shop;
+  if (!shop?.stopQueueWatcher) return;
+  if (!siblings(ctx).some((c) => c !== ctx && !c.stopped)) {
+    shop.stopQueueWatcher();
+    shop.stopQueueWatcher = null;
   }
 }

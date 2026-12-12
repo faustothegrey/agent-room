@@ -203,6 +203,23 @@ function handleScreen(req, res, url, dir, screen) {
       (err) => send(400, 'text/plain; charset=utf-8', err.message));
     return true;
   }
+  // The Boards job queue: Markdown files in discussions/queue/ with room-local order and launch.
+  if (url.pathname === '/__queue') {
+    if (!screen.getQueue || !screen.saveQueue) { send(409, 'text/plain', 'Queue is unavailable in this room.'); return true; }
+    if (req.method === 'GET') {
+      Promise.resolve().then(() => screen.getQueue()).then(
+        (data) => send(200, 'application/json', JSON.stringify(data)),
+        (err) => send(500, 'text/plain; charset=utf-8', err.message));
+      return true;
+    }
+    if (req.method !== 'POST' || !fromOwnPage(req)) { send(403, 'text/plain', 'Refused: only the room page can update the queue.'); return true; }
+    readJson(req).then((body) => screen.saveQueue(body)).then(
+      (result) => send(200, 'application/json', JSON.stringify(result)),
+      (err) => err?.payload
+        ? send(err.status ?? 409, 'application/json', JSON.stringify(err.payload))
+        : send(err?.status ?? 400, 'text/plain; charset=utf-8', err.message));
+    return true;
+  }
   if (url.pathname === '/__files') {
     let files = [];
     try { files = docFiles(dir, screen); } catch {} // no discussions/ yet
