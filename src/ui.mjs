@@ -25,6 +25,7 @@ const workshopModule = await import(`./workshop.mjs${new URL(import.meta.url).se
 const boardsModule = await import(`./boards.mjs${new URL(import.meta.url).search}`);
 const monitorModule = await import(`./monitor.mjs${new URL(import.meta.url).search}`);
 const schedulerModule = await import(`./scheduler.mjs${new URL(import.meta.url).search}`);
+const queueModule = await import(`./queue.mjs${new URL(import.meta.url).search}`);
 const { SCHEDULE_TIME_RE } = schedulerModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
@@ -249,6 +250,7 @@ export async function load(ctx, v) {
   const checkpointsModule = await import(`./checkpoints.mjs${v}`);
   const monitorModule = await import(`./monitor.mjs${v}`);
   const schedulerModule = await import(`./scheduler.mjs${v}`);
+  const queueModule = await import(`./queue.mjs${v}`);
   const usage = await import(`./usage.mjs${v}`);
   const hub = hubOf(ctx);
   usage.useQuotaCache(hub.quotaCache ??= { value: null });
@@ -312,7 +314,7 @@ export async function load(ctx, v) {
     runPromptTest(room, provider, model, runner, { parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM }, options);
   const testCapabilities = (room, options) =>
     runCapabilityTest(room, runner, { parseClaudeStream, parseCodexEvents, parseAgyOutput, CLAUDE_STREAM, CLAUDE_MCP_CONFIG, CLAUDE_CHROME_TOOL, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS }, options);
-  return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
+  return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, queueModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
     permissions: { read: readPermissionConfig, report: permissionReport },
     shop: roomShop,
     testPrompt,
@@ -421,6 +423,8 @@ function wire(ctx) {
   ctx.screen.setAgentEnabled = (name, enabled, member) => setAgentEnabled(ctx, name, enabled, { member });
   ctx.screen.getSchedule = () => getSchedule(ctx);
   ctx.screen.saveSchedule = (body) => saveSchedule(ctx, body);
+  ctx.screen.getQueue = () => getQueue(ctx);
+  ctx.screen.saveQueue = (body) => saveQueue(ctx, body);
 }
 
 // The screen's header: the full root path, the active discussion (active: its folder, under the
@@ -850,6 +854,7 @@ export async function start(ctx) {
   watchMonitor(ctx);
   ctx.refreshQuota();
   startScheduler(ctx);
+  startQueueWatcher(ctx);
   ctx.code = { ...await codeInfo(), startedAt: ctx.screen.startedAt };
   if (ctx.replica) { ctx.project = await codeInfo(ctx.cwd); await pushReplica(ctx); }
   showHeader(ctx);
@@ -889,6 +894,7 @@ export async function reloaded(ctx) {
   ctx.refreshQuota = () => refreshQuota(ctx).catch(() => {});
   watchMonitor(ctx);
   startScheduler(ctx);
+  startQueueWatcher(ctx);
   log(ctx, '_(code reloaded)_\n\n');
   // A relay whose worker result can't come back any more: pause visibly rather than send again.
   const run = ctx.autoDev;
@@ -910,6 +916,7 @@ export function ended(ctx, restarting = false) {
   if (ctx.replicaOwner && ctx.replica) ctx.replicate.stopPeers(ctx.replica); // its other discussions close with it (Quit room)
   clearInterval(ctx.quotaTimer);
   stopSchedulerIfLast(ctx);
+  stopQueueWatcherIfLast(ctx);
   if (!restarting) showHeader(ctx);
   return ctx.docs.endAll(ctx.screen, { type: restarting ? 'restarting' : 'ended' });
 }
@@ -1749,7 +1756,7 @@ const boards = boardsModule.createBoards({
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
@@ -1848,5 +1855,63 @@ function stopSchedulerIfLast(ctx) {
   if (!siblings(ctx).some((c) => c !== ctx && !c.stopped)) {
     clearInterval(shop.schedulerTimer);
     shop.schedulerTimer = null;
+  }
+}
+
+const queueContexts = new WeakMap();
+function queueRoom(ctx) {
+  const room = { root: ctx.cwd, queueStateFile: ctx.queueStateFile };
+  queueContexts.set(room, ctx);
+  return room;
+}
+const ctxForQueueRoom = (room) => queueContexts.get(room);
+async function sendQueuedText(targetCtx, job) {
+  if (typeof targetCtx.queueSend === 'function') return targetCtx.queueSend(targetCtx, job);
+  if (job.kind === 'workbench') {
+    const err = await sendWorkbenchInstruction(targetCtx, job.body, undefined, { strict: true });
+    if (typeof err === 'string') throw new Error(err);
+    return;
+  }
+  if (targetCtx.stopped || targetCtx.input?.closed) throw new Error('This board is no longer accepting messages.');
+  if (targetCtx.board && shopOf(targetCtx).closing?.has(targetCtx.board.name)) throw new Error('This board is closing.');
+  const to = /^@(\w[\w-]*)/.exec(job.body)?.[1].toLowerCase();
+  if (to && !targetCtx.room?.agents?.some((a) => a.name.toLowerCase() === to)) {
+    throw new Error(`Unknown agent @${to}.`);
+  }
+  const sayFn = targetCtx.screen?.say ?? targetCtx.say;
+  if (typeof sayFn !== 'function') throw new Error('This board cannot accept messages.');
+  const warning = await sayFn(job.body, false, job.kind === 'research' ? job.researchKind : undefined);
+  if (typeof warning === 'string') throw new Error(warning);
+}
+const jobQueue = queueModule.createQueue({
+  boardKinds,
+  boards: {
+    roomType: (room) => readRoomType(ctxForQueueRoom(room).cwd),
+    startQueueJob: (room, req) => startQueueBoard(ctxForQueueRoom(room), { ...req, sendToBoard: sendQueuedText }),
+  },
+  notify: {
+    onChange(room) {
+      const ctx = ctxForQueueRoom(room);
+      for (const c of siblings(ctx)) if (!c.stopped && c.screen) toScreen(c, { type: 'queue' });
+    },
+  },
+  startingFor: (room) => (shopOf(ctxForQueueRoom(room)).queueStarting ??= new Set()),
+});
+export const queueStateFile = (ctx) => jobQueue.queueStateFile(queueRoom(ctx));
+export const getQueue = (ctx) => jobQueue.getQueue(queueRoom(ctx));
+export const saveQueue = (ctx, body) => jobQueue.saveQueue(queueRoom(ctx), body);
+function startQueueWatcher(ctx) {
+  const shop = shopOf(ctx);
+  shop.stopQueueWatcher?.();
+  const room = queueRoom(ctx);
+  jobQueue.ensureWatcher(room);
+  shop.stopQueueWatcher = () => jobQueue.stopWatcher(room);
+}
+function stopQueueWatcherIfLast(ctx) {
+  const shop = ctx.shop;
+  if (!shop?.stopQueueWatcher) return;
+  if (!siblings(ctx).some((c) => c !== ctx && !c.stopped)) {
+    shop.stopQueueWatcher();
+    shop.stopQueueWatcher = null;
   }
 }
