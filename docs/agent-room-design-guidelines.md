@@ -24,6 +24,10 @@ Everything else in agent-room (boards, summaries, the worker) serves that loop.
 - **Explainable on its own.** A reader should understand a domain through what it promises, then
   open it to see how it keeps that promise. A part that can't be explained on its own is a signal to
   consider dividing it; the maps below make such parts visible.
+- **One story per piece.** Give each piece (file, class, function) a responsibility you can explain
+  in one sentence — the same "one story" test that guides the maps below. Keep the decisions needed
+  to understand that responsibility together. Split where a name can stand for a clear promise. If
+  readers have to follow the call just to understand the caller, keep the pieces together.
 
 ## 3. How the code is mapped
 
