@@ -569,6 +569,57 @@ test('pushMergedOnClose: pushes each merge\'s own targetBranch after switching r
   assert.equal(left.merges[0].targetBranch, 'release');
 });
 
+test('pushMergedOnClose: verifies via ls-remote when no local tracking ref exists, and keeps record on unverified fallback', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-12-no-tracking' });
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-notrack-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  // Remove fetch refspec so git push never creates refs/remotes/origin/main locally.
+  f.git(f.root, 'config', '--unset-all', 'remote.origin.fetch');
+
+  const place = await workerPlace(f.root, f.name);
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(place.path, 'v1.txt'), 'v1\n');
+  f.git(place.path, 'add', 'v1.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] v1`);
+  await f.actions.recordTested(f.handle, place, `Tested: ${f.git(place.path, 'rev-parse', 'HEAD')} with main ${f.git(f.root, 'rev-parse', 'HEAD')}: tests passed`, f.name, 'W');
+  await f.actions.mergeLane(f.handle, f.name, null, { skipSnapshot: true });
+
+  // 1. Verified via ls-remote (no refs/remotes/origin/main exists locally).
+  const verified = await f.actions.pushMergedOnClose(f.handle, f.name);
+  assert.equal(verified.ok, true);
+  assert.equal(verified.skipped, false);
+  assert.equal(verified.target, 'origin/main');
+  assert.equal(verified.line, 'Room branch `main` pushed to `origin/main`.');
+  assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
+  assert.equal(f.mergedStore.has(f.name), false, 'confirmed via ls-remote and cleared');
+  assert.throws(() => f.git(f.root, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}'));
+
+  // 2. Unverified fallback when ls-remote fails after push succeeds -> keeps record and reports plainly.
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(place.path, 'v2.txt'), 'v2\n');
+  f.git(place.path, 'add', 'v2.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] v2`);
+  await f.actions.recordTested(f.handle, place, `Tested: ${f.git(place.path, 'rev-parse', 'HEAD')} with main ${f.git(f.root, 'rev-parse', 'HEAD')}: tests passed`, f.name, 'W');
+  await f.actions.mergeLane(f.handle, f.name, null, { skipSnapshot: true });
+  const merge2Sha = f.git(f.root, 'rev-parse', 'main');
+
+  const unverified = await f.actions.pushMergedOnClose(f.handle, f.name, {
+    _afterPush: () => {
+      // Remove the bare remote right after push so ls-remote fails.
+      rmSync(bare, { recursive: true, force: true });
+    },
+  });
+  assert.equal(unverified.ok, false);
+  assert.match(unverified.reason, new RegExp(`pushed main to origin/main, but publication of ${merge2Sha.slice(0, 7)} could not be verified`));
+  assert.match(unverified.line, new RegExp(`Room branch \`main\` pushed to \`origin/main\`, but publication of \`${merge2Sha.slice(0, 7)}\` could not be verified`));
+  assert.ok(f.notifications.some((n) => n.error && n.text.includes(`Pushed main to origin/main, but publication of ${merge2Sha.slice(0, 7)} could not be verified`)));
+  const remaining = f.mergedStore.get(f.name);
+  assert.equal(remaining.merges.length, 1);
+  assert.equal(remaining.merges[0].commit, merge2Sha);
+});
+
 test('gitRaw preserves leading whitespace/trailing delimiters and gitStatus reports merge-tree conflict exit 1', async (t) => {
   const f = makeGitFixture(t, { name: '2026-12-05-git-helpers' });
 

@@ -559,16 +559,24 @@ export async function mergePreview(place, main) {
   return { line: `${advice}: it could not be computed (${r.err || `git exited with ${r.code}`}).`, brief: 'merge preview failed' };
 }
 
+const NON_INTERACTIVE_GIT_ENV = () => ({
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_SSH_COMMAND: 'ssh -o BatchMode=yes',
+});
+
 // Resolves where `pushBranch` would push `branch`: its configured upstream or `origin`, or null.
 export async function pushDestination(top, branch) {
   let remote = await git(top, 'config', '--get', `branch.${branch}.remote`).catch(() => '');
   let refspec = `refs/heads/${branch}`;
+  let remoteRef = `refs/heads/${branch}`;
   let target;
   let remoteBranch = branch;
   if (remote) {
     const mergeRef = (await git(top, 'config', '--get', `branch.${branch}.merge`).catch(() => '')).replace(/^\+/, '');
     if (mergeRef) {
       refspec = `refs/heads/${branch}:${mergeRef}`;
+      remoteRef = mergeRef.startsWith('refs/') ? mergeRef : `refs/heads/${mergeRef}`;
       remoteBranch = mergeRef.replace(/^refs\/heads\//, '');
       target = `${remote}/${remoteBranch}`;
     } else {
@@ -581,7 +589,28 @@ export async function pushDestination(top, branch) {
   } else {
     return null;
   }
-  return { remote, refspec, target, trackingRef: `refs/remotes/${remote}/${remoteBranch}` };
+  return { remote, refspec, remoteRef, target, trackingRef: `refs/remotes/${remote}/${remoteBranch}` };
+}
+
+// Queries a remote ref's current tip SHA non-interactively (used when no local tracking ref exists).
+async function remoteRefTip(top, remote, remoteRef, { timeoutMs = 60_000 } = {}) {
+  return new Promise((done) => {
+    execFile('git', ['-C', top, 'ls-remote', '--', remote, remoteRef], { maxBuffer: 1 << 22, timeout: timeoutMs, env: NON_INTERACTIVE_GIT_ENV() }, (err, out, errOut) => {
+      if (err) {
+        const reason = err.killed
+          ? `git ls-remote timed out after ${Math.round(timeoutMs / 1000)}s`
+          : String(errOut || err.message).trim().replace(/\s+/g, ' ');
+        return done({ ok: false, sha: null, reason: reason || 'git ls-remote failed' });
+      }
+      const lines = String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+      const match = lines.find((l) => l.split(/\s+/)[1] === remoteRef);
+      const sha = match ? match.split(/\s+/)[0] : null;
+      if (!sha || !/^[0-9a-f]{40,64}$/i.test(sha)) {
+        return done({ ok: false, sha: null, reason: `remote ref ${remoteRef} was not found on ${remote}` });
+      }
+      done({ ok: true, sha, reason: null });
+    });
+  });
 }
 
 // Non-interactive, never-force push of `branch` to its configured upstream or `origin`, with a time limit.
@@ -589,13 +618,8 @@ export async function pushBranch(top, branch, { timeoutMs = 60_000 } = {}) {
   const dest = await pushDestination(top, branch);
   if (!dest) return { ok: false, target: null, reason: 'no remote configured' };
   const { remote, refspec, target } = dest;
-  const env = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_SSH_COMMAND: 'ssh -o BatchMode=yes',
-  };
   return new Promise((done) => {
-    execFile('git', ['-C', top, 'push', remote, refspec], { maxBuffer: 1 << 22, timeout: timeoutMs, env }, (err, _out, errOut) => {
+    execFile('git', ['-C', top, 'push', remote, refspec], { maxBuffer: 1 << 22, timeout: timeoutMs, env: NON_INTERACTIVE_GIT_ENV() }, (err, _out, errOut) => {
       if (!err) return done({ ok: true, target, reason: null });
       const reason = err.killed
         ? `git push timed out after ${Math.round(timeoutMs / 1000)}s`
@@ -694,7 +718,7 @@ async function cleanupMergedOnClose(ctx, name) {
 // Called during Close: groups recorded merges by each merge's own targetBranch, pushes each
 // branch that still has unpublished recorded commits, and removes from the record only the
 // merges confirmed in the pushed/upstream history afterwards. Never blocks Close on failure.
-async function pushMergedOnClose(ctx, name, { pushTimeoutMs } = {}) {
+async function pushMergedOnClose(ctx, name, { pushTimeoutMs, _afterPush = null } = {}) {
   const rec = boards.readMerged?.(ctx, name);
   const merges = Array.isArray(rec?.merges) ? rec.merges : [];
   if (!merges.length) return null;
@@ -776,20 +800,44 @@ async function pushMergedOnClose(ctx, name, { pushTimeoutMs } = {}) {
       continue;
     }
 
+    if (_afterPush) await _afterPush(place, dest);
+
     const hasTrackingAfter = !!dest && await gitOk(place.top, 'rev-parse', '--verify', '-q', `${dest.trackingRef}^{commit}`);
+    let verifyRef = hasTrackingAfter ? dest.trackingRef : null;
+    let verifyError = null;
+    if (!verifyRef) {
+      if (!dest) {
+        verifyError = 'push destination could not be resolved';
+      } else {
+        const tip = await remoteRefTip(place.top, dest.remote, dest.remoteRef, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+        if (!tip.ok) verifyError = tip.reason;
+        else if (!(await gitOk(place.top, 'rev-parse', '--verify', '-q', `${tip.sha}^{commit}`))) {
+          verifyError = `remote tip ${tip.sha.slice(0, 7)} is not present locally`;
+        } else {
+          verifyRef = tip.sha;
+        }
+      }
+    }
+
     const confirmed = [];
     const unconfirmed = [];
-    for (const entry of onBranch) {
-      if (!hasTrackingAfter || await isAncestorOf(entry, dest.trackingRef)) confirmed.push(entry);
-      else unconfirmed.push(entry);
+    if (verifyRef) {
+      for (const entry of onBranch) {
+        const sha = entry.commit || entry.mergeCommit;
+        if (sha && (sha === verifyRef || await isAncestorOf(entry, verifyRef))) confirmed.push(entry);
+        else unconfirmed.push(entry);
+      }
+    } else {
+      unconfirmed.push(...onBranch);
     }
     if (unconfirmed.length) {
       remaining.push(...unconfirmed);
       const shas = unconfirmed.map((e) => (e.commit || e.mergeCommit || 'unknown').slice(0, 7)).join(', ');
-      const reason = `commit ${shas} could not be confirmed on ${pushRes.target}`;
+      const detail = verifyError ? ` (${verifyError})` : '';
+      const reason = `pushed ${branch} to ${pushRes.target}, but publication of ${shas} could not be verified${detail}`;
       fail(branch, pushRes.target, reason,
-        `Recorded merge for ${branch} still needs publishing (${reason}).`,
-        `Recorded merge for \`${branch}\` still needs publishing: ${reason}.`);
+        `Pushed ${branch} to ${pushRes.target}, but publication of ${shas} could not be verified${detail}.`,
+        `Room branch \`${branch}\` pushed to \`${pushRes.target}\`, but publication of \`${shas}\` could not be verified${detail}.`);
     }
     if (confirmed.length) {
       pushed.push({ branch, target: pushRes.target });
