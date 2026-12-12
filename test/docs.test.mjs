@@ -377,6 +377,8 @@ test('POST /__merge and POST /__catchup enforce same-origin and wire preview, co
   const calls = [];
   const s = await serve(fixture(), {
     clients: new Set(), transcript: [],
+    mergePreview: async (name) => { calls.push(['merge-preview', name]); return { ok: true, preview: { name, snapshot: 'mo1' } }; },
+    mergeLane: async (name, snap) => { calls.push(['merge-only', name, snap]); return snap === 'mo1' ? { ok: true } : { changed: true, preview: { name, snapshot: 'mo2' } }; },
     mergePreviewClose: async (name) => { calls.push(['preview', name]); return { ok: true, preview: { name, snapshot: 'ms1' } }; },
     closeAndMerge: async (name, snap) => { calls.push(['merge', name, snap]); return snap === 'ms1' ? { ok: true } : { changed: true, preview: { name, snapshot: 'ms2' } }; },
     catchUpMerge: async (name) => { calls.push(['catchup', name]); return { ok: true, targetBranch: 'main' }; },
@@ -387,8 +389,15 @@ test('POST /__merge and POST /__catchup enforce same-origin and wire preview, co
     assert.equal((await (await postFrom(s, '/__merge', { name: '2026-11-19-a' })).json()).preview.snapshot, 'ms1');
     assert.equal((await (await postFrom(s, '/__merge', { name: '2026-11-19-a', snapshot: 'stale' })).json()).changed, true);
     assert.equal((await (await postFrom(s, '/__merge', { name: '2026-11-19-a', snapshot: 'ms1' })).json()).ok, true);
+    assert.equal((await (await postFrom(s, '/__merge', { name: '2026-11-19-a', keepOpen: true })).json()).preview.snapshot, 'mo1');
+    assert.equal((await (await postFrom(s, '/__merge', { name: '2026-11-19-a', snapshot: 'stale', keepOpen: true })).json()).changed, true);
+    assert.equal((await (await postFrom(s, '/__merge', { name: '2026-11-19-a', snapshot: 'mo1', keepOpen: true })).json()).ok, true);
     assert.equal((await (await postFrom(s, '/__catchup', { name: '2026-11-19-a' })).json()).targetBranch, 'main');
-    assert.deepEqual(calls, [['preview', '2026-11-19-a'], ['merge', '2026-11-19-a', 'stale'], ['merge', '2026-11-19-a', 'ms1'], ['catchup', '2026-11-19-a']]);
+    assert.deepEqual(calls, [
+      ['preview', '2026-11-19-a'], ['merge', '2026-11-19-a', 'stale'], ['merge', '2026-11-19-a', 'ms1'],
+      ['merge-preview', '2026-11-19-a'], ['merge-only', '2026-11-19-a', 'stale'], ['merge-only', '2026-11-19-a', 'mo1'],
+      ['catchup', '2026-11-19-a'],
+    ]);
   } finally { s.close(); }
 });
 

@@ -32,7 +32,7 @@ function Splitter({ id, label, horizontal = false, dividerRef, onStart, onMove, 
 type StatusLine = { text: string; error: boolean };
 type Failure = { agent: string; error: string; time: string; earlier: number };
 type Layout = { stacked: boolean; sideClosed: boolean; left: number | null; top: number | null };
-type BoardDialog = { kind: 'merge'; name: string; preview: MergePreview; changed: boolean; error?: string } | { kind: 'discard'; name: string; preview: DiscardPreview; changed: boolean; error?: string } | { kind: 'catchup'; name: string; target: string; behind: number; message: string; changed: boolean; error?: string };
+type BoardDialog = { kind: 'merge'; keepOpen?: boolean; name: string; preview: MergePreview; changed: boolean; error?: string } | { kind: 'discard'; name: string; preview: DiscardPreview; changed: boolean; error?: string } | { kind: 'catchup'; name: string; target: string; behind: number; message: string; changed: boolean; error?: string };
 type Service = 'providers' | 'instructions' | 'schedule' | 'notes' | 'terminal' | 'office';
 const SERVICES: Record<Service, string> = { providers: 'Providers', instructions: 'Instructions', schedule: 'Schedule', notes: 'My notes', terminal: 'Terminal', office: 'Office' };
 const BOARD_ICONS = new Map<string, { icon: string; label: string }>([
@@ -1063,20 +1063,21 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const actionReply = async <T,>(path: '__merge' | '__discard' | '__catchup', body: BoardActionRequest): Promise<T> => {
     const response = await post(path, body); if (!response.ok) throw new Error(await response.text()); return await response.json() as T;
   };
-  const mergeResult = (name: string, result: MergeReply, changed: boolean) => {
+  const mergeResult = (name: string, result: MergeReply, changed: boolean, keepOpen = false) => {
     if ('catchUp' in result && result.catchUp) setBoardDialog({ kind: 'catchup', name, target: result.targetBranch, behind: result.behind, message: result.message, changed });
-    else if ('preview' in result) setBoardDialog({ kind: 'merge', name, preview: result.preview, changed });
+    else if ('preview' in result) setBoardDialog({ kind: 'merge', keepOpen, name, preview: result.preview, changed });
     else setBoardDialog(null);
   };
   const catchUp = async (name: string) => {
-    try { const result = await actionReply<CatchUpReply>('__catchup', { name }); addStatus(`Queued catch-up with ${result.targetBranch} for ${name}. Review the report, then click Close and Merge again.`); }
+    try { const result = await actionReply<CatchUpReply>('__catchup', { name }); addStatus(`Queued catch-up with ${result.targetBranch} for ${name}. Review the report, then click Merge or Merge and Close again.`); }
     catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); refreshWorker(); }
   };
-  const startBoardAction = async (kind: 'merge' | 'discard', name: string) => {
+  const startBoardAction = async (kind: 'merge' | 'merge-only' | 'discard', name: string) => {
     if (actionsMenu.current) actionsMenu.current.open = false; setRowMenu(null);
-    if (kind === 'merge' && workerInfo?.mergeable?.[name]?.catchUp) { await catchUp(name); return; }
+    if ((kind === 'merge' || kind === 'merge-only') && workerInfo?.mergeable?.[name]?.catchUp) { await catchUp(name); return; }
     try {
-      if (kind === 'merge') mergeResult(name, await actionReply<MergeReply>('__merge', { name }), false);
+      if (kind === 'merge') mergeResult(name, await actionReply<MergeReply>('__merge', { name }), false, false);
+      else if (kind === 'merge-only') mergeResult(name, await actionReply<MergeReply>('__merge', { name, keepOpen: true }), false, true);
       else { const result = await actionReply<DiscardReply>('__discard', { name }); if ('preview' in result) setBoardDialog({ kind, name, preview: result.preview, changed: false }); }
     } catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); refreshWorker(); }
   };
@@ -1087,8 +1088,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       if (dialog.kind === 'catchup') {
         setBoardDialog(null); await catchUp(dialog.name);
       } else if (dialog.kind === 'merge') {
-        const result = await actionReply<MergeReply>('__merge', { name: dialog.name, snapshot: dialog.preview.snapshot });
-        mergeResult(dialog.name, result, true);
+        const body: BoardActionRequest = dialog.keepOpen ? { name: dialog.name, snapshot: dialog.preview.snapshot, keepOpen: true } : { name: dialog.name, snapshot: dialog.preview.snapshot };
+        const result = await actionReply<MergeReply>('__merge', body);
+        mergeResult(dialog.name, result, true, !!dialog.keepOpen);
       } else {
         const result = await actionReply<DiscardReply>('__discard', { name: dialog.name, snapshot: dialog.preview.snapshot });
         if ('preview' in result && result.changed) setBoardDialog({ kind: 'discard', name: dialog.name, preview: result.preview, changed: true }); else setBoardDialog(null);
@@ -1510,9 +1512,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const mergeControls = (name: string) => {
     const info = workerInfo?.mergeable?.[name], discardable = workerInfo?.discardable?.includes(name);
     const target = info?.targetBranch;
-    const text = info?.catchUp ? 'Catch up with ' + target : 'Close and Merge';
-    const tip = info?.catchUp ? `Ask the worker to merge ${target} into worker/${name} and run tests; nothing merges into ${target} automatically.` : info?.canMerge ? `Merge worker/${name} into ${target}, remove the worktree and branch, and close.` : info?.disabledReason || 'Cannot Close and Merge yet.';
-    return <>{info && <button type="button" disabled={!info.catchUp && !info.canMerge} title={tip} onClick={() => void startBoardAction('merge', name)}>{text}</button>}{discardable && <button type="button" title="Close this sprint and discard its worker worktree and branch (asks to confirm with a list of what will be lost)." onClick={() => void startBoardAction('discard', name)}>Close and Discard</button>}</>;
+    const catchUpTip = `Ask the worker to merge ${target} into worker/${name} and run tests; nothing merges into ${target} automatically.`;
+    const mergeOnlyTip = info?.canMerge ? `Merge worker/${name} into ${target}, keeping the board, worktree, branch and worker session open (nothing is pushed).` : info?.disabledReason || 'Cannot Merge yet.';
+    const closeMergeTip = info?.canMerge ? `Merge worker/${name} into ${target}, remove the worktree and branch, close, and push ${target}.` : info?.disabledReason || 'Cannot Merge and Close yet.';
+    return <>{info && (info.catchUp
+      ? <button type="button" title={catchUpTip} onClick={() => void startBoardAction('merge', name)}>{'Catch up with ' + target}</button>
+      : <><button type="button" disabled={!info.canMerge} title={mergeOnlyTip} onClick={() => void startBoardAction('merge-only', name)}>Merge</button><button type="button" disabled={!info.canMerge} title={closeMergeTip} onClick={() => void startBoardAction('merge', name)}>Merge and Close</button></>
+    )}{discardable && <button type="button" title="Close this sprint and discard its worker worktree and branch (asks to confirm with a list of what will be lost)." onClick={() => void startBoardAction('discard', name)}>Close and Discard</button>}</>;
   };
   const boardRow = (name: string, path: string, brainstorm: boolean, archived = false, ordering?: { kind: OrderKind; names: string[] }) => {
     const current = room?.active === path, open = room?.open?.find((entry) => entry.active === path && !entry.current);
@@ -1718,13 +1724,24 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </RoomZones>
     {busy && <div id="busy" aria-label="Busy" data-state={busy}><span hidden>{busy === 'on' ? 'Working…' : 'Action failed'}</span></div>}
     </header>
-    {boardDialog && <dialog ref={dialogElement} aria-label={boardDialog.kind === 'merge' ? boardDialog.preview.title : boardDialog.kind === 'discard' ? `Close and Discard ${boardDialog.name}?` : `Catch up with ${boardDialog.target}?`} className="board-dialog discard-dialog" onCancel={(event) => { event.preventDefault(); if (!dialogBusy) setBoardDialog(null); }}>
-      <h3>{boardDialog.kind === 'merge' ? boardDialog.preview.title : boardDialog.kind === 'discard' ? `Close and Discard ${boardDialog.name}?` : `Catch up with ${boardDialog.target}?`}</h3>
+    {boardDialog && (() => {
+      const dialogTitle = boardDialog.kind === 'merge'
+        ? (boardDialog.keepOpen ? boardDialog.preview.title : `Merge and Close: merge ${boardDialog.preview.branch} into ${boardDialog.preview.targetBranch}`)
+        : boardDialog.kind === 'discard' ? `Close and Discard ${boardDialog.name}?` : `Catch up with ${boardDialog.target}?`;
+      const confirmLabel = boardDialog.kind === 'merge'
+        ? (boardDialog.keepOpen ? 'Confirm ' + boardDialog.preview.title : 'Confirm Merge and Close')
+        : boardDialog.kind === 'discard' ? 'Confirm Close and Discard' : 'Catch up with ' + boardDialog.target;
+      return <dialog ref={dialogElement} aria-label={dialogTitle} className="board-dialog discard-dialog" onCancel={(event) => { event.preventDefault(); if (!dialogBusy) setBoardDialog(null); }}>
+      <h3>{dialogTitle}</h3>
       {boardDialog.changed && <p className="discard-warn">{boardDialog.kind === 'merge' ? 'The room branch or worktree changed since your first click. Review the updated preview below and confirm again.' : boardDialog.kind === 'discard' ? 'The worktree or branch changed since your first click. Review the updated list below and confirm again.' : 'The target or readiness changed. Review the updated information and confirm again.'}</p>}
       {boardDialog.kind === 'catchup' ? <p>{boardDialog.message}</p> : boardDialog.kind === 'merge' ? <>
         <p>Worktree: {boardDialog.preview.path}</p>
-        <p>After merging, the worktree and branch will be removed and the sprint closed.</p>
-        {!!boardDialog.preview.untracked?.length && <p>Untracked files in the worktree will be deleted for good: {boardDialog.preview.untracked.join(', ')}</p>}
+        {boardDialog.keepOpen
+          ? <p>The board, worktree, branch and worker session stay open; nothing is pushed.</p>
+          : <>
+              <p>After merging, the worktree and branch will be removed, the sprint closed, and {boardDialog.preview.targetBranch} pushed{boardDialog.preview.pushTarget ? ` to ${boardDialog.preview.pushTarget}` : ' (no remote configured)'}.</p>
+              {!!boardDialog.preview.untracked?.length && <p>Untracked files in the worktree will be deleted for good: {boardDialog.preview.untracked.join(', ')}</p>}
+            </>}
         {boardDialog.preview.activeNotice && <p>{boardDialog.preview.activeNotice}</p>}
         <h4>Commits to merge ({boardDialog.preview.commits.length})</h4>{boardDialog.preview.commits.length ? <ul>{boardDialog.preview.commits.map((commit, index) => <li key={index}>{commit.hash} {commit.subject}</li>)}</ul> : <p>None.</p>}
       </> : <>
@@ -1734,8 +1751,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       </>}
       {boardDialog.kind !== 'catchup' && <details><summary>Snapshot</summary><code>{boardDialog.preview.snapshot}</code></details>}
       {boardDialog.error && <p role="alert">{boardDialog.error}</p>}
-      <button type="button" disabled={dialogBusy} onClick={() => setBoardDialog(null)}>Cancel</button> <button type="button" disabled={dialogBusy} onClick={() => void confirmBoardAction()}>{boardDialog.kind === 'merge' ? 'Confirm ' + boardDialog.preview.title : boardDialog.kind === 'discard' ? 'Confirm Close and Discard' : 'Catch up with ' + boardDialog.target}</button>
-    </dialog>}
+      <button type="button" disabled={dialogBusy} onClick={() => setBoardDialog(null)}>Cancel</button> <button type="button" disabled={dialogBusy} onClick={() => void confirmBoardAction()}>{confirmLabel}</button>
+    </dialog>; })()}
     <nav id="control-bar" aria-label="Services">
       <div id="server-head" ref={setServerSlot} />
       <button type="button" className="ctrl-btn" id="ctrl-boards" aria-pressed={service === null} title="Boards and conversation" onClick={() => { if (service) openService(null); else if (boardsClosed) { setBoardsClosed(false); refreshWorker(); try { localStorage.setItem('agent-room:list-collapsed', '0'); } catch {} } }}><span className="ctrl-ico">💬</span> <span className="ctrl-lbl">Boards</span></button>

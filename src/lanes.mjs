@@ -559,16 +559,26 @@ export async function mergePreview(place, main) {
   return { line: `${advice}: it could not be computed (${r.err || `git exited with ${r.code}`}).`, brief: 'merge preview failed' };
 }
 
-// Non-interactive, never-force push of `branch` to its configured upstream or `origin`, with a time limit.
-export async function pushBranch(top, branch, { timeoutMs = 60_000 } = {}) {
+const NON_INTERACTIVE_GIT_ENV = () => ({
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_SSH_COMMAND: 'ssh -o BatchMode=yes',
+});
+
+// Resolves where `pushBranch` would push `branch`: its configured upstream or `origin`, or null.
+export async function pushDestination(top, branch) {
   let remote = await git(top, 'config', '--get', `branch.${branch}.remote`).catch(() => '');
   let refspec = `refs/heads/${branch}`;
+  let remoteRef = `refs/heads/${branch}`;
   let target;
+  let remoteBranch = branch;
   if (remote) {
     const mergeRef = (await git(top, 'config', '--get', `branch.${branch}.merge`).catch(() => '')).replace(/^\+/, '');
     if (mergeRef) {
       refspec = `refs/heads/${branch}:${mergeRef}`;
-      target = `${remote}/${mergeRef.replace(/^refs\/heads\//, '')}`;
+      remoteRef = mergeRef.startsWith('refs/') ? mergeRef : `refs/heads/${mergeRef}`;
+      remoteBranch = mergeRef.replace(/^refs\/heads\//, '');
+      target = `${remote}/${remoteBranch}`;
     } else {
       target = `${remote}/${branch}`;
     }
@@ -577,15 +587,39 @@ export async function pushBranch(top, branch, { timeoutMs = 60_000 } = {}) {
     refspec = `refs/heads/${branch}:refs/heads/${branch}`;
     target = `origin/${branch}`;
   } else {
-    return { ok: false, target: null, reason: 'no remote configured' };
+    return null;
   }
-  const env = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_SSH_COMMAND: 'ssh -o BatchMode=yes',
-  };
+  return { remote, refspec, remoteRef, target, trackingRef: `refs/remotes/${remote}/${remoteBranch}` };
+}
+
+// Queries a remote ref's current tip SHA non-interactively (used when no local tracking ref exists).
+async function remoteRefTip(top, remote, remoteRef, { timeoutMs = 60_000 } = {}) {
   return new Promise((done) => {
-    execFile('git', ['-C', top, 'push', remote, refspec], { maxBuffer: 1 << 22, timeout: timeoutMs, env }, (err, _out, errOut) => {
+    execFile('git', ['-C', top, 'ls-remote', '--', remote, remoteRef], { maxBuffer: 1 << 22, timeout: timeoutMs, env: NON_INTERACTIVE_GIT_ENV() }, (err, out, errOut) => {
+      if (err) {
+        const reason = err.killed
+          ? `git ls-remote timed out after ${Math.round(timeoutMs / 1000)}s`
+          : String(errOut || err.message).trim().replace(/\s+/g, ' ');
+        return done({ ok: false, sha: null, reason: reason || 'git ls-remote failed' });
+      }
+      const lines = String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+      const match = lines.find((l) => l.split(/\s+/)[1] === remoteRef);
+      const sha = match ? match.split(/\s+/)[0] : null;
+      if (!sha || !/^[0-9a-f]{40,64}$/i.test(sha)) {
+        return done({ ok: false, sha: null, reason: `remote ref ${remoteRef} was not found on ${remote}` });
+      }
+      done({ ok: true, sha, reason: null });
+    });
+  });
+}
+
+// Non-interactive, never-force push of `branch` to its configured upstream or `origin`, with a time limit.
+export async function pushBranch(top, branch, { timeoutMs = 60_000 } = {}) {
+  const dest = await pushDestination(top, branch);
+  if (!dest) return { ok: false, target: null, reason: 'no remote configured' };
+  const { remote, refspec, target } = dest;
+  return new Promise((done) => {
+    execFile('git', ['-C', top, 'push', remote, refspec], { maxBuffer: 1 << 22, timeout: timeoutMs, env: NON_INTERACTIVE_GIT_ENV() }, (err, _out, errOut) => {
       if (!err) return done({ ok: true, target, reason: null });
       const reason = err.killed
         ? `git push timed out after ${Math.round(timeoutMs / 1000)}s`
@@ -681,6 +715,153 @@ async function cleanupMergedOnClose(ctx, name) {
   }
 }
 
+// Called during Close: groups recorded merges by each merge's own targetBranch, pushes each
+// branch that still has unpublished recorded commits, and removes from the record only the
+// merges confirmed in the pushed/upstream history afterwards. Never blocks Close on failure.
+async function pushMergedOnClose(ctx, name, { pushTimeoutMs, _afterPush = null } = {}) {
+  const rec = boards.readMerged?.(ctx, name);
+  const merges = Array.isArray(rec?.merges) ? rec.merges : [];
+  if (!merges.length) return null;
+  const place = await placeFor(ctx, null);
+  if (place.disabled) return null;
+
+  const isAncestorOf = async (entry, ref) => {
+    const sha = entry.commit || entry.mergeCommit;
+    return !!sha && await gitOk(place.top, 'merge-base', '--is-ancestor', sha, ref);
+  };
+
+  const byBranch = new Map();
+  const remaining = [];
+  const pushed = [];
+  const failures = [];
+  const lines = [];
+  const fail = (branch, target, reason, noticeText, statementLine) => {
+    failures.push({ branch, target, reason });
+    workshop.notify(ctx, noticeText, true);
+    lines.push(statementLine);
+  };
+
+  for (const entry of merges) {
+    const branch = typeof entry?.targetBranch === 'string' && entry.targetBranch.trim() ? entry.targetBranch.trim() : null;
+    if (!branch) {
+      remaining.push(entry);
+      const sha = (entry?.commit || entry?.mergeCommit || 'unknown').slice(0, 7);
+      const reason = 'no target branch was recorded';
+      fail(null, null, reason, `Recorded merge ${sha} still needs publishing (${reason}).`, `Recorded merge \`${sha}\` still needs publishing: ${reason}.`);
+      continue;
+    }
+    if (!byBranch.has(branch)) byBranch.set(branch, []);
+    byBranch.get(branch).push(entry);
+  }
+
+  for (const [branch, entries] of byBranch) {
+    const dest = await pushDestination(place.top, branch);
+    const hasTrackingRef = !!dest && await gitOk(place.top, 'rev-parse', '--verify', '-q', `${dest.trackingRef}^{commit}`);
+    const unpublished = [];
+    for (const entry of entries) {
+      if (hasTrackingRef && await isAncestorOf(entry, dest.trackingRef)) continue;
+      unpublished.push(entry);
+    }
+    if (!unpublished.length) continue;
+
+    const branchRef = `refs/heads/${branch}`;
+    const branchExists = await gitOk(place.top, 'rev-parse', '--verify', '-q', `${branchRef}^{commit}`);
+    if (!branchExists) {
+      remaining.push(...unpublished);
+      const reason = `branch ${branch} no longer exists locally`;
+      fail(branch, dest?.target ?? null, reason,
+        `Recorded merge for ${branch} still needs publishing (${reason}).`,
+        `Recorded merge for \`${branch}\` still needs publishing: ${reason}.`);
+      continue;
+    }
+
+    const onBranch = [];
+    const missingFromBranch = [];
+    for (const entry of unpublished) {
+      if (await isAncestorOf(entry, branchRef)) onBranch.push(entry);
+      else missingFromBranch.push(entry);
+    }
+    if (missingFromBranch.length) {
+      remaining.push(...missingFromBranch);
+      const shas = missingFromBranch.map((e) => (e.commit || e.mergeCommit || 'unknown').slice(0, 7)).join(', ');
+      const reason = `commit ${shas} is no longer on ${branch}`;
+      fail(branch, dest?.target ?? null, reason,
+        `Recorded merge for ${branch} still needs publishing (${reason}).`,
+        `Recorded merge for \`${branch}\` still needs publishing: ${reason}.`);
+    }
+    if (!onBranch.length) continue;
+
+    const pushRes = await pushBranch(place.top, branch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+    if (!pushRes.ok) {
+      remaining.push(...onBranch);
+      fail(branch, pushRes.target, pushRes.reason,
+        `Room branch ${branch} still needs pushing (${pushRes.reason}).`,
+        `Room branch \`${branch}\` still needs pushing: ${pushRes.reason}.`);
+      continue;
+    }
+
+    if (_afterPush) await _afterPush(place, dest);
+
+    const hasTrackingAfter = !!dest && await gitOk(place.top, 'rev-parse', '--verify', '-q', `${dest.trackingRef}^{commit}`);
+    let verifyRef = hasTrackingAfter ? dest.trackingRef : null;
+    let verifyError = null;
+    if (!verifyRef) {
+      if (!dest) {
+        verifyError = 'push destination could not be resolved';
+      } else {
+        const tip = await remoteRefTip(place.top, dest.remote, dest.remoteRef, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+        if (!tip.ok) verifyError = tip.reason;
+        else if (!(await gitOk(place.top, 'rev-parse', '--verify', '-q', `${tip.sha}^{commit}`))) {
+          verifyError = `remote tip ${tip.sha.slice(0, 7)} is not present locally`;
+        } else {
+          verifyRef = tip.sha;
+        }
+      }
+    }
+
+    const confirmed = [];
+    const unconfirmed = [];
+    if (verifyRef) {
+      for (const entry of onBranch) {
+        const sha = entry.commit || entry.mergeCommit;
+        if (sha && (sha === verifyRef || await isAncestorOf(entry, verifyRef))) confirmed.push(entry);
+        else unconfirmed.push(entry);
+      }
+    } else {
+      unconfirmed.push(...onBranch);
+    }
+    if (unconfirmed.length) {
+      remaining.push(...unconfirmed);
+      const shas = unconfirmed.map((e) => (e.commit || e.mergeCommit || 'unknown').slice(0, 7)).join(', ');
+      const detail = verifyError ? ` (${verifyError})` : '';
+      const reason = `pushed ${branch} to ${pushRes.target}, but publication of ${shas} could not be verified${detail}`;
+      fail(branch, pushRes.target, reason,
+        `Pushed ${branch} to ${pushRes.target}, but publication of ${shas} could not be verified${detail}.`,
+        `Room branch \`${branch}\` pushed to \`${pushRes.target}\`, but publication of \`${shas}\` could not be verified${detail}.`);
+    }
+    if (confirmed.length) {
+      pushed.push({ branch, target: pushRes.target });
+      workshop.notify(ctx, `Pushed ${branch} to ${pushRes.target}.`);
+      lines.push(`Room branch \`${branch}\` pushed to \`${pushRes.target}\`.`);
+    }
+  }
+
+  if (!remaining.length) boards.clearMerged?.(ctx, name);
+  else if (remaining.length < merges.length) boards.writeMerged?.(ctx, name, remaining);
+
+  const ok = failures.length === 0;
+  const skipped = pushed.length === 0 && failures.length === 0;
+  return {
+    ok,
+    skipped,
+    ...(skipped && { alreadyUpstream: true }),
+    branch: pushed[0]?.branch ?? failures[0]?.branch ?? [...byBranch.keys()][0] ?? null,
+    target: pushed[0]?.target ?? failures[0]?.target ?? null,
+    ...(failures[0] && { reason: failures[0].reason }),
+    line: lines.length ? lines.join('\n\n') : null,
+  };
+}
+
 
 // ── Close and Discard ─────────────────────────────────────────────────
 // Two-click confirmation: first click previews everything that would be lost (commits not in main,
@@ -736,7 +917,7 @@ function parseStatusZ(raw) {
   }
   return { tracked, untracked };
 }
-// Shared snapshot collector for Close and Discard (Step 3) and Close and Merge (Step 4):
+// Shared snapshot collector for Close and Discard and Merge / Merge and Close:
 // snapshots the branch tip, tracked diff/status, content hashes for tracked/untracked files,
 // and metadata (count, size, mtime) for ignored files summarised by top-level folder.
 async function collectWorktreeSnapshot(place, branchHead, worktreeExists, { includeIgnored = true } = {}) {
@@ -942,11 +1123,13 @@ async function closeAndDiscard(ctx, name, snapshot) {
   }
 }
 
-// ── Close and Merge ───────────────────────────────────────────────────
+// ── Merge & Merge and Close ───────────────────────────────────────────
 // Reuses Step 3's snapshot and step-by-step failure report. Checks all merge prerequisites
 // (greyed-out reasons), offers Catch up with <branch> when the target branch has moved,
-// runs one merge at a time with best-effort abort on conflict, then removes the worktree,
-// deletes the branch with `git branch -d`, clears hold/session, and closes.
+// runs one merge at a time under the room-wide lock with best-effort abort on conflict, and
+// records the merge on the board. Merge stops there (keeping board, worktree, branch and
+// worker session open, without pushing); Merge and Close then removes the worktree, deletes
+// the branch with `git branch -d`, clears hold/session, pushes the room branch, and closes.
 async function mergeReadiness(ctx, place) {
   const name = place.lane;
   const [roomBranch, roomHead, roomGitDir] = await Promise.all([
@@ -1038,13 +1221,13 @@ async function activeWorkNotice(ctx, name, place, targetBranch) {
   return sentences.length ? sentences.join(' ') : null;
 }
 
-async function inspectCloseMerge(ctx, name, { selfLock = null } = {}) {
+async function inspectMerge(ctx, name, { selfLock = null, actionLabel = 'Merge and Close', includePushTarget = false } = {}) {
   const d = boards.resolveSprint(ctx, name);
   if (!d) throw new Error(`No sprint "${name}".`);
   if (workshop.isBoardClosing(ctx, d.name)) throw new Error(`${d.name} is already closing.`);
   if (boards.isClosed(ctx, d.name)) throw new Error(`${d.name} is already closed.`);
   const activeLock = workshop.currentCloseLock(ctx);
-  if (activeLock && activeLock !== selfLock) throw new Error(`Cannot Close and Merge ${d.name}: ${activeLock} is already in progress in this room.`);
+  if (activeLock && activeLock !== selfLock) throw new Error(`Cannot ${actionLabel} ${d.name}: ${activeLock} is already in progress in this room.`);
   const place = await placeFor(ctx, d.name);
   if (place.disabled) throw new Error(place.disabled);
   const state = await mergeReadiness(ctx, place);
@@ -1055,18 +1238,19 @@ async function inspectCloseMerge(ctx, name, { selfLock = null } = {}) {
       message: `${state.targetBranch} has moved (${place.branch} lacks ${plural(state.behind, 'commit')} of ${state.targetBranch}). Catch up with ${state.targetBranch} first; nothing was merged.`,
     };
   }
-  if (!state.canMerge) throw new Error(`Cannot Close and Merge ${d.name}: ${state.disabledReason}`);
+  if (!state.canMerge) throw new Error(`Cannot ${actionLabel} ${d.name}: ${state.disabledReason}`);
 
-  const [logOut, worktreeSnap, activeNotice] = await Promise.all([
+  const [logOut, worktreeSnap, activeNotice, dest] = await Promise.all([
     git(place.top, 'log', '--format=%h%x1f%s', `${state.roomHead}..${state.branchHead}`),
     collectWorktreeSnapshot(place, state.branchHead, state.worktreeExists, { includeIgnored: false }),
     activeWorkNotice(ctx, d.name, place, state.targetBranch),
+    includePushTarget ? pushDestination(place.top, state.targetBranch) : Promise.resolve(null),
   ]);
   const commits = logOut ? logOut.split('\n').filter(Boolean).map((l) => {
     const [hash, ...rest] = l.split('\x1f');
     return { hash, subject: rest.join('\x1f') };
   }) : [];
-  // activeNotice and gitignored files are intentionally excluded from the Close and Merge snapshot.
+  // activeNotice and gitignored files are intentionally excluded from the merge snapshot.
   const mergeSnap = createHash('sha256')
     .update(`target:${state.targetBranch}\nroomHead:${state.roomHead}\nwt:${worktreeSnap.snapshot}\n`)
     .digest('hex');
@@ -1077,14 +1261,21 @@ async function inspectCloseMerge(ctx, name, { selfLock = null } = {}) {
       name: d.name, branch: place.branch, targetBranch: state.targetBranch,
       title: `Merge ${place.branch} into ${state.targetBranch}`,
       path: place.path, commits, untracked: worktreeSnap.untracked,
+      ...(includePushTarget && { pushTarget: dest?.target ?? null }),
       ...(activeNotice && { activeNotice }),
       snapshot: mergeSnap,
     },
   };
 }
 
+async function mergeLanePreview(ctx, name) {
+  const info = await inspectMerge(ctx, name, { actionLabel: 'Merge' });
+  if (info.catchUp) return { catchUp: true, targetBranch: info.state.targetBranch, behind: info.state.behind, message: info.message };
+  return { ok: true, preview: info.preview };
+}
+
 async function closeMergePreview(ctx, name) {
-  const info = await inspectCloseMerge(ctx, name);
+  const info = await inspectMerge(ctx, name, { actionLabel: 'Merge and Close', includePushTarget: true });
   if (info.catchUp) return { catchUp: true, targetBranch: info.state.targetBranch, behind: info.state.behind, message: info.message };
   return { ok: true, preview: info.preview };
 }
@@ -1108,12 +1299,16 @@ async function catchUpWithBranch(ctx, name, { onDone = null } = {}) {
   return { ok: true, targetBranch: target };
 }
 
-async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSnapshot = false, push = false, pushTimeoutMs, expectedBranchHead = null } = {}) {
-  const lockLabel = `Close and Merge for ${name}`;
+// Shared merge core under the room-wide lock: validates readiness, expectedBranchHead and
+// snapshot, runs `git merge --no-ff` with best-effort abort on failure, records the merge on
+// the board (with full SHA), handles a post-merge branch move (partial merge) in one place,
+// and delegates normal post-merge behaviour (stop here vs cleanup/push/close) to `afterMerge`.
+async function runMergeIntoRoom(ctx, name, snapshot, { actionLabel, _beforeMerge = null, _serverSource = SERVER_SOURCE, skipSnapshot = false, expectedBranchHead = null, pushOnPartial = false, pushTimeoutMs, afterMerge }) {
+  const lockLabel = `${actionLabel} for ${name}`;
   const lock = workshop.acquireCloseLock(ctx, lockLabel);
-  if (!lock.ok) throw new Error(`Cannot Close and Merge ${name}: ${lock.holder} is already in progress in this room.`);
+  if (!lock.ok) throw new Error(`Cannot ${actionLabel} ${name}: ${lock.holder} is already in progress in this room.`);
   try {
-    const info = await inspectCloseMerge(ctx, name, { selfLock: lockLabel });
+    const info = await inspectMerge(ctx, name, { selfLock: lockLabel, actionLabel });
     if (expectedBranchHead && info.state.branchHead !== expectedBranchHead) {
       return { branchMoved: true, expected: expectedBranchHead, actual: info.state.branchHead };
     }
@@ -1124,9 +1319,6 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSna
     const { d, place, state } = info;
     const targetBranch = state.targetBranch;
     const roomGitDir = await git(place.top, 'rev-parse', '--absolute-git-dir');
-    const done = [];
-    const failAfterMerge = (step, err, notDone) =>
-      failActionReport(ctx, 'Close and Merge', d.name, step, err, done, notDone, `The merge in ${targetBranch} stays.`);
 
     if (_beforeMerge) await _beforeMerge(place);
 
@@ -1151,25 +1343,32 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSna
       throw new Error(report);
     }
 
-    const mergeCommit = await git(place.top, 'rev-parse', '--short=7', 'HEAD');
-    done.push(`merged ${place.branch} into ${targetBranch} as ${mergeCommit}`);
-    const restart = restartOnlyChanges(place.top, (await git(place.top, 'diff', '--name-only', 'HEAD^1', 'HEAD').catch(() => '')).split('\n').filter(Boolean));
+    const mergeCommitFull = await git(place.top, 'rev-parse', 'HEAD');
+    const mergeCommit = mergeCommitFull.slice(0, 7);
+    const restart = restartOnlyChanges(place.top, (await git(place.top, 'diff', '--name-only', 'HEAD^1', 'HEAD').catch(() => '')).split('\n').filter(Boolean), _serverSource);
+    let recordError = null;
+    try {
+      boards.recordMerged?.(ctx, d.name, { commit: mergeCommitFull, mergeCommit, targetBranch, at: new Date().toISOString() });
+    } catch (err) {
+      recordError = err.message || String(err);
+      workshop.notify(ctx, `✗ Merged ${d.name} into ${targetBranch} as ${mergeCommit}, but could not save the board's merged record (${recordError}): Close may not push ${targetBranch} automatically.`, true);
+    }
 
-    // Re-check the worker branch tip before removing the worktree: if new commits landed after
-    // expectedBranchHead, keep the worktree, branch, and sprint open while still pushing the
-    // approved merge that landed on the room's branch.
+    // Re-check the worker branch tip: if new commits landed after expectedBranchHead, keep the
+    // worktree, branch, and sprint open for a fresh FINISH (shared by Merge and Merge and Close).
     const currentBranchHead = expectedBranchHead
       ? await git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null)
       : null;
     if (expectedBranchHead && currentBranchHead && currentBranchHead !== expectedBranchHead) {
       let pushRes = null;
-      if (push) {
+      if (pushOnPartial) {
         pushRes = await pushBranch(place.top, targetBranch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+        if (pushRes.ok) boards.clearMerged?.(ctx, d.name);
       }
       await refreshWorker(ctx).catch(() => {});
       const pushNote = !pushRes ? '' : pushRes.ok
         ? ` Pushed ${targetBranch} to ${pushRes.target}.`
-        : ` Merged locally; push pending: ${pushRes.reason}`;
+        : ` Room branch ${targetBranch} still needs pushing (${pushRes.reason}).`;
       const reason = `partial merge: approved commit ${expectedBranchHead.slice(0, 7)} merged into ${targetBranch} as ${mergeCommit}, but ${place.branch} moved to ${currentBranchHead.slice(0, 7)}; newer commits remain on ${place.branch} and the worktree, branch, and sprint were left open for a fresh FINISH.${pushNote}`;
       workshop.notify(ctx, `✗ ${reason}`, true);
       if (restart.length) workshop.notify(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
@@ -1183,70 +1382,110 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, skipSna
         targetBranch,
         restart,
         reason,
+        ...(recordError && { recordError }),
         ...(pushRes && { pushed: pushRes.ok, pushTarget: pushRes.target, pushError: pushRes.reason }),
       };
     }
 
-    // 2. Remove worktree.
-    if (state.worktreeExists) {
+    return await afterMerge({ d, place, state, targetBranch, mergeCommit, mergeCommitFull, restart, recordError });
+  } finally {
+    lock.release();
+  }
+}
+
+async function mergeLane(ctx, name, snapshot, { _beforeMerge = null, _serverSource = SERVER_SOURCE, skipSnapshot = false, expectedBranchHead = null } = {}) {
+  return runMergeIntoRoom(ctx, name, snapshot, {
+    actionLabel: 'Merge',
+    _beforeMerge,
+    _serverSource,
+    skipSnapshot,
+    expectedBranchHead,
+    async afterMerge({ d, targetBranch, mergeCommit, restart, recordError }) {
+      await refreshWorker(ctx).catch(() => {});
+      if (!recordError) {
+        workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit}. The board, worktree and branch stay open; nothing was pushed.`);
+      }
+      if (restart.length) workshop.notify(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
+      return { ok: true, mergeCommit, targetBranch, restart, ...(recordError && { recordError }) };
+    },
+  });
+}
+
+async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, _serverSource = SERVER_SOURCE, skipSnapshot = false, push = true, pushTimeoutMs, expectedBranchHead = null } = {}) {
+  return runMergeIntoRoom(ctx, name, snapshot, {
+    actionLabel: 'Merge and Close',
+    _beforeMerge,
+    _serverSource,
+    skipSnapshot,
+    expectedBranchHead,
+    pushOnPartial: push,
+    pushTimeoutMs,
+    async afterMerge({ d, place, state, targetBranch, mergeCommit, restart, recordError }) {
+      const done = [`merged ${place.branch} into ${targetBranch} as ${mergeCommit}`];
+      const failAfterMerge = (step, err, notDone) =>
+        failActionReport(ctx, 'Merge and Close', d.name, step, err, done, notDone, `The merge in ${targetBranch} stays.`);
+
+      // 2. Remove worktree.
+      if (state.worktreeExists) {
+        try {
+          await git(place.top, 'worktree', 'remove', '--force', place.path);
+          done.push(`removed worktree ${place.path}`);
+        } catch (err) {
+          failAfterMerge('remove worktree', err, [
+            `branch ${place.branch} not deleted`,
+            'lane hold and worker session not cleared',
+            'sprint not closed',
+          ]);
+        }
+      }
+
+      // 3. Delete branch with `git branch -d` (not -D).
       try {
-        await git(place.top, 'worktree', 'remove', '--force', place.path);
-        done.push(`removed worktree ${place.path}`);
+        await git(place.top, 'branch', '-d', place.branch);
+        done.push(`deleted branch ${place.branch}`);
       } catch (err) {
-        failAfterMerge('remove worktree', err, [
-          `branch ${place.branch} not deleted`,
+        failAfterMerge('delete branch', err, [
           'lane hold and worker session not cleared',
           'sprint not closed',
         ]);
       }
-    }
 
-    // 3. Delete branch with `git branch -d` (not -D).
-    try {
-      await git(place.top, 'branch', '-d', place.branch);
-      done.push(`deleted branch ${place.branch}`);
-    } catch (err) {
-      failAfterMerge('delete branch', err, [
-        'lane hold and worker session not cleared',
-        'sprint not closed',
-      ]);
-    }
+      // 4. Clear lane hold and saved worker session.
+      clearLaneAndWorkerSession(ctx, d.name);
+      done.push('cleared lane hold and worker session');
+      await refreshWorker(ctx).catch(() => {});
 
-    // 4. Clear lane hold and saved worker session.
-    clearLaneAndWorkerSession(ctx, d.name);
-    done.push('cleared lane hold and worker session');
-    await refreshWorker(ctx).catch(() => {});
+      // 5. Push room branch if requested (before closing-statement.md is written).
+      let pushRes = null;
+      if (push) {
+        pushRes = await pushBranch(place.top, targetBranch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+        if (pushRes.ok) boards.clearMerged?.(ctx, d.name);
+        done.push(pushRes.ok ? `pushed ${targetBranch} to ${pushRes.target}` : `push pending (${pushRes.reason})`);
+      }
 
-    // 5. Push room branch if requested (before closing-statement.md is written).
-    let pushRes = null;
-    if (push) {
-      pushRes = await pushBranch(place.top, targetBranch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
-      done.push(pushRes.ok ? `pushed ${targetBranch} to ${pushRes.target}` : `push pending (${pushRes.reason})`);
-    }
-
-    // 6. Close discussion with closing-statement line.
-    const mergeLine = !pushRes
-      ? `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`.`
-      : pushRes.ok
-        ? `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\` and pushed to \`${pushRes.target}\`.`
-        : `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`. Merged locally; push pending: ${pushRes.reason}`;
-    try {
-      await boards.closeBoard(ctx, d.name, { extraLine: mergeLine, rethrow: true });
-    } catch (err) {
-      failAfterMerge('close sprint', err, ['sprint not closed']);
-    }
-    if (pushRes) {
-      if (pushRes.ok) workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit} and pushed to ${pushRes.target}.`);
-      else workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit}. Merged locally; push pending: ${pushRes.reason}`, true);
-    }
-    if (restart.length) workshop.notify(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
-    return {
-      ok: true, mergeCommit, targetBranch, restart,
-      ...(pushRes && { pushed: pushRes.ok, pushTarget: pushRes.target, pushError: pushRes.reason }),
-    };
-  } finally {
-    lock.release();
-  }
+      // 6. Close discussion with closing-statement line.
+      const mergeLine = !pushRes
+        ? `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`.`
+        : pushRes.ok
+          ? `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`. Room branch \`${targetBranch}\` pushed to \`${pushRes.target}\`.`
+          : `Worker work merged into \`${targetBranch}\` as \`${mergeCommit}\`. Room branch \`${targetBranch}\` still needs pushing: ${pushRes.reason}.`;
+      try {
+        await boards.closeBoard(ctx, d.name, { extraLine: mergeLine, rethrow: true, skipPush: true });
+      } catch (err) {
+        failAfterMerge('close sprint', err, ['sprint not closed']);
+      }
+      if (pushRes) {
+        if (pushRes.ok) workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit}. Pushed ${targetBranch} to ${pushRes.target}.`);
+        else workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit}. Room branch ${targetBranch} still needs pushing (${pushRes.reason}).`, true);
+      }
+      if (restart.length) workshop.notify(ctx, `This merge changes ${restart.join(', ')}: Restart to apply it (Reload can't).`, true);
+      return {
+        ok: true, mergeCommit, targetBranch, restart,
+        ...(recordError && { recordError }),
+        ...(pushRes && { pushed: pushRes.ok, pushTarget: pushRes.target, pushError: pushRes.reason }),
+      };
+    },
+  });
 }
 
 
@@ -1460,6 +1699,6 @@ const workerFacts = {
   },
 };
 
-return { discardPreview, closeAndDiscard, mergeReadiness, closeMergePreview, catchUpWithBranch,
-  closeAndMerge, refreshWorker, laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested, workerFacts };
+return { discardPreview, closeAndDiscard, mergeReadiness, mergeLanePreview, closeMergePreview, catchUpWithBranch,
+  mergeLane, closeAndMerge, refreshWorker, laneOf, cleanupMergedOnClose, pushMergedOnClose, worktreeFingerprint, recordTested, workerFacts };
 }

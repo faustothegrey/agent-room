@@ -136,3 +136,8 @@ mcp read_board reads live status, messages, and tokens from open context and sav
 agent-chrome-mcp launcher: gives up within its wall-clock deadline when the port never answers
 closeAndMerge: refuses to merge if worker branch moved after expectedBranchHead verification
 mcp send_message rejects stale target with 409 when context switched boards before dispatch
+mergeLane: merges under lock, keeps board/worktree/branch/session open, records merge, shows Restart notice, and supports a second Merge after follow-up commits
+mergeLane: handles recordMerged write failure after git merge cleanly without losing the merge
+pushMergedOnClose: pushes only unpushed merged work, skips when already upstream, and reports push failure without throwing
+Merge and Close (closeMergePreview + closeAndMerge): previews push target and pushes by default
+pushMergedOnClose: pushes each merge's own targetBranch after switching room branches, and keeps reset/deleted target records

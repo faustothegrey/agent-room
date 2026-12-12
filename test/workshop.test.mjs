@@ -472,7 +472,7 @@ test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and paus
     checkMergeTreeClean: async () => ({ clean: true, tree: 'aaaa', files: [], error: null }),
     mergeReadiness: async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: verifiedSha }),
     catchUpWithBranch: async () => ({ ok: true, targetBranch: 'main' }),
-    closeAndMerge: async (_h, name, snapshot, opts) => {
+    mergeLane: async (_h, name, snapshot, opts) => {
       closeCalls.push({ name, snapshot, opts });
       return { branchMoved: true, expected: opts.expectedBranchHead, actual: movedSha };
     },
@@ -496,7 +496,7 @@ function makeAutoMergeHarness({
   checkMergeTreeClean = async () => ({ clean: true, tree: 'tree-clean', files: [], error: null }),
   mergeReadiness = async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: '1111111111111111111111111111111111111111' }),
   catchUpWithBranch = async (_h, _n, { onDone } = {}) => { onDone?.({ error: null, stopped: false }); return { ok: true, targetBranch: 'main' }; },
-  closeAndMerge = async () => ({ ok: true, mergeCommit: 'abcdef0', targetBranch: 'main', pushed: true, pushTarget: 'origin/main', pushError: null }),
+  mergeLane = async () => ({ ok: true, mergeCommit: 'abcdef0', targetBranch: 'main', restart: [] }),
 } = {}) {
   const notes = [];
   const said = [];
@@ -560,9 +560,9 @@ function makeAutoMergeHarness({
       catchUpCalls.push({ name: n });
       return catchUpWithBranch(h, n, opts);
     },
-    closeAndMerge: async (h, n, snap, opts) => {
+    mergeLane: async (h, n, snap, opts) => {
       closeCalls.push({ name: n, snap, opts });
-      return closeAndMerge(h, n, snap, opts);
+      return mergeLane(h, n, snap, opts);
     },
   });
   const run = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false };
@@ -590,7 +590,7 @@ test('workshop auto-merge (fast): fewer than 2 vs 2+ enabled agents, blocked rea
   assert.equal(solo.run.status, 'finished');
   assert.equal(solo.handle.workReady, true);
 
-  // 2. 2+ enabled agents auto-merges the exact agreed commit and pushes.
+  // 2. 2+ enabled agents auto-merges the exact agreed commit locally (leaving board open, no push).
   const pair = makeAutoMergeHarness({
     enabledAgents: 2,
     git: async (_d, ...a) => (a[0] === 'rev-parse' ? sha1 : ''),
@@ -598,7 +598,7 @@ test('workshop auto-merge (fast): fewer than 2 vs 2+ enabled agents, blocked rea
   });
   await pair.workshop.finishAutoDev(pair.handle, pair.run);
   assert.equal(pair.closeCalls.length, 1);
-  assert.deepEqual(pair.closeCalls[0].opts, { skipSnapshot: true, push: true, expectedBranchHead: sha1 });
+  assert.deepEqual(pair.closeCalls[0].opts, { skipSnapshot: true, expectedBranchHead: sha1 });
   assert.equal(pair.run.status, 'finished');
   assert.equal(pair.handle.workReady, false);
 
@@ -625,12 +625,12 @@ test('workshop auto-merge (fast): fewer than 2 vs 2+ enabled agents, blocked rea
   assert.equal(movedEarly.run.status, 'paused');
   assert.match(movedEarly.run.reason, /worker branch moved from 1111111 to 2222222 after verification/);
 
-  // 5. Partial merge (branch moved after merge commit) pauses auto dev with closeAndMerge's reason.
+  // 5. Partial merge (branch moved after merge commit) pauses auto dev with mergeLane's reason.
   const partial = makeAutoMergeHarness({
     enabledAgents: 2,
     git: async (_d, ...a) => (a[0] === 'rev-parse' ? sha1 : ''),
     mergeReadiness: async () => ({ show: true, canMerge: true, catchUp: false, targetBranch: 'main', branchHead: sha1 }),
-    closeAndMerge: async () => ({ ok: false, partial: true, branchMovedAfterMerge: true, reason: 'partial merge: newer commits remain on branch' }),
+    mergeLane: async () => ({ ok: false, partial: true, branchMovedAfterMerge: true, reason: 'partial merge: newer commits remain on branch' }),
   });
   await partial.workshop.finishAutoDev(partial.handle, partial.run);
   assert.equal(partial.run.status, 'paused');

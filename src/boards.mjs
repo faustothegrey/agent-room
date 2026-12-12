@@ -11,7 +11,7 @@ export function createBoards({
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker, laneOf, workerHold,
   plural, shopOf, laneState, lanesOf, runningTasks, queuedTasks,
-  workNote, queueWork, pump, autoDevInput, cleanupMergedOnClose, refreshQuota, pushReplica,
+  workNote, queueWork, pump, autoDevInput, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
   recoverWorkerOwner, startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
   broadcastSchedule, pageOf, modelLabel, currentSettings, saveClosed,
 }) {
@@ -571,6 +571,10 @@ const closedFile = (ctx, name) => checkpointsStore.closedFile(ctx.cwd, name);
 const closedEntries = (ctx) => checkpointsStore.closedEntries(ctx.cwd);
 const closedBoards = (ctx) => checkpointsStore.closedBoards(ctx.cwd);
 const setClosed = (ctx, name, closed, snapshot = null) => checkpointsStore.setClosed(ctx.cwd, name, closed, snapshot);
+const readMerged = (ctx, name) => checkpointsStore.readMerged(ctx.cwd, name);
+const writeMerged = (ctx, name, merges) => checkpointsStore.writeMerged(ctx.cwd, name, merges);
+const recordMerged = (ctx, name, entry) => checkpointsStore.recordMerged(ctx.cwd, name, entry);
+const clearMerged = (ctx, name) => checkpointsStore.clearMerged(ctx.cwd, name);
 const checkpoints = (ctx) => checkpointsStore.checkpoints(ctx.cwd);
 const writeCheckpoint = (ctx, name, data) => checkpointsStore.writeCheckpoint(ctx.cwd, name, data);
 function readCheckpoint(ctx, name) {
@@ -1467,7 +1471,7 @@ async function deleteResearch(ctx, ref) {
     const { hasBranch, hasWorktree, branch, path } = presence;
     if (hasBranch || hasWorktree) {
       const what = hasBranch && hasWorktree ? `worker branch ${branch} and worktree` : hasBranch ? `worker branch ${branch}` : `worker worktree (${path})`;
-      return note(ctx, `✗ ${d.name} still has a ${what}: make it active (and resume it) to use Close and Merge or Close and Discard first. Nothing was deleted.`, true);
+      return note(ctx, `✗ ${d.name} still has a ${what}: make it active (and resume it) to use Merge and Close or Close and Discard first. Nothing was deleted.`, true);
     }
     const after = refusal();
     if (after) return note(ctx, after, true);
@@ -1476,6 +1480,7 @@ async function deleteResearch(ctx, ref) {
   try { rmSync(dir, { recursive: true }); } catch (err) { return note(ctx, `✗ Couldn't delete ${d.name}: ${err.message}`, true); }
   try { unlinkSync(checkpointFile(ctx, d.name)); } catch (err) { if (err.code !== 'ENOENT') note(ctx, `✗ Couldn't remove ${d.name}'s checkpoint: ${err.message}`, true); }
   setClosed(ctx, d.name, false);
+  clearMerged(ctx, d.name);
   shop.rollbacks?.delete(d.name);
   checkpointsStore.clearCheckpointListCache();
   for (const c of siblings(ctx)) {
@@ -1814,7 +1819,7 @@ async function pendingWorkLine(ctx, name) {
   return `Worker work pending on ${where}: \`${pending.branch}\`, ${plural(pending.ahead, 'commit')} not in main, uncommitted edits: ${pending.dirty ? 'yes' : 'no'}, worktree \`${pending.path}\`.`;
 }
 
-async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } = {}) {
+async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, skipPush = false } = {}) {
   const d = boardRef(join(ctx.cwd, 'discussions'), name);
   if (!d) { const msg = `No board "${name}".`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
   const shop = shopOf(ctx), closing = shop.closing ??= new Map();
@@ -1871,8 +1876,14 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } 
       note(ctx, `✗ ${msg}`, true);
       return msg;
     });
-    const appendedLine = workbench ? null : (extraLine ?? cleanupLine ?? await pendingWorkLine(target, d.name).catch(() => null));
-    const body = workbench ? null : (appendedLine ? `${statement.trimEnd()}\n\n${appendedLine}\n` : `${statement}\n`);
+    const pendingLine = (workbench || extraLine || cleanupLine) ? null : await pendingWorkLine(target, d.name).catch(() => null);
+    const pushRes = (skipPush || !pushMergedOnClose) ? null : await pushMergedOnClose(target, d.name).catch((err) => {
+      const msg = `Room branch still needs pushing: ${err.message}.`;
+      note(ctx, `✗ ${msg}`, true);
+      return { ok: false, reason: err.message, line: msg };
+    });
+    const extraLines = workbench ? [] : [extraLine ?? cleanupLine ?? pendingLine, pushRes?.line].filter(Boolean);
+    const body = workbench ? null : (extraLines.length ? `${statement.trimEnd()}\n\n${extraLines.join('\n\n')}\n` : `${statement}\n`);
     const file = join(target.board.dir, 'closing-statement.md');
     const temp = `${file}.${process.pid}.tmp`;
     const previous = !workbench && existsSync(file) ? readFileSync(file) : null;
@@ -2111,6 +2122,10 @@ const laneActionsBoards = {
     }
   },
   closeBoard: (ctx, name, opts) => closeNamedBoard(ctx, name, opts),
+  readMerged: (ctx, name) => readMerged(ctx, name),
+  writeMerged: (ctx, name, merges) => writeMerged(ctx, name, merges),
+  recordMerged: (ctx, name, entry) => recordMerged(ctx, name, entry),
+  clearMerged: (ctx, name) => clearMerged(ctx, name),
 };
 
 // Narrow Workshop-facing port owned by Boards: returns plain board facts (never a live mutable
@@ -2158,5 +2173,5 @@ const workshopBoards = {
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards };
 }
