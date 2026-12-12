@@ -29,6 +29,8 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   const clearedHolds = [];
   const closeCalls = [];
   const mergedRecords = [];
+  const mergedStore = new Map();
+  let failRecordMerged = null;
   const queuedCatchUps = [];
   const notifications = [];
   const workerDirPaths = [];
@@ -46,7 +48,14 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
     countOtherActiveRounds: () => otherRounds,
     clearWorkerSession: (_h, n) => { clearedSessions.push(n); },
     closeBoard: async (_h, n, opts) => { closed.add(n); closeCalls.push({ name: n, opts }); },
-    recordMerged: (_h, n, entry) => { mergedRecords.push({ name: n, ...entry }); },
+    readMerged: (_h, n) => mergedStore.get(n) ?? null,
+    recordMerged: (_h, n, entry) => {
+      if (failRecordMerged) throw new Error(failRecordMerged);
+      mergedRecords.push({ name: n, ...entry });
+      const prev = mergedStore.get(n);
+      mergedStore.set(n, { name: n, merges: [...(prev?.merges ?? []), entry] });
+    },
+    clearMerged: (_h, n) => { mergedStore.delete(n); },
   };
 
   const workshop = {
@@ -84,8 +93,9 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
       setBoardTasks: (list) => { boardTaskList = list; },
       getLock: () => activeLock,
       setLock: (v) => { activeLock = v; },
+      setFailRecordMerged: (msg) => { failRecordMerged = msg; },
     },
-    clearedSessions, clearedHolds, closeCalls, mergedRecords, queuedCatchUps, notifications, workerDirPaths, workerInfoUpdates,
+    clearedSessions, clearedHolds, closeCalls, mergedRecords, mergedStore, queuedCatchUps, notifications, workerDirPaths, workerInfoUpdates,
   };
 }
 
@@ -196,8 +206,9 @@ test('pushBranch & closeAndMerge(push: true): pushes to local bare remote, or re
   assert.equal(merged.ok, true);
   assert.equal(merged.pushed, false);
   assert.match(merged.pushError, /no remote configured/);
-  assert.match(f.closeCalls[0].opts.extraLine, /Merged locally; push pending: no remote configured/);
-  assert.ok(f.notifications.some((n) => n.text.includes('Merged locally; push pending: no remote configured')));
+  assert.match(f.closeCalls[0].opts.extraLine, /Room branch `main` still needs pushing: no remote configured\./);
+  assert.equal(f.closeCalls[0].opts.skipPush, true);
+  assert.ok(f.notifications.some((n) => n.text.includes('Room branch main still needs pushing (no remote configured)')));
 
   // Adding a local bare remote lets pushBranch succeed cleanly.
   const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-'));
@@ -342,6 +353,8 @@ test('mergeLane: merges under lock, keeps board/worktree/branch/session open, re
   assert.equal(f.state.getLock(), null);
   assert.equal(f.mergedRecords.length, 1);
   assert.equal(f.mergedRecords[0].name, f.name);
+  assert.equal(f.mergedRecords[0].commit, f.git(f.root, 'rev-parse', 'HEAD'));
+  assert.equal(f.mergedRecords[0].commit.length, 40);
   assert.equal(f.mergedRecords[0].mergeCommit, m1.mergeCommit);
   assert.equal(f.mergedRecords[0].targetBranch, 'main');
   assert.ok(f.notifications.some((n) => n.text.includes('Restart to apply it')));
@@ -375,6 +388,110 @@ test('mergeLane: merges under lock, keeps board/worktree/branch/session open, re
   assert.equal(f.git(bare, 'rev-parse', 'main'), bareSetup, 'still nothing pushed');
   assert.equal(f.mergedRecords.length, 2);
   assert.equal(f.mergedRecords[1].mergeCommit, m2.mergeCommit);
+});
+
+test('mergeLane: handles recordMerged write failure after git merge cleanly without losing the merge', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-12-record-fail' });
+  const place = await workerPlace(f.root, f.name);
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(place.path, 'ok.txt'), 'ok\n');
+  f.git(place.path, 'add', 'ok.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] ok`);
+  const sha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+  await f.actions.recordTested(f.handle, place, `Tested: ${sha} with main ${mainSha}: tests passed`, f.name, 'W');
+
+  f.state.setFailRecordMerged('disk full');
+  const res = await f.actions.mergeLane(f.handle, f.name, null, { skipSnapshot: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.recordError, 'disk full');
+  assert.equal(existsSync(join(f.root, 'ok.txt')), true);
+  assert.ok(f.notifications.some((n) => n.error && n.text.includes('could not save the board\'s merged record') && n.text.includes('Close may not push')));
+});
+
+test('pushMergedOnClose: pushes only unpushed merged work, skips when already upstream, and reports push failure without throwing', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-12-board-a' });
+  const boardB = '2026-12-12-board-b';
+  mkdirSync(join(f.root, 'discussions', boardB), { recursive: true });
+
+  // 1. No merged record -> pushMergedOnClose does nothing.
+  assert.equal(await f.actions.pushMergedOnClose(f.handle, f.name), null);
+
+  // 2. With no remote configured: mergeLane records full SHA, pushMergedOnClose reports push failure without throwing.
+  const placeA = await workerPlace(f.root, f.name);
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(placeA.path, 'a.txt'), 'a\n');
+  f.git(placeA.path, 'add', 'a.txt');
+  f.git(placeA.path, 'commit', '-q', '-m', `[${f.name}] a`);
+  await f.actions.recordTested(f.handle, placeA, `Tested: ${f.git(placeA.path, 'rev-parse', 'HEAD')} with main ${f.git(f.root, 'rev-parse', 'HEAD')}: tests passed`, f.name, 'W');
+  await f.actions.mergeLane(f.handle, f.name, null, { skipSnapshot: true });
+
+  const failed = await f.actions.pushMergedOnClose(f.handle, f.name);
+  assert.equal(failed.ok, false);
+  assert.match(failed.reason, /no remote configured/);
+  assert.match(failed.line, /Room branch `main` still needs pushing: no remote configured\./);
+  assert.ok(f.notifications.some((n) => n.error && n.text.includes('Room branch main still needs pushing')));
+  assert.ok(f.mergedStore.has(f.name), 'record kept on push failure');
+
+  // 3. Configure local bare remote, merge board B too, then Close board B pushes both A and B.
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-close-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+
+  const placeB = await workerPlace(f.root, boardB);
+  await ensureWorktree(placeB);
+  writeFileSync(join(placeB.path, 'b.txt'), 'b\n');
+  f.git(placeB.path, 'add', 'b.txt');
+  f.git(placeB.path, 'commit', '-q', '-m', `[${boardB}] b`);
+  await f.actions.recordTested(f.handle, placeB, `Tested: ${f.git(placeB.path, 'rev-parse', 'HEAD')} with main ${f.git(f.root, 'rev-parse', 'HEAD')}: tests passed`, boardB, 'W');
+  await f.actions.mergeLane(f.handle, boardB, null, { skipSnapshot: true });
+
+  const pushedB = await f.actions.pushMergedOnClose(f.handle, boardB);
+  assert.equal(pushedB.ok, true);
+  assert.equal(pushedB.skipped, false);
+  assert.equal(pushedB.target, 'origin/main');
+  assert.equal(pushedB.line, 'Room branch `main` pushed to `origin/main`.');
+  assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
+  assert.equal(f.mergedStore.has(boardB), false, 'cleared after push');
+
+  // 4. Now Close board A: its recorded commit is already on origin/main -> skips pushing and clears record.
+  const skippedA = await f.actions.pushMergedOnClose(f.handle, f.name);
+  assert.equal(skippedA.ok, true);
+  assert.equal(skippedA.skipped, true);
+  assert.equal(skippedA.alreadyUpstream, true);
+  assert.equal(skippedA.line, null);
+  assert.equal(f.mergedStore.has(f.name), false, 'cleared when already upstream');
+});
+
+test('Merge and Close (closeMergePreview + closeAndMerge): previews push target and pushes by default', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-12-merge-and-close' });
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-mc-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  f.git(f.root, 'push', '-q', '-u', 'origin', 'main');
+
+  const place = await workerPlace(f.root, f.name);
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(place.path, 'mc.txt'), 'ok\n');
+  f.git(place.path, 'add', 'mc.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] mc`);
+  await f.actions.recordTested(f.handle, place, `Tested: ${f.git(place.path, 'rev-parse', 'HEAD')} with main ${f.git(f.root, 'rev-parse', 'HEAD')}: tests passed`, f.name, 'W');
+
+  const preview = await f.actions.closeMergePreview(f.handle, f.name);
+  assert.equal(preview.ok, true);
+  assert.equal(preview.preview.pushTarget, 'origin/main');
+
+  const res = await f.actions.closeAndMerge(f.handle, f.name, preview.preview.snapshot);
+  assert.equal(res.ok, true);
+  assert.equal(res.pushed, true);
+  assert.equal(res.pushTarget, 'origin/main');
+  assert.equal(f.git(bare, 'rev-parse', 'main'), f.git(f.root, 'rev-parse', 'main'));
+  assert.equal(f.mergedStore.has(f.name), false);
+  assert.equal(f.closeCalls.length, 1);
+  assert.equal(f.closeCalls[0].opts.skipPush, true);
+  assert.match(f.closeCalls[0].opts.extraLine, /Room branch `main` pushed to `origin\/main`\./);
 });
 
 test('gitRaw preserves leading whitespace/trailing delimiters and gitStatus reports merge-tree conflict exit 1', async (t) => {

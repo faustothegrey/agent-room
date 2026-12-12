@@ -1069,7 +1069,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     else setBoardDialog(null);
   };
   const catchUp = async (name: string) => {
-    try { const result = await actionReply<CatchUpReply>('__catchup', { name }); addStatus(`Queued catch-up with ${result.targetBranch} for ${name}. Review the report, then click Merge or Close and Merge again.`); }
+    try { const result = await actionReply<CatchUpReply>('__catchup', { name }); addStatus(`Queued catch-up with ${result.targetBranch} for ${name}. Review the report, then click Merge or Merge and Close again.`); }
     catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); refreshWorker(); }
   };
   const startBoardAction = async (kind: 'merge' | 'merge-only' | 'discard', name: string) => {
@@ -1514,10 +1514,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const target = info?.targetBranch;
     const catchUpTip = `Ask the worker to merge ${target} into worker/${name} and run tests; nothing merges into ${target} automatically.`;
     const mergeOnlyTip = info?.canMerge ? `Merge worker/${name} into ${target}, keeping the board, worktree, branch and worker session open (nothing is pushed).` : info?.disabledReason || 'Cannot Merge yet.';
-    const closeMergeTip = info?.canMerge ? `Merge worker/${name} into ${target}, remove the worktree and branch, and close.` : info?.disabledReason || 'Cannot Close and Merge yet.';
+    const closeMergeTip = info?.canMerge ? `Merge worker/${name} into ${target}, remove the worktree and branch, close, and push ${target}.` : info?.disabledReason || 'Cannot Merge and Close yet.';
     return <>{info && (info.catchUp
       ? <button type="button" title={catchUpTip} onClick={() => void startBoardAction('merge', name)}>{'Catch up with ' + target}</button>
-      : <><button type="button" disabled={!info.canMerge} title={mergeOnlyTip} onClick={() => void startBoardAction('merge-only', name)}>Merge</button><button type="button" disabled={!info.canMerge} title={closeMergeTip} onClick={() => void startBoardAction('merge', name)}>Close and Merge</button></>
+      : <><button type="button" disabled={!info.canMerge} title={mergeOnlyTip} onClick={() => void startBoardAction('merge-only', name)}>Merge</button><button type="button" disabled={!info.canMerge} title={closeMergeTip} onClick={() => void startBoardAction('merge', name)}>Merge and Close</button></>
     )}{discardable && <button type="button" title="Close this sprint and discard its worker worktree and branch (asks to confirm with a list of what will be lost)." onClick={() => void startBoardAction('discard', name)}>Close and Discard</button>}</>;
   };
   const boardRow = (name: string, path: string, brainstorm: boolean, archived = false, ordering?: { kind: OrderKind; names: string[] }) => {
@@ -1732,7 +1732,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         {boardDialog.keepOpen
           ? <p>The board, worktree, branch and worker session stay open; nothing is pushed.</p>
           : <>
-              <p>After merging, the worktree and branch will be removed and the sprint closed.</p>
+              <p>After merging, the worktree and branch will be removed, the sprint closed, and {boardDialog.preview.targetBranch} pushed{boardDialog.preview.pushTarget ? ` to ${boardDialog.preview.pushTarget}` : ' (no remote configured)'}.</p>
               {!!boardDialog.preview.untracked?.length && <p>Untracked files in the worktree will be deleted for good: {boardDialog.preview.untracked.join(', ')}</p>}
             </>}
         {boardDialog.preview.activeNotice && <p>{boardDialog.preview.activeNotice}</p>}

@@ -75,8 +75,9 @@ This applies in sprints only (a brainstorm sends no work).
   with it without asking the User.
 - The summary that starts auto dev shows the whole plan: the User's **Start auto dev** approves
   all its steps until completion. Routine fixes you can review and send yourselves. With at least
-  2 enabled agents, an agreed `Outcome: FINISH` merges the sprint into the room's branch and
-  pushes it automatically, so `FINISH` is each agent's vote to merge. Use `Outcome: WAIT FOR USER`
+  2 enabled agents, an agreed `Outcome: FINISH` merges the sprint into the room's branch locally
+  automatically (leaving the sprint open for follow-up questions; the room branch is pushed when
+  the sprint is closed), so `FINISH` is each agent's vote to merge. Use `Outcome: WAIT FOR USER`
   only when the User must decide (scope, taste, an outward-facing action the User has not
   approved, a failure or disagreement the agents can't resolve) or when a reviewer wants the User
   to try or inspect the result before it is merged; never just for routine review or merge

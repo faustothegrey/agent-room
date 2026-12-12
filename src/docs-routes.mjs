@@ -287,7 +287,7 @@ function handleScreen(req, res, url, dir, screen) {
         const keepOpen = body?.keepOpen === true;
         const previewFn = keepOpen ? screen.mergePreview : screen.mergePreviewClose;
         const mergeFn = keepOpen ? screen.mergeLane : screen.closeAndMerge;
-        if (!previewFn || !mergeFn) return send(409, 'text/plain; charset=utf-8', keepOpen ? 'Merge is unavailable.' : 'Close and Merge is unavailable.');
+        if (!previewFn || !mergeFn) return send(409, 'text/plain; charset=utf-8', keepOpen ? 'Merge is unavailable.' : 'Merge and Close is unavailable.');
         const name = typeof body?.name === 'string' ? body.name.trim() : '';
         if (!name) return send(400, 'text/plain; charset=utf-8', 'Sprint name is required.');
         const act = body?.snapshot ? mergeFn(name, String(body.snapshot)) : previewFn(name);

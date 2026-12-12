@@ -1742,6 +1742,7 @@ const boards = boardsModule.createBoards({
   workNote: (...args) => workNote(...args), queueWork: (...args) => queueWork(...args),
   pump: (...args) => pump(...args),
   autoDevInput: (...args) => autoDevInput(...args), cleanupMergedOnClose: (...args) => cleanupMergedOnClose(...args),
+  pushMergedOnClose: (...args) => pushMergedOnClose(...args),
   refreshQuota, pushReplica, recoverWorkerOwner: (...args) => recoverWorkerOwner(...args),
   startThinking, stopThinking, setScreenThinking, when, describe,
   writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args), pageOf,
@@ -1762,7 +1763,7 @@ const workshop = workshopModule.createWorkshop({
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),
   worktreeFingerprint: (...args) => worktreeFingerprint(...args), recordTested: (...args) => recordTested(...args),
   checkMergeTreeClean, mergeReadiness: (...args) => mergeReadiness(...args),
-  catchUpWithBranch: (...args) => catchUpWithBranch(...args), closeAndMerge: (...args) => closeAndMerge(...args),
+  catchUpWithBranch: (...args) => catchUpWithBranch(...args), mergeLane: (...args) => mergeLane(...args),
 });
 export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, stopWorker,
   AUTO_DEV_CYCLES, summaryInstruction, summaryOutcome, summarySteps, summaryHasNextStep, checkSummary,
@@ -1779,7 +1780,7 @@ const laneActions = laneModule.createLaneActions({
 });
 export const { discardPreview, closeAndDiscard, mergeReadiness, mergeLanePreview, closeMergePreview,
   catchUpWithBranch, mergeLane, closeAndMerge, refreshWorker } = laneActions;
-const { laneOf, cleanupMergedOnClose, worktreeFingerprint, recordTested, workerFacts } = laneActions;
+const { laneOf, cleanupMergedOnClose, pushMergedOnClose, worktreeFingerprint, recordTested, workerFacts } = laneActions;
 
 // Schedule receives only a plain { root, scheduleFile } descriptor and narrow domain interfaces;
 // ui.mjs maps each room descriptor back to its live ctx privately and owns the workshop timer.

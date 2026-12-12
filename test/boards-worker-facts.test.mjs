@@ -9,7 +9,7 @@ import * as checkpointsStore from '../src/checkpoints.mjs';
 import { createBoards } from '../src/boards.mjs';
 import { clock, createLaneActions, ensureWorktree, pad, plural, workerPlace } from '../src/lanes.mjs';
 
-function makeBoardsHarness(t, workerFactsOverrides = {}) {
+function makeBoardsHarness(t, workerFactsOverrides = {}, extraDeps = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'boards-wf-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const notes = [];
@@ -78,6 +78,8 @@ function makeBoardsHarness(t, workerFactsOverrides = {}) {
     pump: async () => {},
     autoDevInput: () => {},
     cleanupMergedOnClose: async () => null,
+    pushMergedOnClose: async () => null,
+    ...extraDeps,
     refreshQuota: async () => {},
     pushReplica: () => {},
     recoverWorkerOwner: async () => true,
@@ -290,7 +292,7 @@ test('boards deleteResearch refuses when branch or worktree exists or check fail
   });
   setupArchived(hBoth.cwd);
   await hBoth.boards.deleteResearch(hBoth.ctx, `archive/${name}`);
-  assert.equal(hBoth.notes.at(-1).text, `✗ ${name} still has a worker branch worker/${name} and worktree: make it active (and resume it) to use Close and Merge or Close and Discard first. Nothing was deleted.`);
+  assert.equal(hBoth.notes.at(-1).text, `✗ ${name} still has a worker branch worker/${name} and worktree: make it active (and resume it) to use Merge and Close or Close and Discard first. Nothing was deleted.`);
   assert.equal(existsSync(join(hBoth.cwd, 'discussions', 'archive', name)), true);
 
   // Worktree only
@@ -299,7 +301,7 @@ test('boards deleteResearch refuses when branch or worktree exists or check fail
   });
   setupArchived(hTree.cwd);
   await hTree.boards.deleteResearch(hTree.ctx, `archive/${name}`);
-  assert.equal(hTree.notes.at(-1).text, `✗ ${name} still has a worker worktree (/tmp/${name}): make it active (and resume it) to use Close and Merge or Close and Discard first. Nothing was deleted.`);
+  assert.equal(hTree.notes.at(-1).text, `✗ ${name} still has a worker worktree (/tmp/${name}): make it active (and resume it) to use Merge and Close or Close and Discard first. Nothing was deleted.`);
 
   // Check fails
   const hFail = makeBoardsHarness(t, {
@@ -335,6 +337,49 @@ test('boards closeNamedBoard pendingWorkLine keeps exact wording', async (t) => 
     statement,
     `Closing summary.\n\nWorker work pending on mac-mini: \`worker/${name}\`, 2 commits not in main, uncommitted edits: yes, worktree \`/repo.workers/${name}\`.\n`,
   );
+});
+
+test('boards closeNamedBoard pushes at Close, still closes on push failure with closing-statement note, and works on workbenches', async (t) => {
+  // 1. Sprint with push failure: closes anyway and writes push-pending line into closing-statement.md alongside cleanup line.
+  const sprintName = '2026-12-12-close-push-fail';
+  const hSprint = makeBoardsHarness(t, {}, {
+    cleanupMergedOnClose: async () => 'Worker worktree and branch removed (already merged).',
+    pushMergedOnClose: async () => ({
+      ok: false,
+      branch: 'main',
+      target: 'origin/main',
+      reason: 'rejected (non-fast-forward)',
+      line: 'Room branch `main` still needs pushing: rejected (non-fast-forward).',
+    }),
+  });
+  const sprintDir = join(hSprint.cwd, 'discussions', sprintName);
+  mkdirSync(sprintDir, { recursive: true });
+  hSprint.ctx.board = { name: sprintName, dir: sprintDir, title: sprintName };
+  assert.equal(await hSprint.boards.closeNamedBoard(hSprint.ctx, sprintName), true);
+  assert.equal(hSprint.boards.closedBoards(hSprint.ctx).includes(sprintName), true);
+  assert.equal(
+    readFileSync(join(sprintDir, 'closing-statement.md'), 'utf8'),
+    'Closing summary.\n\nWorker worktree and branch removed (already merged).\n\nRoom branch `main` still needs pushing: rejected (non-fast-forward).\n',
+  );
+
+  // 2. Workbench with push failure: closes anyway without writing closing-statement.md, and calls pushMergedOnClose.
+  const wbName = '2026-12-12-wb-close-push-fail';
+  let wbPushCalled = false;
+  const hWb = makeBoardsHarness(t, {}, {
+    pushMergedOnClose: async () => {
+      wbPushCalled = true;
+      return { ok: false, branch: 'main', target: null, reason: 'no remote configured', line: 'Room branch `main` still needs pushing: no remote configured.' };
+    },
+  });
+  const wbDir = join(hWb.cwd, 'discussions', wbName);
+  mkdirSync(wbDir, { recursive: true });
+  writeFileSync(join(wbDir, '.workbench'), '');
+  hWb.ctx.board = { name: wbName, dir: wbDir, title: wbName };
+  hWb.ctx.state.workbench = true;
+  assert.equal(await hWb.boards.closeNamedBoard(hWb.ctx, wbName), true);
+  assert.equal(wbPushCalled, true);
+  assert.equal(hWb.boards.closedBoards(hWb.ctx).includes(wbName), true);
+  assert.equal(existsSync(join(wbDir, 'closing-statement.md')), false);
 });
 
 test('lanes workerFacts reports real Git facts and propagates git failures without swallowing them', async (t) => {

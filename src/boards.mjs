@@ -11,7 +11,7 @@ export function createBoards({
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker, laneOf, workerHold,
   plural, shopOf, laneState, lanesOf, runningTasks, queuedTasks,
-  workNote, queueWork, pump, autoDevInput, cleanupMergedOnClose, refreshQuota, pushReplica,
+  workNote, queueWork, pump, autoDevInput, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
   recoverWorkerOwner, startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
   broadcastSchedule, pageOf, modelLabel, currentSettings, saveClosed,
 }) {
@@ -1470,7 +1470,7 @@ async function deleteResearch(ctx, ref) {
     const { hasBranch, hasWorktree, branch, path } = presence;
     if (hasBranch || hasWorktree) {
       const what = hasBranch && hasWorktree ? `worker branch ${branch} and worktree` : hasBranch ? `worker branch ${branch}` : `worker worktree (${path})`;
-      return note(ctx, `✗ ${d.name} still has a ${what}: make it active (and resume it) to use Close and Merge or Close and Discard first. Nothing was deleted.`, true);
+      return note(ctx, `✗ ${d.name} still has a ${what}: make it active (and resume it) to use Merge and Close or Close and Discard first. Nothing was deleted.`, true);
     }
     const after = refusal();
     if (after) return note(ctx, after, true);
@@ -1818,7 +1818,7 @@ async function pendingWorkLine(ctx, name) {
   return `Worker work pending on ${where}: \`${pending.branch}\`, ${plural(pending.ahead, 'commit')} not in main, uncommitted edits: ${pending.dirty ? 'yes' : 'no'}, worktree \`${pending.path}\`.`;
 }
 
-async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } = {}) {
+async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, skipPush = false } = {}) {
   const d = boardRef(join(ctx.cwd, 'discussions'), name);
   if (!d) { const msg = `No board "${name}".`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
   const shop = shopOf(ctx), closing = shop.closing ??= new Map();
@@ -1875,8 +1875,14 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false } 
       note(ctx, `✗ ${msg}`, true);
       return msg;
     });
-    const appendedLine = workbench ? null : (extraLine ?? cleanupLine ?? await pendingWorkLine(target, d.name).catch(() => null));
-    const body = workbench ? null : (appendedLine ? `${statement.trimEnd()}\n\n${appendedLine}\n` : `${statement}\n`);
+    const pendingLine = (workbench || extraLine || cleanupLine) ? null : await pendingWorkLine(target, d.name).catch(() => null);
+    const pushRes = (skipPush || !pushMergedOnClose) ? null : await pushMergedOnClose(target, d.name).catch((err) => {
+      const msg = `Room branch still needs pushing: ${err.message}.`;
+      note(ctx, `✗ ${msg}`, true);
+      return { ok: false, reason: err.message, line: msg };
+    });
+    const extraLines = workbench ? [] : [extraLine ?? cleanupLine ?? pendingLine, pushRes?.line].filter(Boolean);
+    const body = workbench ? null : (extraLines.length ? `${statement.trimEnd()}\n\n${extraLines.join('\n\n')}\n` : `${statement}\n`);
     const file = join(target.board.dir, 'closing-statement.md');
     const temp = `${file}.${process.pid}.tmp`;
     const previous = !workbench && existsSync(file) ? readFileSync(file) : null;
@@ -2115,7 +2121,9 @@ const laneActionsBoards = {
     }
   },
   closeBoard: (ctx, name, opts) => closeNamedBoard(ctx, name, opts),
+  readMerged: (ctx, name) => readMerged(ctx, name),
   recordMerged: (ctx, name, entry) => recordMerged(ctx, name, entry),
+  clearMerged: (ctx, name) => clearMerged(ctx, name),
 };
 
 // Narrow Workshop-facing port owned by Boards: returns plain board facts (never a live mutable

@@ -12,7 +12,7 @@ export function createWorkshop({
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
-  checkMergeTreeClean = null, mergeReadiness = null, catchUpWithBranch = null, closeAndMerge = null,
+  checkMergeTreeClean = null, mergeReadiness = null, catchUpWithBranch = null, mergeLane = null,
 }) {
 // The folder's workshop: its lanes (each with its own queue and hold), the discussions' directories
 // a running task writes to, and the Worker tab's log.
@@ -654,7 +654,7 @@ async function runAutoMergeStep(ctx, run, attempts = 0, expectedBranchHead = nul
   if (state.canMerge) {
     log(ctx, `_(auto-merge: merging ${place.branch} into ${state.targetBranch})_\n\n`);
     try {
-      const res = await closeAndMerge(ctx, name, null, { skipSnapshot: true, push: true, expectedBranchHead: verifiedHead });
+      const res = await mergeLane(ctx, name, null, { skipSnapshot: true, expectedBranchHead: verifiedHead });
       if (res?.branchMoved) {
         return pauseAutoDevForMerge(ctx, run, `worker branch moved from ${res.expected.slice(0, 7)} to ${res.actual.slice(0, 7)} before merge; review and agree on a fresh FINISH before merging`);
       }
@@ -738,7 +738,7 @@ async function autoDevMerge(ctx) {
 }
 async function finishAutoDev(ctx, run) {
   const f = boards.boardFacts(ctx);
-  if (!f.allowsAutoDev || !f.name || (f.enabledAgents ?? 0) < 2 || !mergeReadiness || !catchUpWithBranch || !closeAndMerge) {
+  if (!f.allowsAutoDev || !f.name || (f.enabledAgents ?? 0) < 2 || !mergeReadiness || !catchUpWithBranch || !mergeLane) {
     return finishAutoDevManual(ctx, run);
   }
   const place = await lanePlace(ctx, f.name);

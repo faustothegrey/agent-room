@@ -50,7 +50,7 @@
   <text x="402" y="200" font-size="11">• <tspan font-family="monospace">/close</tspan> (or Close with pending work): waits for</text>
   <text x="412" y="213" font-size="10.5" fill="#444">worker, writes <tspan font-family="monospace">closing-statement.md</tspan> (pointing to</text>
   <text x="412" y="226" font-size="10.5" fill="#444"><tspan font-family="monospace">pending-instructions.md</tspan>), drops sessions, closes</text>
-  <text x="402" y="240" font-size="11">• Close and Merge (<tspan font-family="monospace">--no-ff</tspan>) or Close and Discard</text>
+  <text x="402" y="240" font-size="11">• Merge, Merge and Close (<tspan font-family="monospace">--no-ff</tspan>) or Close and Discard</text>
   <text x="412" y="253" font-size="10.5" fill="#444">(<tspan font-family="monospace">refs/discarded/</tspan>): removes worktree &amp; branch,</text>
   <text x="412" y="266" font-size="10" fill="#555">closes (two-click preview; room-wide lock)</text>
 

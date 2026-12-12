@@ -5252,7 +5252,7 @@ test('Close and Merge active-work notice and shared room lock with Close and Dis
   });
   assert.equal(mergeRes.ok, true);
   assert.ok(discardAttempt instanceof Error);
-  assert.match(discardAttempt.message, new RegExp(`Cannot Close and Discard ${nameB}: Close and Merge for ${nameA} is already in progress`));
+  assert.match(discardAttempt.message, new RegExp(`Cannot Close and Discard ${nameB}: Merge and Close for ${nameA} is already in progress`));
   assert.ok(existsSync(second.workerDir.path), 'second worktree untouched while lock held');
 
   // Release disc-b's running/queued tasks so we can test failed Discard releasing the lock.
@@ -8415,7 +8415,7 @@ test('delete archived and deferred sprints/workbenches: succeeds, clears finishe
   git('branch', place.branch);
   await handleLine(`/delete archive/${name}`, ctx);
   assert.equal(existsSync(archiveDir), true);
-  assert.match(lastStatus().text, /worker branch .*Close and Merge or Close and Discard/i);
+  assert.match(lastStatus().text, /worker branch .*Merge and Close or Close and Discard/i);
   assert.match(lastStatus().text, /make it active/i);
   git('branch', '-D', place.branch);
 
@@ -8423,7 +8423,7 @@ test('delete archived and deferred sprints/workbenches: succeeds, clears finishe
   git('worktree', 'add', '--detach', place.path, 'HEAD');
   await handleLine(`/delete archive/${name}`, ctx);
   assert.equal(existsSync(archiveDir), true);
-  assert.match(lastStatus().text, /worker worktree .*Close and Merge or Close and Discard/i);
+  assert.match(lastStatus().text, /worker worktree .*Merge and Close or Close and Discard/i);
   git('worktree', 'remove', '--force', place.path);
 
   // 4. Refusal: worker task running.
