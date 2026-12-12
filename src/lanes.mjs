@@ -691,45 +691,127 @@ async function cleanupMergedOnClose(ctx, name) {
   }
 }
 
-// Called during Close: if this board recorded merged work whose commit(s) are not yet on the
-// remote tracking branch, push the room branch non-interactively. Skips pushing if all recorded
-// commits are already upstream, and never blocks Close if the push fails.
+// Called during Close: groups recorded merges by each merge's own targetBranch, pushes each
+// branch that still has unpublished recorded commits, and removes from the record only the
+// merges confirmed in the pushed/upstream history afterwards. Never blocks Close on failure.
 async function pushMergedOnClose(ctx, name, { pushTimeoutMs } = {}) {
   const rec = boards.readMerged?.(ctx, name);
   const merges = Array.isArray(rec?.merges) ? rec.merges : [];
   if (!merges.length) return null;
   const place = await placeFor(ctx, null);
   if (place.disabled) return null;
-  const roomBranch = await git(place.top, 'rev-parse', '--abbrev-ref', 'HEAD').catch(() => 'HEAD');
-  const branch = (roomBranch && roomBranch !== 'HEAD') ? roomBranch : merges.at(-1)?.targetBranch;
-  if (!branch) {
-    const reason = 'the room\'s checkout is on a detached HEAD';
-    workshop.notify(ctx, `Room branch still needs pushing (${reason}).`, true);
-    return { ok: false, branch: null, target: null, reason, line: `Room branch still needs pushing: ${reason}.` };
-  }
-  const dest = await pushDestination(place.top, branch);
-  if (dest && await gitOk(place.top, 'rev-parse', '--verify', '-q', `${dest.trackingRef}^{commit}`)) {
-    let allUpstream = true;
-    for (const m of merges) {
-      const sha = m.commit || m.mergeCommit;
-      if (!sha || !(await gitOk(place.top, 'merge-base', '--is-ancestor', sha, dest.trackingRef))) {
-        allUpstream = false;
-        break;
-      }
+
+  const isAncestorOf = async (entry, ref) => {
+    const sha = entry.commit || entry.mergeCommit;
+    return !!sha && await gitOk(place.top, 'merge-base', '--is-ancestor', sha, ref);
+  };
+
+  const byBranch = new Map();
+  const remaining = [];
+  const pushed = [];
+  const failures = [];
+  const lines = [];
+  const fail = (branch, target, reason, noticeText, statementLine) => {
+    failures.push({ branch, target, reason });
+    workshop.notify(ctx, noticeText, true);
+    lines.push(statementLine);
+  };
+
+  for (const entry of merges) {
+    const branch = typeof entry?.targetBranch === 'string' && entry.targetBranch.trim() ? entry.targetBranch.trim() : null;
+    if (!branch) {
+      remaining.push(entry);
+      const sha = (entry?.commit || entry?.mergeCommit || 'unknown').slice(0, 7);
+      const reason = 'no target branch was recorded';
+      fail(null, null, reason, `Recorded merge ${sha} still needs publishing (${reason}).`, `Recorded merge \`${sha}\` still needs publishing: ${reason}.`);
+      continue;
     }
-    if (allUpstream) {
-      boards.clearMerged?.(ctx, name);
-      return { ok: true, skipped: true, alreadyUpstream: true, branch, target: dest.target, line: null };
+    if (!byBranch.has(branch)) byBranch.set(branch, []);
+    byBranch.get(branch).push(entry);
+  }
+
+  for (const [branch, entries] of byBranch) {
+    const dest = await pushDestination(place.top, branch);
+    const hasTrackingRef = !!dest && await gitOk(place.top, 'rev-parse', '--verify', '-q', `${dest.trackingRef}^{commit}`);
+    const unpublished = [];
+    for (const entry of entries) {
+      if (hasTrackingRef && await isAncestorOf(entry, dest.trackingRef)) continue;
+      unpublished.push(entry);
+    }
+    if (!unpublished.length) continue;
+
+    const branchRef = `refs/heads/${branch}`;
+    const branchExists = await gitOk(place.top, 'rev-parse', '--verify', '-q', `${branchRef}^{commit}`);
+    if (!branchExists) {
+      remaining.push(...unpublished);
+      const reason = `branch ${branch} no longer exists locally`;
+      fail(branch, dest?.target ?? null, reason,
+        `Recorded merge for ${branch} still needs publishing (${reason}).`,
+        `Recorded merge for \`${branch}\` still needs publishing: ${reason}.`);
+      continue;
+    }
+
+    const onBranch = [];
+    const missingFromBranch = [];
+    for (const entry of unpublished) {
+      if (await isAncestorOf(entry, branchRef)) onBranch.push(entry);
+      else missingFromBranch.push(entry);
+    }
+    if (missingFromBranch.length) {
+      remaining.push(...missingFromBranch);
+      const shas = missingFromBranch.map((e) => (e.commit || e.mergeCommit || 'unknown').slice(0, 7)).join(', ');
+      const reason = `commit ${shas} is no longer on ${branch}`;
+      fail(branch, dest?.target ?? null, reason,
+        `Recorded merge for ${branch} still needs publishing (${reason}).`,
+        `Recorded merge for \`${branch}\` still needs publishing: ${reason}.`);
+    }
+    if (!onBranch.length) continue;
+
+    const pushRes = await pushBranch(place.top, branch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
+    if (!pushRes.ok) {
+      remaining.push(...onBranch);
+      fail(branch, pushRes.target, pushRes.reason,
+        `Room branch ${branch} still needs pushing (${pushRes.reason}).`,
+        `Room branch \`${branch}\` still needs pushing: ${pushRes.reason}.`);
+      continue;
+    }
+
+    const hasTrackingAfter = !!dest && await gitOk(place.top, 'rev-parse', '--verify', '-q', `${dest.trackingRef}^{commit}`);
+    const confirmed = [];
+    const unconfirmed = [];
+    for (const entry of onBranch) {
+      if (!hasTrackingAfter || await isAncestorOf(entry, dest.trackingRef)) confirmed.push(entry);
+      else unconfirmed.push(entry);
+    }
+    if (unconfirmed.length) {
+      remaining.push(...unconfirmed);
+      const shas = unconfirmed.map((e) => (e.commit || e.mergeCommit || 'unknown').slice(0, 7)).join(', ');
+      const reason = `commit ${shas} could not be confirmed on ${pushRes.target}`;
+      fail(branch, pushRes.target, reason,
+        `Recorded merge for ${branch} still needs publishing (${reason}).`,
+        `Recorded merge for \`${branch}\` still needs publishing: ${reason}.`);
+    }
+    if (confirmed.length) {
+      pushed.push({ branch, target: pushRes.target });
+      workshop.notify(ctx, `Pushed ${branch} to ${pushRes.target}.`);
+      lines.push(`Room branch \`${branch}\` pushed to \`${pushRes.target}\`.`);
     }
   }
-  const pushRes = await pushBranch(place.top, branch, pushTimeoutMs != null ? { timeoutMs: pushTimeoutMs } : undefined);
-  if (pushRes.ok) {
-    boards.clearMerged?.(ctx, name);
-    workshop.notify(ctx, `Pushed ${branch} to ${pushRes.target}.`);
-    return { ok: true, skipped: false, branch, target: pushRes.target, line: `Room branch \`${branch}\` pushed to \`${pushRes.target}\`.` };
-  }
-  workshop.notify(ctx, `Room branch ${branch} still needs pushing (${pushRes.reason}).`, true);
-  return { ok: false, skipped: false, branch, target: pushRes.target, reason: pushRes.reason, line: `Room branch \`${branch}\` still needs pushing: ${pushRes.reason}.` };
+
+  if (!remaining.length) boards.clearMerged?.(ctx, name);
+  else if (remaining.length < merges.length) boards.writeMerged?.(ctx, name, remaining);
+
+  const ok = failures.length === 0;
+  const skipped = pushed.length === 0 && failures.length === 0;
+  return {
+    ok,
+    skipped,
+    ...(skipped && { alreadyUpstream: true }),
+    branch: pushed[0]?.branch ?? failures[0]?.branch ?? [...byBranch.keys()][0] ?? null,
+    target: pushed[0]?.target ?? failures[0]?.target ?? null,
+    ...(failures[0] && { reason: failures[0].reason }),
+    line: lines.length ? lines.join('\n\n') : null,
+  };
 }
 
 

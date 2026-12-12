@@ -77,16 +77,21 @@ export function readMerged(root, name, stateDir = DEFAULT_STATE_DIR()) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-export function recordMerged(root, name, entry, stateDir = DEFAULT_STATE_DIR()) {
+export function writeMerged(root, name, merges, stateDir = DEFAULT_STATE_DIR()) {
+  if (!Array.isArray(merges) || !merges.length) return clearMerged(root, name, stateDir);
   const file = mergedFile(root, name, stateDir);
-  const prev = readMerged(root, name, stateDir);
-  const merges = Array.isArray(prev?.merges) ? [...prev.merges, entry] : [entry];
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(temp, JSON.stringify({ name, merges }), { mode: 0o600 });
     renameSync(temp, file);
   } finally { if (existsSync(temp)) unlinkSync(temp); }
+}
+
+export function recordMerged(root, name, entry, stateDir = DEFAULT_STATE_DIR()) {
+  const prev = readMerged(root, name, stateDir);
+  const merges = Array.isArray(prev?.merges) ? [...prev.merges, entry] : [entry];
+  writeMerged(root, name, merges, stateDir);
 }
 
 export function clearMerged(root, name, stateDir = DEFAULT_STATE_DIR()) {

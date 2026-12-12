@@ -8930,19 +8930,25 @@ test('auto-merge: agreed FINISH with 2+ agents merges and pushes to local bare r
   await handleLine('/autodev', ctx);
   await settle();
 
-  // Catch-up ran once automatically and merged without another vote.
+  // Catch-up ran once automatically and merged locally without closing or pushing.
   assert.equal(got.length, 2);
   assert.match(got[1], /Catch up with main:/);
   assert.ok(ctx.notes.some((n) => n.includes('Auto-merge: catching up') && n.includes('attempt 1 of 2')));
   const mergeSha = git(ctx.cwd, 'rev-parse', '--short=7', 'main');
   assert.equal(git(ctx.cwd, 'show', '-s', '--format=%s', 'main'), `[${name}] Merge worker/${name}`);
   assert.equal(existsSync(`${ctx.cwd}/feat.txt`), true);
-  // Pushed to local bare remote!
-  assert.equal(git(bare, 'rev-parse', 'main'), git(ctx.cwd, 'rev-parse', 'main'));
-  assert.ok(ctx.notes.some((n) => n.includes(`Merged ${name} into main as ${mergeSha} and pushed to origin/main.`)));
+  assert.equal(ctx.autoDev.status, 'finished');
+  assert.ok(!ctx.screen.room.closedBoards.includes(name), 'board stays open after auto-merge');
+  assert.notEqual(git(bare, 'rev-parse', 'main'), git(ctx.cwd, 'rev-parse', 'main'), 'auto-merge does not push');
+  assert.ok(ctx.notes.some((n) => n.includes(`Merged ${name} into main as ${mergeSha}. The board, worktree and branch stay open; nothing was pushed.`)));
+
+  // Closing the board pushes the room branch to the local bare remote.
+  await handleLine('/close', ctx);
   assert.ok(ctx.screen.room.closedBoards.includes(name));
+  assert.equal(git(bare, 'rev-parse', 'main'), git(ctx.cwd, 'rev-parse', 'main'));
+  assert.ok(ctx.notes.some((n) => n.includes('Pushed main to origin/main.')));
   const stmt = readFileSync(`${dir}/closing-statement.md`, 'utf8');
-  assert.ok(stmt.includes(`Worker work merged into \`main\` as \`${mergeSha}\` and pushed to \`origin/main\`.`));
+  assert.ok(stmt.includes('Room branch `main` pushed to `origin/main`.'));
 });
 
 test('auto-merge: 1 enabled discussion agent does not auto-merge on agreed FINISH', async (t) => {
@@ -9064,15 +9070,19 @@ test('auto-merge: push failure keeps the local merge and reports Merged locally;
   await handleLine('/autodev', ctx);
   await settle();
 
-  // Local merge succeeded and stayed; remote was NOT force-pushed.
-  const mergeSha = git(ctx.cwd, 'rev-parse', '--short=7', 'main');
+  // Local merge succeeded and stayed; board stays open and remote is untouched until Close.
   assert.equal(git(ctx.cwd, 'show', '-s', '--format=%s', 'main'), `[${name}] Merge worker/${name}`);
   assert.equal(existsSync(`${ctx.cwd}/pushed.txt`), true);
+  assert.equal(git(bare, 'rev-parse', 'main'), remoteHeadBefore, 'must never push at auto-merge');
+  assert.ok(!ctx.screen.room.closedBoards.includes(name));
+
+  // Close attempts to push, fails (non-fast-forward), still closes, and reports room branch still needs pushing.
+  await handleLine('/close', ctx);
   assert.equal(git(bare, 'rev-parse', 'main'), remoteHeadBefore, 'must never force-push');
   assert.ok(ctx.screen.room.closedBoards.includes(name));
-  assert.ok(ctx.notes.some((n) => n.includes(`Merged ${name} into main as ${mergeSha}. Merged locally; push pending:`)));
+  assert.ok(ctx.notes.some((n) => n.includes('Room branch main still needs pushing (')));
   const stmt = readFileSync(`${dir}/closing-statement.md`, 'utf8');
-  assert.match(stmt, new RegExp(`Worker work merged into \`main\` as \`${mergeSha}\`\\. Merged locally; push pending:`));
+  assert.match(stmt, /Room branch `main` still needs pushing:/);
 });
 
 test('auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attempt catch-up cap stops looping', async (t) => {
@@ -9094,6 +9104,10 @@ test('auto-merge: paused auto dev agreeing on FINISH merges and pushes; 2-attemp
   await handleLine('/summary', pausedRun.ctx);
   await pausedRun.settle();
   assert.equal(existsSync(`${pausedRun.ctx.cwd}/paused-feat.txt`), true);
+  assert.equal(pausedRun.ctx.autoDev.status, 'finished');
+  assert.ok(!pausedRun.ctx.screen.room.closedBoards.includes(pausedName), 'board stays open after auto-merge');
+  assert.notEqual(pausedRun.git(pausedRun.bare, 'rev-parse', 'main'), pausedRun.git(pausedRun.ctx.cwd, 'rev-parse', 'main'));
+  await handleLine('/close', pausedRun.ctx);
   assert.equal(pausedRun.git(pausedRun.bare, 'rev-parse', 'main'), pausedRun.git(pausedRun.ctx.cwd, 'rev-parse', 'main'));
   assert.ok(pausedRun.ctx.screen.room.closedBoards.includes(pausedName));
 

@@ -572,6 +572,7 @@ const closedEntries = (ctx) => checkpointsStore.closedEntries(ctx.cwd);
 const closedBoards = (ctx) => checkpointsStore.closedBoards(ctx.cwd);
 const setClosed = (ctx, name, closed, snapshot = null) => checkpointsStore.setClosed(ctx.cwd, name, closed, snapshot);
 const readMerged = (ctx, name) => checkpointsStore.readMerged(ctx.cwd, name);
+const writeMerged = (ctx, name, merges) => checkpointsStore.writeMerged(ctx.cwd, name, merges);
 const recordMerged = (ctx, name, entry) => checkpointsStore.recordMerged(ctx.cwd, name, entry);
 const clearMerged = (ctx, name) => checkpointsStore.clearMerged(ctx.cwd, name);
 const checkpoints = (ctx) => checkpointsStore.checkpoints(ctx.cwd);
@@ -2122,6 +2123,7 @@ const laneActionsBoards = {
   },
   closeBoard: (ctx, name, opts) => closeNamedBoard(ctx, name, opts),
   readMerged: (ctx, name) => readMerged(ctx, name),
+  writeMerged: (ctx, name, merges) => writeMerged(ctx, name, merges),
   recordMerged: (ctx, name, entry) => recordMerged(ctx, name, entry),
   clearMerged: (ctx, name) => clearMerged(ctx, name),
 };
@@ -2171,5 +2173,5 @@ const workshopBoards = {
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, laneActionsBoards, workshopBoards };
 }

@@ -49,6 +49,10 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
     clearWorkerSession: (_h, n) => { clearedSessions.push(n); },
     closeBoard: async (_h, n, opts) => { closed.add(n); closeCalls.push({ name: n, opts }); },
     readMerged: (_h, n) => mergedStore.get(n) ?? null,
+    writeMerged: (_h, n, list) => {
+      if (!list?.length) mergedStore.delete(n);
+      else mergedStore.set(n, { name: n, merges: list });
+    },
     recordMerged: (_h, n, entry) => {
       if (failRecordMerged) throw new Error(failRecordMerged);
       mergedRecords.push({ name: n, ...entry });
@@ -492,6 +496,77 @@ test('Merge and Close (closeMergePreview + closeAndMerge): previews push target 
   assert.equal(f.closeCalls.length, 1);
   assert.equal(f.closeCalls[0].opts.skipPush, true);
   assert.match(f.closeCalls[0].opts.extraLine, /Room branch `main` pushed to `origin\/main`\./);
+});
+
+test('pushMergedOnClose: pushes each merge\'s own targetBranch after switching room branches, and keeps reset/deleted target records', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-12-cross-branch' });
+  const bare = mkdtempSync(join(tmpdir(), 'lanes-bare-cross-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  f.git(bare, 'init', '--bare', '-q', '-b', 'main');
+  f.git(f.root, 'remote', 'add', 'origin', bare);
+  f.git(f.root, 'push', '-q', '-u', 'origin', 'main');
+
+  // Create and check out `release` branch in the room, then merge worker work into `release`.
+  f.git(f.root, 'checkout', '-q', '-b', 'release');
+  f.git(f.root, 'push', '-q', '-u', 'origin', 'release');
+  const place = await workerPlace(f.root, f.name);
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(place.path, 'rel.txt'), 'release work\n');
+  f.git(place.path, 'add', 'rel.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] release work`);
+  const relHead = f.git(place.path, 'rev-parse', 'HEAD');
+  const releaseBefore = f.git(f.root, 'rev-parse', 'release');
+  await f.actions.recordTested(f.handle, place, `Tested: ${relHead} with release ${releaseBefore}: tests passed`, f.name, 'W');
+
+  const m1 = await f.actions.mergeLane(f.handle, f.name, null, { skipSnapshot: true });
+  assert.equal(m1.ok, true);
+  assert.equal(m1.targetBranch, 'release');
+  const releaseAfterMerge = f.git(f.root, 'rev-parse', 'release');
+
+  // Switch the room's checkout to `main` and add an unrelated local commit on `main`.
+  f.git(f.root, 'checkout', '-q', 'main');
+  const bareMainBefore = f.git(bare, 'rev-parse', 'main');
+  writeFileSync(join(f.root, 'unrelated-main.txt'), 'local main only\n');
+  f.git(f.root, 'add', 'unrelated-main.txt');
+  f.git(f.root, 'commit', '-q', '-m', 'local main commit');
+
+  // Close pushes `release` (the recorded targetBranch), NOT `main` (the checked-out branch).
+  const res = await f.actions.pushMergedOnClose(f.handle, f.name);
+  assert.equal(res.ok, true);
+  assert.equal(res.skipped, false);
+  assert.equal(res.branch, 'release');
+  assert.equal(res.target, 'origin/release');
+  assert.equal(res.line, 'Room branch `release` pushed to `origin/release`.');
+  assert.equal(f.git(bare, 'rev-parse', 'release'), releaseAfterMerge, 'release was pushed');
+  assert.equal(f.git(bare, 'rev-parse', 'main'), bareMainBefore, 'main was NOT pushed');
+  assert.equal(f.mergedStore.has(f.name), false, 'record cleared after release confirmed upstream');
+
+  // Now record two merges: one on `release` (reset so commit is gone) and one on `main` (present).
+  f.git(f.root, 'checkout', '-q', 'release');
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(place.path, 'rel2.txt'), 'v2\n');
+  f.git(place.path, 'add', 'rel2.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] rel2`);
+  await f.actions.recordTested(f.handle, place, `Tested: ${f.git(place.path, 'rev-parse', 'HEAD')} with release ${f.git(f.root, 'rev-parse', 'release')}: tests passed`, f.name, 'W');
+  await f.actions.mergeLane(f.handle, f.name, null, { skipSnapshot: true });
+  const lostSha = f.git(f.root, 'rev-parse', 'release');
+  // Reset `release` back so `lostSha` is no longer on `release`.
+  f.git(f.root, 'reset', '--hard', '-q', 'HEAD^1');
+
+  // Also record a merge on `main` that IS on `main`.
+  const mainHead = f.git(f.root, 'rev-parse', 'main');
+  f.mergedStore.get(f.name).merges.push({ commit: mainHead, mergeCommit: mainHead.slice(0, 7), targetBranch: 'main', at: new Date().toISOString() });
+
+  const mixed = await f.actions.pushMergedOnClose(f.handle, f.name);
+  assert.equal(mixed.ok, false);
+  assert.match(mixed.line, new RegExp(`Recorded merge for \`release\` still needs publishing: commit ${lostSha.slice(0, 7)} is no longer on release\\.`));
+  assert.match(mixed.line, /Room branch `main` pushed to `origin\/main`\./);
+  assert.equal(f.git(bare, 'rev-parse', 'main'), mainHead, 'main merge was pushed');
+  // Only the unpublished `release` merge remains in the record; the pushed `main` merge was removed.
+  const left = f.mergedStore.get(f.name);
+  assert.equal(left.merges.length, 1);
+  assert.equal(left.merges[0].commit, lostSha);
+  assert.equal(left.merges[0].targetBranch, 'release');
 });
 
 test('gitRaw preserves leading whitespace/trailing delimiters and gitStatus reports merge-tree conflict exit 1', async (t) => {

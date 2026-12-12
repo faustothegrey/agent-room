@@ -16,7 +16,7 @@ flowchart LR
 
 ## Source files
 
-- `src/checkpoints.mjs` — `checkpointDirectory`, `checkpointFile`, `checkpoints`, `clearCheckpointListCache`, `writeCheckpoint`, `readCheckpoint`, `closedDirectory`, `closedFile`, `closedEntries`, `closedBoards`, `setClosed`, `mergedDirectory`, `mergedFile`, `readMerged`, `recordMerged`, `clearMerged`.
+- `src/checkpoints.mjs` — `checkpointDirectory`, `checkpointFile`, `checkpoints`, `clearCheckpointListCache`, `writeCheckpoint`, `readCheckpoint`, `closedDirectory`, `closedFile`, `closedEntries`, `closedBoards`, `setClosed`, `mergedDirectory`, `mergedFile`, `readMerged`, `writeMerged`, `recordMerged`, `clearMerged`.
 
 ## Interface boundary
 
