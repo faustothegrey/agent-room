@@ -203,7 +203,7 @@ function handleScreen(req, res, url, dir, screen) {
       (err) => send(400, 'text/plain; charset=utf-8', err.message));
     return true;
   }
-  // The Boards job queue: Markdown files in discussions/queue/ with room-local order and launch.
+  // The Boards board queue: Markdown files in discussions/queue/ with room-local order and launch.
   if (url.pathname === '/__queue') {
     if (!screen.getQueue || !screen.saveQueue) { send(409, 'text/plain', 'Queue is unavailable in this room.'); return true; }
     if (req.method === 'GET') {

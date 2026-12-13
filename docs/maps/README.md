@@ -10,7 +10,7 @@ flowchart LR
     Conversation["Conversation<br/>Runs rounds & summaries"]
     Providers["Providers<br/>Runs CLIs, usage & health"]
     Schedule["Schedule<br/>Timed research & quota guard"]
-    Queue["Queue<br/>Room-local job queue & launch"]
+    Queue["Queue<br/>Room-local board queue & launch"]
     LaneActions["LaneActions<br/>Merge, discard, catch-up & workerInfo"]
     subgraph Core["Shared ctx & callbacks (Boards ↔ Workshop)"]
       Boards["Boards<br/>Kind policy, lifecycle & checkpoints"]
@@ -62,7 +62,7 @@ Use these links to open each domain's map:
 - [Checkpoints](Checkpoints.md) — stores and lists local board checkpoints and separate closed-board markers (`src/checkpoints.mjs`, takes plain room roots).
 - [Worker](Worker.md) — owns per-board worker queues, auto dev cycles, `waitingState`/`waitingAttention`, Git worktrees, branch diagrams, and `LaneActions` (`src/lanes.mjs`, connected via narrow Boards and Workshop ports).
 - [Schedule](Schedule.md) — stores scheduled research tasks, checks prompt health and the quota guard, and requests runs through Boards' narrow interface.
-- [Queue](Queue.md) — reads Markdown jobs in `discussions/queue/`, keeps order and pending launch state in a separate state file, watches for new files, and starts confirmed jobs through Boards' narrow interface.
+- [Queue](Queue.md) — reads Markdown queued boards in `discussions/queue/`, keeps order and pending launch state in a separate state file, watches for new files, and starts confirmed queued boards through Boards' narrow interface.
 - [RoomPage](RoomPage.md) — covers both `DocsServer` (server-side HTTP routes, document rendering, SSE) and the browser React shell (`web/`), joined by `contract.d.ts`.
 - [Replication](Replication.md) — captures closed non-workbench boards into an immutable Git store, pairs peers and serves read-only snapshots.
 - [LocalServices](LocalServices.md) — provides three independent local-only services: personal notes, host terminal shell and local MCP bridge.

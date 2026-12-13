@@ -28,7 +28,7 @@ replying.
 
 ## What you may write
 - You may write in the **board's folder** (`discussions/<name>/`: notes, calculations, scripts,
-  drafts, drawings, charts), in the room's **`knowledge/`** folder, and new follow-up job files in
+  drafts, drawings, charts), in the room's **`knowledge/`** folder, and new queued board files in
   `discussions/queue/` (per `citizenship.md`).
 - Write **elsewhere in the room only when the User asks** (for example, a finished report goes
   where the User asks), and say exactly what you changed.

@@ -77,7 +77,7 @@ discussion, with a 30-minute timeout per instruction.
   sprint's own documents (in the room's root); the work itself (code and
   other artifacts) goes in your worktree. With
   no active sprint, don't create notes unless asked.
-- **Follow-up jobs go in the room root's `discussions/queue/`** (using the absolute path given in
+- **Queued boards go in the room root's `discussions/queue/`** (using the absolute path given in
   your prompt, per `citizenship.md`) — never in your worktree and never committed on your branch,
   so they appear in Boards immediately without a merge.
 - The User may point you at documents in `discussions/<name>/` (agent-room's own design history

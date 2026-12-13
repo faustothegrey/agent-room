@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createQueue, parseJobMarkdown, serializeJobMarkdown } from '../src/queue.mjs';
+import { createQueue, parseQueuedBoardMarkdown, serializeQueuedBoardMarkdown } from '../src/queue.mjs';
 import * as boardKinds from '../src/board-kinds.mjs';
 import { createBoards } from '../src/boards.mjs';
 import { createRoutes } from '../src/docs-routes.mjs';
@@ -22,7 +22,7 @@ function makeTempRoom(t, { dataAnalysis = false } = {}) {
   return { root, queueStateFile: join(stateDir, 'queue.json') };
 }
 
-function writeAgentJob(root, filename, content) {
+function writeAgentQueuedBoard(root, filename, content) {
   const dir = join(root, 'discussions', 'queue');
   mkdirSync(dir, { recursive: true });
   const full = join(dir, filename);
@@ -30,24 +30,24 @@ function writeAgentJob(root, filename, content) {
   return full;
 }
 
-test('concurrent agent add during user reorder keeps both the move and the new job at the bottom without rewriting agent files', async (t) => {
+test('concurrent agent add during user reorder keeps both the move and the new queued board at the bottom without rewriting agent files', async (t) => {
   const room = makeTempRoom(t);
-  const rawA = '---\nkind: sprint\ntitle: Job A\nwhy: First reason\nfrom: discussions/2026-12-10-source\nby: Claude\ndate: 2026-12-10\n---\n\nOpening A\n';
-  const rawB = '---\nkind: research\ntitle: Job B\nwhy: Second reason\nfrom: discussions/2026-12-11-source\nby: Codex\ndate: 2026-12-11\ndeep: true\n---\n\nOpening B\n';
-  const rawC = '---\nkind: brainstorm\ntitle: Job C\nwhy: Third reason\ndate: 2026-12-12\n---\n\nOpening C\n';
-  const fileA = writeAgentJob(room.root, 'a.md', rawA);
-  const fileB = writeAgentJob(room.root, 'b.md', rawB);
-  const fileC = writeAgentJob(room.root, 'c.md', rawC);
+  const rawA = '---\nkind: sprint\ntitle: Board A\nwhy: First reason\nfrom: discussions/2026-12-10-source\nby: Claude\ndate: 2026-12-10\n---\n\nOpening A\n';
+  const rawB = '---\nkind: research\ntitle: Board B\nwhy: Second reason\nfrom: discussions/2026-12-11-source\nby: Codex\ndate: 2026-12-11\ndeep: true\n---\n\nOpening B\n';
+  const rawC = '---\nkind: brainstorm\ntitle: Board C\nwhy: Third reason\ndate: 2026-12-12\n---\n\nOpening C\n';
+  const fileA = writeAgentQueuedBoard(room.root, 'a.md', rawA);
+  const fileB = writeAgentQueuedBoard(room.root, 'b.md', rawB);
+  const fileC = writeAgentQueuedBoard(room.root, 'c.md', rawC);
 
   const q = createQueue({ boardKinds, boards: { roomType: () => 'app' } });
-  assert.deepEqual(q.listJobs(room).map((j) => j.id), ['a.md', 'b.md', 'c.md']);
+  assert.deepEqual(q.listQueuedBoards(room).map((b) => b.id), ['a.md', 'b.md', 'c.md']);
 
-  // Agent drops a new job file concurrently while the User moves C above B (based on [a, b, c]).
-  const rawD = '---\nkind: workbench\ntitle: Job D\nwhy: Agent follow-up\nfrom: discussions/2026-12-12-other\nby: Agy\ndate: 2026-12-12\n---\n\n/fix the thing\n';
-  const fileD = writeAgentJob(room.root, 'd.md', rawD);
+  // Agent drops a new queued board file concurrently while the User moves C above B (based on [a, b, c]).
+  const rawD = '---\nkind: workbench\ntitle: Board D\nwhy: Agent follow-up\nfrom: discussions/2026-12-12-other\nby: Agy\ndate: 2026-12-12\n---\n\n/fix the thing\n';
+  const fileD = writeAgentQueuedBoard(room.root, 'd.md', rawD);
 
   const res = await q.saveQueue(room, { action: 'reorder', order: ['a.md', 'c.md', 'b.md'] });
-  assert.deepEqual(res.jobs.map((j) => j.id), ['a.md', 'c.md', 'b.md', 'd.md']);
+  assert.deepEqual(res.queuedBoards.map((b) => b.id), ['a.md', 'c.md', 'b.md', 'd.md']);
 
   // None of the agent-created files were rewritten.
   assert.equal(readFileSync(fileA, 'utf8'), rawA);
@@ -57,18 +57,18 @@ test('concurrent agent add during user reorder keeps both the move and the new j
 
   // Order survives a reload (fresh createQueue instance reading the same state file).
   const reloaded = createQueue({ boardKinds, boards: { roomType: () => 'app' } });
-  const afterReload = reloaded.listJobs(room);
-  assert.deepEqual(afterReload.map((j) => j.id), ['a.md', 'c.md', 'b.md', 'd.md']);
+  const afterReload = reloaded.listQueuedBoards(room);
+  assert.deepEqual(afterReload.map((b) => b.id), ['a.md', 'c.md', 'b.md', 'd.md']);
   assert.deepEqual(afterReload[2].researchKind, { deep: true, theoretical: false });
   assert.deepEqual(afterReload[0].researchKind, { deep: false, theoretical: false });
 });
 
-test('Start removes the job only on acceptance; create-board -> fail-send -> reload -> retry sends to the same board without creating a duplicate', async (t) => {
+test('Start removes the queued board only on acceptance; create-board -> fail-send -> reload -> retry sends to the same board without creating a duplicate', async (t) => {
   const room = makeTempRoom(t);
-  const jobFile = writeAgentJob(
+  const boardFile = writeAgentQueuedBoard(
     room.root,
     '2026-12-12-follow-up.md',
-    serializeJobMarkdown({
+    serializeQueuedBoardMarkdown({
       kind: 'sprint',
       title: 'Follow-up sprint',
       why: 'Test retry safety',
@@ -85,7 +85,7 @@ test('Start removes the job only on acceptance; create-board -> fail-send -> rel
 
   const makeBoardsPort = () => ({
     roomType: () => 'app',
-    async startQueueJob(_room, { job, pendingBoardRef, onBoardCreated }) {
+    async startQueuedBoard(_room, { queuedBoard, pendingBoardRef, onBoardCreated }) {
       let boardRef = pendingBoardRef;
       if (!boardRef) {
         boardRef = `discussions/2026-12-12-follow-up-sprint-${createdBoards.length + 1}`;
@@ -96,42 +96,42 @@ test('Start removes the job only on acceptance; create-board -> fail-send -> rel
       if (shouldFailSend) {
         throw new Error('Board rejected the opening text');
       }
-      delivered.push({ boardRef, text: job.body });
+      delivered.push({ boardRef, text: queuedBoard.body });
       return { boardRef, url: `/r/test/__room` };
     },
   });
 
   const q1 = createQueue({ boardKinds, boards: makeBoardsPort() });
 
-  // Attempt 1: board is created, then sending fails -> job MUST stay queued and state records pendingBoard.
+  // Attempt 1: board is created, then sending fails -> queued board MUST stay queued and state records pendingBoard.
   const bodyText = 'Start implementing the retry-safe queue.';
   await assert.rejects(
     () => q1.saveQueue(room, { action: 'start', id: '2026-12-12-follow-up.md', expectedBody: bodyText }),
     /Board rejected the opening text/,
   );
   assert.equal(createdBoards.length, 1);
-  assert.equal(existsSync(jobFile), true, 'job file stays when send fails');
-  assert.equal(q1.listJobs(room)[0].pendingBoard, createdBoards[0]);
+  assert.equal(existsSync(boardFile), true, 'queued board file stays when send fails');
+  assert.equal(q1.listQueuedBoards(room)[0].pendingBoard, createdBoards[0]);
 
   // Simulate a reload: brand-new queue instance reads the persisted state file.
   shouldFailSend = false;
   const q2 = createQueue({ boardKinds, boards: makeBoardsPort() });
-  assert.equal(q2.listJobs(room)[0].pendingBoard, createdBoards[0]);
+  assert.equal(q2.listQueuedBoards(room)[0].pendingBoard, createdBoards[0]);
 
-  // Attempt 2 (retry after reload): sends to the SAME board without creating a duplicate, then deletes the job.
+  // Attempt 2 (retry after reload): sends to the SAME board without creating a duplicate, then deletes the queued board.
   const started = await q2.saveQueue(room, { action: 'start', id: '2026-12-12-follow-up.md', expectedBody: bodyText });
   assert.equal(started.ok, true);
   assert.equal(started.boardRef, createdBoards[0]);
   assert.equal(createdBoards.length, 1, 'no duplicate board was created');
   assert.deepEqual(delivered, [{ boardRef: createdBoards[0], text: 'Start implementing the retry-safe queue.' }]);
-  assert.equal(existsSync(jobFile), false, 'job file deleted only after acceptance');
-  assert.deepEqual(q2.listJobs(room), []);
+  assert.equal(existsSync(boardFile), false, 'queued board file deleted only after acceptance');
+  assert.deepEqual(q2.listQueuedBoards(room), []);
   assert.deepEqual(q2.readState(room).pending, {});
 });
 
 test('discussions/queue/ never appears as a board in listedBoards', (t) => {
   const room = makeTempRoom(t);
-  writeAgentJob(room.root, '2026-12-12-item.md', '---\nkind: sprint\ntitle: Queued\n---\n\nHello\n');
+  writeAgentQueuedBoard(room.root, '2026-12-12-item.md', '---\nkind: sprint\ntitle: Queued\n---\n\nHello\n');
   mkdirSync(join(room.root, 'discussions', '2026-12-12-real-sprint'), { recursive: true });
   mkdirSync(join(room.root, 'brainstorms', '2026-12-12-real-idea'), { recursive: true });
 
@@ -163,13 +163,13 @@ test('add, edit, drop, research defaults, and room-type creation rules', async (
   const appQ = createQueue({ boardKinds, boards: { roomType: () => 'app' } });
   t.after(() => appQ.stopWatcher(appRoom));
 
-  // App room refuses analysis jobs.
+  // App room refuses analysis boards.
   await assert.rejects(
     () => appQ.saveQueue(appRoom, { action: 'add', kind: 'analysis', title: 'Nope', body: 'Hello' }),
     /cannot be created in this room/,
   );
 
-  // Add a research job with default Feasibility (neither deep nor theoretical).
+  // Add a research queued board with default Feasibility (neither deep nor theoretical).
   const added = await appQ.saveQueue(appRoom, {
     action: 'add',
     kind: 'research',
@@ -178,8 +178,8 @@ test('add, edit, drop, research defaults, and room-type creation rules', async (
     from: 'discussions/2026-12-12-origin',
     body: 'Is this feasible?',
   });
-  assert.equal(added.jobs.length, 1);
-  assert.deepEqual(added.jobs[0].researchKind, { deep: false, theoretical: false });
+  assert.equal(added.queuedBoards.length, 1);
+  assert.deepEqual(added.queuedBoards[0].researchKind, { deep: false, theoretical: false });
 
   // Edit it to Deep + Theoretical.
   const edited = await appQ.saveQueue(appRoom, {
@@ -192,12 +192,12 @@ test('add, edit, drop, research defaults, and room-type creation rules', async (
     researchKind: { deep: true, theoretical: true },
     body: 'Investigate deeply.',
   });
-  assert.equal(edited.jobs[0].title, 'Deep theory check');
-  assert.deepEqual(edited.jobs[0].researchKind, { deep: true, theoretical: true });
+  assert.equal(edited.queuedBoards[0].title, 'Deep theory check');
+  assert.deepEqual(edited.queuedBoards[0].researchKind, { deep: true, theoretical: true });
 
   // Drop removes the file.
   const dropped = await appQ.saveQueue(appRoom, { action: 'drop', id: added.id });
-  assert.deepEqual(dropped.jobs, []);
+  assert.deepEqual(dropped.queuedBoards, []);
   assert.deepEqual(readdirSync(join(appRoom.root, 'discussions', 'queue')), []);
 
   // Data-analysis room allows analysis and refuses sprint/workbench.
@@ -214,7 +214,7 @@ test('add, edit, drop, research defaults, and room-type creation rules', async (
     title: 'Revenue check',
     body: 'Analyze Q4 revenue.',
   });
-  assert.equal(daAdded.jobs[0].kind, 'analysis');
+  assert.equal(daAdded.queuedBoards[0].kind, 'analysis');
 });
 
 test('watcher picks up new files dropped into discussions/queue/ without reload', async (t) => {
@@ -239,13 +239,13 @@ test('watcher picks up new files dropped into discussions/queue/ without reload'
   q.ensureWatcher(room);
   await new Promise((r) => setTimeout(r, 50));
 
-  writeAgentJob(room.root, '2026-12-12-watched.md', '---\nkind: sprint\ntitle: Watched job\n---\n\nHello watcher\n');
+  writeAgentQueuedBoard(room.root, '2026-12-12-watched.md', '---\nkind: sprint\ntitle: Watched board\n---\n\nHello watcher\n');
   await Promise.race([
     changed,
     new Promise((_, reject) => setTimeout(() => reject(new Error('watcher timed out')), 2000)),
   ]);
   assert.ok(changes >= 1);
-  assert.deepEqual(q.listJobs(room).map((j) => j.title), ['Watched job']);
+  assert.deepEqual(q.listQueuedBoards(room).map((b) => b.title), ['Watched board']);
 });
 
 test('HTTP /__queue GET and POST routes enforce same-page checks and return queue data', async (t) => {
@@ -291,13 +291,13 @@ test('HTTP /__queue GET and POST routes enforce same-page checks and return queu
   // GET works.
   const getRes = await callRoute('GET');
   assert.equal(getRes.status, 200);
-  assert.deepEqual(JSON.parse(getRes.body), { jobs: [] });
+  assert.deepEqual(JSON.parse(getRes.body), { queuedBoards: [] });
 
   // POST without JSON content-type is refused.
   const badRes = await callRoute('POST', { action: 'add', kind: 'sprint', title: 'X', body: 'Y' });
   assert.equal(badRes.status, 403);
 
-  // POST with same-page headers adds the job.
+  // POST with same-page headers adds the queued board.
   const postRes = await callRoute(
     'POST',
     { action: 'add', kind: 'sprint', title: 'Via HTTP', body: 'Launch me' },
@@ -305,17 +305,17 @@ test('HTTP /__queue GET and POST routes enforce same-page checks and return queu
   );
   assert.equal(postRes.status, 200);
   const parsed = JSON.parse(postRes.body);
-  assert.equal(parsed.jobs.length, 1);
-  assert.equal(parsed.jobs[0].title, 'Via HTTP');
+  assert.equal(parsed.queuedBoards.length, 1);
+  assert.equal(parsed.queuedBoards[0].title, 'Via HTTP');
 });
 
-test('parseJobMarkdown handles missing front matter and quoted YAML values', () => {
-  const plain = parseJobMarkdown('Just an opening prompt.', { id: '2026-12-12-my-idea.md' });
+test('parseQueuedBoardMarkdown handles missing front matter and quoted YAML values', () => {
+  const plain = parseQueuedBoardMarkdown('Just an opening prompt.', { id: '2026-12-12-my-idea.md' });
   assert.equal(plain.kind, 'sprint');
   assert.equal(plain.title, 'my idea');
   assert.equal(plain.body, 'Just an opening prompt.');
 
-  const quoted = parseJobMarkdown('---\nkind: "research"\ntitle: "Fix: colon #1"\nwhy: \'Keep it simple\'\ndeep: true\n---\n\nBody text', { id: 'x.md' });
+  const quoted = parseQueuedBoardMarkdown('---\nkind: "research"\ntitle: "Fix: colon #1"\nwhy: \'Keep it simple\'\ndeep: true\n---\n\nBody text', { id: 'x.md' });
   assert.equal(quoted.kind, 'research');
   assert.equal(quoted.title, 'Fix: colon #1');
   assert.equal(quoted.why, 'Keep it simple');
@@ -323,12 +323,12 @@ test('parseJobMarkdown handles missing front matter and quoted YAML values', () 
   assert.equal(quoted.body, 'Body text');
 });
 
-test('Start refuses if job text changed since preview, and refuses Edit/Drop while starting', async (t) => {
+test('Start refuses if queued board text changed since preview, and refuses Edit/Drop while starting', async (t) => {
   const room = makeTempRoom(t);
-  const jobFile = writeAgentJob(
+  const boardFile = writeAgentQueuedBoard(
     room.root,
     '2026-12-12-confirm.md',
-    serializeJobMarkdown({
+    serializeQueuedBoardMarkdown({
       kind: 'sprint',
       title: 'Confirm me',
       body: 'Original opening text',
@@ -344,19 +344,19 @@ test('Start refuses if job text changed since preview, and refuses Edit/Drop whi
     boardKinds,
     boards: {
       roomType: () => 'app',
-      async startQueueJob(_room, { job }) {
+      async startQueuedBoard(_room, { queuedBoard }) {
         createdCount++;
         startEntered?.();
         await new Promise((r) => { releaseStart = r; });
-        return { boardRef: 'discussions/2026-12-12-confirm-me', url: '/r/x/__room', alreadyAccepted: false, text: job.body };
+        return { boardRef: 'discussions/2026-12-12-confirm-me', url: '/r/x/__room', alreadyAccepted: false, text: queuedBoard.body };
       },
     },
   });
 
   // File changes on disk after user opened the Start preview.
   writeFileSync(
-    jobFile,
-    serializeJobMarkdown({
+    boardFile,
+    serializeQueuedBoardMarkdown({
       kind: 'sprint',
       title: 'Confirm me',
       body: 'Updated opening text',
@@ -368,7 +368,7 @@ test('Start refuses if job text changed since preview, and refuses Edit/Drop whi
     (err) => {
       assert.equal(err.status, 409);
       assert.equal(err.payload?.changed, true);
-      assert.equal(err.payload?.job?.body, 'Updated opening text');
+      assert.equal(err.payload?.queuedBoard?.body, 'Updated opening text');
       return /changed since you opened Start/i.test(err.message);
     },
   );
@@ -390,16 +390,16 @@ test('Start refuses if job text changed since preview, and refuses Edit/Drop whi
   releaseStart();
   const done = await startPromise;
   assert.equal(done.ok, true);
-  assert.equal(existsSync(jobFile), false);
+  assert.equal(existsSync(boardFile), false);
 });
 
-test('real message path: room ending before transcript recording keeps job for retry; retry records and clears', async (t) => {
+test('real message path: room ending before transcript recording keeps queued board for retry; retry records and clears', async (t) => {
   const room = makeTempRoom(t);
   const openingText = 'Investigate the real message acceptance path.';
-  const jobFile = writeAgentJob(
+  const boardFile = writeAgentQueuedBoard(
     room.root,
     '2026-12-12-deep-check.md',
-    serializeJobMarkdown({
+    serializeQueuedBoardMarkdown({
       kind: 'research',
       title: 'Deep check',
       why: 'Verify real message path',
@@ -487,11 +487,11 @@ test('real message path: room ending before transcript recording keeps job for r
   await ui1.ended(lastCreatedCtx);
 
   await assert.rejects(() => firstAttempt, /room ended before the board recorded the opening message/i);
-  assert.equal(existsSync(jobFile), true, 'job file stays when room ends before transcript recording');
-  assert.equal(ui1.getQueue(rootCtx1).jobs[0].pendingBoard, `discussions/${createdName}`);
-  assert.equal(ui1.getQueue(rootCtx1).jobs[0].pendingStatus, 'sending');
+  assert.equal(existsSync(boardFile), true, 'queued board file stays when room ends before transcript recording');
+  assert.equal(ui1.getQueue(rootCtx1).queuedBoards[0].pendingBoard, `discussions/${createdName}`);
+  assert.equal(ui1.getQueue(rootCtx1).queuedBoards[0].pendingStatus, 'sending');
 
-  // 2. Simulate restart (fresh rooms map + fresh versioned ui.mjs) with the job still marked `sending`.
+  // 2. Simulate restart (fresh rooms map + fresh versioned ui.mjs) with the queued board still marked `sending`.
   rooms.clear();
   drainInput = true;
   const ui2 = await import(`../src/ui.mjs?v=queue-real-2-${Date.now()}`);
@@ -511,7 +511,7 @@ test('real message path: room ending before transcript recording keeps job for r
       return /may already have been sent/i.test(err.message);
     },
   );
-  assert.equal(existsSync(jobFile), true, 'ambiguous sending does not clear job');
+  assert.equal(existsSync(boardFile), true, 'ambiguous sending does not clear queued board');
 
   // Explicit Send again (forceResend: true) sends once to the SAME board and clears once recorded.
   const res = await ui2.saveQueue(rootCtx2, {
@@ -525,7 +525,7 @@ test('real message path: room ending before transcript recording keeps job for r
   assert.equal(res.boardRef, `discussions/${createdName}`);
   const dirsAfterRetry = readdirSync(join(room.root, 'discussions')).filter((n) => n !== 'queue');
   assert.deepEqual(dirsAfterRetry, [createdName], 'no duplicate board directory was created');
-  assert.equal(existsSync(jobFile), false, 'job deleted once transcript recorded the opening message');
+  assert.equal(existsSync(boardFile), false, 'queued board deleted once transcript recorded the opening message');
 
   // Verify the opening message is actually recorded in the board's transcript file on disk.
   const tDir = join(room.root, 'discussions', createdName, 'transcripts');
@@ -534,25 +534,25 @@ test('real message path: room ending before transcript recording keeps job for r
   await activeHandlePromise;
 });
 
-test('restart after accepted: retry clears discussion and workbench jobs without resending', async (t) => {
+test('restart after accepted: retry clears discussion and workbench queued boards without resending', async (t) => {
   const room = makeTempRoom(t);
   const discText = 'Already recorded discussion prompt.';
   const discBoard = '2026-12-12-already-recorded';
-  const discJobFile = writeAgentJob(
+  const discBoardFile = writeAgentQueuedBoard(
     room.root,
     '2026-12-12-already-recorded.md',
-    serializeJobMarkdown({ kind: 'sprint', title: 'Already recorded', body: discText }),
+    serializeQueuedBoardMarkdown({ kind: 'sprint', title: 'Already recorded', body: discText }),
   );
 
   const wbText = 'Already accepted workbench instruction.';
   const wbBoard = '2026-12-12-already-wb';
-  const wbJobFile = writeAgentJob(
+  const wbBoardFile = writeAgentQueuedBoard(
     room.root,
     '2026-12-12-already-wb.md',
-    serializeJobMarkdown({ kind: 'workbench', title: 'Already wb', body: wbText }),
+    serializeQueuedBoardMarkdown({ kind: 'workbench', title: 'Already wb', body: wbText }),
   );
 
-  // Persist explicit `accepted` launch state as if agent-room restarted right after acceptance, before deleting the job files.
+  // Persist explicit `accepted` launch state as if agent-room restarted right after acceptance, before deleting the queued board files.
   writeFileSync(
     room.queueStateFile,
     JSON.stringify({
@@ -589,7 +589,7 @@ test('restart after accepted: retry clears discussion and workbench jobs without
   Object.assign(ctx, await ui.load(ctx, `?v=queue-restart-accepted-${Date.now()}`));
   rooms.set(ctx.key, ctx);
 
-  // Retry discussion job -> clears without resending or creating a duplicate.
+  // Retry discussion queued board -> clears without resending or creating a duplicate.
   const discRes = await ui.saveQueue(ctx, {
     action: 'start',
     id: '2026-12-12-already-recorded.md',
@@ -598,10 +598,10 @@ test('restart after accepted: retry clears discussion and workbench jobs without
   assert.equal(discRes.ok, true);
   assert.equal(discRes.alreadyAccepted, true);
   assert.equal(discRes.boardRef, `discussions/${discBoard}`);
-  assert.equal(existsSync(discJobFile), false);
+  assert.equal(existsSync(discBoardFile), false);
   assert.equal(addRoomCalls, 0);
 
-  // Retry workbench job -> clears without resending or creating a duplicate.
+  // Retry workbench queued board -> clears without resending or creating a duplicate.
   const wbRes = await ui.saveQueue(ctx, {
     action: 'start',
     id: '2026-12-12-already-wb.md',
@@ -610,18 +610,18 @@ test('restart after accepted: retry clears discussion and workbench jobs without
   assert.equal(wbRes.ok, true);
   assert.equal(wbRes.alreadyAccepted, true);
   assert.equal(wbRes.boardRef, `discussions/${wbBoard}`);
-  assert.equal(existsSync(wbJobFile), false);
+  assert.equal(existsSync(wbBoardFile), false);
   assert.equal(addRoomCalls, 0);
-  assert.deepEqual(ui.getQueue(ctx).jobs, []);
+  assert.deepEqual(ui.getQueue(ctx).queuedBoards, []);
 });
 
 test('explicit refusal rejects queueAcceptWaiter, clears starting and sending so ordinary retry needs no forceResend', async (t) => {
   const room = makeTempRoom(t);
   const openingText = '@A Start with a disabled agent.';
-  const jobFile = writeAgentJob(
+  const boardFile = writeAgentQueuedBoard(
     room.root,
     '2026-12-12-refused.md',
-    serializeJobMarkdown({ kind: 'sprint', title: 'Refused sprint', body: openingText }),
+    serializeQueuedBoardMarkdown({ kind: 'sprint', title: 'Refused sprint', body: openingText }),
   );
 
   const ui = await import(`../src/ui.mjs?v=queue-refused-${Date.now()}`);
@@ -675,21 +675,21 @@ test('explicit refusal rejects queueAcceptWaiter, clears starting and sending so
   );
   await activeHandlePromise;
 
-  assert.equal(existsSync(jobFile), true, 'job file stays queued when refused');
-  const jobs = ui.getQueue(rootCtx).jobs;
-  assert.equal(jobs.length, 1);
-  assert.equal(jobs[0].starting, false, 'starting flag is cleared after refusal');
-  assert.equal(jobs[0].pendingStatus, 'created', 'explicit refusal clears sending back to created');
+  assert.equal(existsSync(boardFile), true, 'queued board file stays queued when refused');
+  const queuedBoards = ui.getQueue(rootCtx).queuedBoards;
+  assert.equal(queuedBoards.length, 1);
+  assert.equal(queuedBoards[0].starting, false, 'starting flag is cleared after refusal');
+  assert.equal(queuedBoards[0].pendingStatus, 'created', 'explicit refusal clears sending back to created');
 
   // Re-enable A and retry without forceResend -> succeeds on the same board.
   for (const c of rooms.values()) c.state.disabledAgents = [];
   const retried = await ui.saveQueue(rootCtx, { action: 'start', id: '2026-12-12-refused.md', expectedBody: openingText });
   await activeHandlePromise;
   assert.equal(retried.ok, true);
-  assert.equal(existsSync(jobFile), false);
+  assert.equal(existsSync(boardFile), false);
 });
 
-test('transcript text alone (including Review notes + **Scope** heading) never clears a job without accepted state', async (t) => {
+test('transcript text alone (including Review notes + **Scope** heading) never clears a queued board without accepted state', async (t) => {
   const room = makeTempRoom(t);
   const shortText = 'Review notes';
   const boardName = '2026-12-12-review-notes';
@@ -699,10 +699,10 @@ test('transcript text alone (including Review notes + **Scope** heading) never c
     join(tDir, 'session-2026-12-12-1815.md'),
     `# Review notes\n\n**User**\n\nReview notes\n\n**Scope**\n\nDetails\n\n**A** (0s)\n\nPASS\n\n`,
   );
-  const jobFile = writeAgentJob(
+  const boardFile = writeAgentQueuedBoard(
     room.root,
     '2026-12-12-review.md',
-    serializeJobMarkdown({ kind: 'sprint', title: 'Review notes', body: shortText }),
+    serializeQueuedBoardMarkdown({ kind: 'sprint', title: 'Review notes', body: shortText }),
   );
   writeFileSync(
     room.queueStateFile,
@@ -742,11 +742,11 @@ test('transcript text alone (including Review notes + **Scope** heading) never c
   Object.assign(ctx, await ui.load(ctx, `?v=queue-no-text-match-${Date.now()}`));
   rooms.set(ctx.key, ctx);
 
-  // Must NOT clear the job from transcript text; must attempt to open the pending board to send.
+  // Must NOT clear the queued board from transcript text; must attempt to open the pending board to send.
   await assert.rejects(
     () => ui.saveQueue(ctx, { action: 'start', id: '2026-12-12-review.md', expectedBody: shortText }),
     /STOP_AFTER_NOT_CLEARING/,
   );
-  assert.equal(openedExistingBoard, true, 'transcript text alone did not clear the job');
-  assert.equal(existsSync(jobFile), true);
+  assert.equal(openedExistingBoard, true, 'transcript text alone did not clear the queued board');
+  assert.equal(existsSync(boardFile), true);
 });

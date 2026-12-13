@@ -13,7 +13,7 @@ your role and the closing statement, not an implementation plan.
 about the sprint's folder, writing notes, closing statements and `pending-instructions.md` applies only
 to sprints. A **brainstorm** has its own folder, `brainstorms/<name>/` in the root (given with
 your first message), where agent-room saves its transcripts. In a brainstorm, **write nothing
-except drawings, in that folder's `drawings/`** (and new follow-up job files in
+except drawings, in that folder's `drawings/`** (and new queued board files in
 `discussions/queue/`, per `citizenship.md`); you may read the project and any files the User
 attaches in that folder's `files/` (those are input to read, not something you create). Brainstorm
 agents may read `knowledge/` but must not write to it. In a
@@ -42,7 +42,7 @@ are the source, and a summary of them may omit details.
   ones in `discussions/deferred/`. Treat those as history or postponed ideas, not current
   decisions, unless the User says otherwise.
 - You can read and write files anywhere, but **write outside the sprint's folder only when
-  the User asks you to** (other than new follow-up job files in `discussions/queue/`, per
+  the User asks you to** (other than new queued board files in `discussions/queue/`, per
   `citizenship.md`), and say exactly what you changed. Implementation is out of scope: it
   happens outside this room.
 - **Project documents live in the root**; a sprint's own notes stay in its folder. Moving a

@@ -13,7 +13,7 @@ import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
 import { boardRowStatus } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
-import type { BoardKind, FinderRequest, PromptTestRequest, QueueData, QueueJob, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
+import type { BoardKind, FinderRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
@@ -378,7 +378,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     return () => { document.removeEventListener('click', close); document.removeEventListener('keydown', escape); for (const timer of Object.values(actionTimers.current)) clearTimeout(timer); };
   }, []);
   const [boardSections, setBoardSections] = useState(() => new Set(['sprints', 'analysis', 'research', 'brainstorms', 'queue']));
-  const [queueJobs, setQueueJobs] = useState<QueueJob[]>([]);
+  const [queuedBoards, setQueuedBoards] = useState<QueuedBoard[]>([]);
   const [orderRevision, setOrderRevision] = useState(0);
   const [dragged, setDragged] = useState<{ kind: OrderKind; name: string; names: string[] } | null>(null);
   const [subtab, setSubtab] = useState<'explorer' | 'document' | 'preview'>('explorer');
@@ -1330,7 +1330,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           const response = await fetch('__queue');
           if (!response?.ok) return;
           const data = await response.json() as Partial<QueueData>;
-          if (Array.isArray(data?.jobs)) setQueueJobs(data.jobs);
+          if (Array.isArray(data?.queuedBoards)) setQueuedBoards(data.queuedBoards);
         } catch {}
       };
       if (event.type === 'reset') {
@@ -1797,7 +1797,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         <details className="list-section" open={boardSections.has('research')} onToggle={(e) => sectionToggle('research', e.currentTarget.open)}><summary><span className="boards-header"><span>Research ({research.length + unstartedOf('research').length})</span>{room && canAddBoards && canCreate('research') && <span className="boards-new"><button type="button" title="Open a research board: investigate one question with no worker, saved in discussions/ with a .research marker." aria-label="New research" className={armedCreation['/research'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); createBoard('/research'); }}>+🔬</button></span>}</span>{(armedCreation['/research']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('research')}{research.map((name) => boardRow(name, 'discussions/' + name, false))}{researchHint && <span className="hint">{researchHint}</span>}</details>
         <details className="list-section" open={boardSections.has('brainstorms')} onToggle={(e) => sectionToggle('brainstorms', e.currentTarget.open)}><summary><span className="boards-header"><span>Brainstorms ({orderedBrainstorms.length + unstartedOf('brainstorms').length})</span>{room && canAddBoards && canCreate('brainstorm') && <span className="boards-new"><button type="button" title={isDataAnalysis ? (room.multi ? 'A conversation with the same agents, beside the open boards, saved in brainstorms/: its first message names it. It may read knowledge/ but does not write to it.' : 'A conversation with the same agents, saved in brainstorms/: its first message names it. It ends this session.') : (room.multi ? 'A conversation with the same agents, beside the open sprints and brainstorms, saved in brainstorms/: its first message names it. It sends no work to the worker; turn it into a sprint for that.' : 'A conversation with the same agents, saved in brainstorms/: its first message names it. It sends no work to the worker; turn it into a sprint for that. It ends this session.')} aria-label="New brainstorm" className={armedCreation['/brainstorm'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); createBoard('/brainstorm'); }}>+💡</button></span>}</span>{(armedCreation['/brainstorm']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('brainstorms')}{orderedBrainstorms.map((name) => boardRow(name, 'brainstorms/' + name, true, false, canOrder ? { kind: 'brainstorms', names: orderedBrainstorms } : undefined))}{brainstormsHint && <span className="hint">{brainstormsHint}</span>}</details>
         <BoardQueue
-          jobs={queueJobs}
+          queuedBoards={queuedBoards}
           open={boardSections.has('queue')}
           onToggle={(isOpen) => sectionToggle('queue', isOpen)}
           creatable={policy?.creatable ?? (isDataAnalysis ? ['analysis', 'research', 'brainstorm'] : ['sprint', 'workbench', 'research', 'brainstorm'])}
@@ -1807,7 +1807,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           setRowMenu={(key) => { rowMenuRef.current = key; setRowMenu(key); }}
           onOpenRowMenu={(key) => { if (actionsMenu.current) actionsMenu.current.open = false; rowMenuRef.current = key; setRowMenu(key); }}
           post={(path, body) => post(path, body)}
-          onQueueChange={setQueueJobs}
+          onQueueChange={setQueuedBoards}
           onStarted={(url) => { if (url) notesGuard(() => navigate(url)); }}
           boardUrlFor={(boardRef) => room?.open?.find((entry) => entry.active === boardRef)?.url ?? null}
           onOpenBoard={(boardRef) => {

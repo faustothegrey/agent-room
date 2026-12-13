@@ -18,7 +18,7 @@ flowchart LR
 
 - `src/notes.mjs` — personal notes CRUD and tag storage outside the room folder (`test/notes.test.mjs`).
 - `src/host-shell.mjs` — loopback-only token endpoint, `node-pty` WebSocket shell, `ownHost` check, and macOS Open-in-Finder (`test/host-shell.test.mjs`).
-- `src/mcp.mjs` — local MCP JSON-RPC stdio server (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`, `list_queue`, `read_job`) talking to the running server over `127.0.0.1` (`test/mcp.test.mjs`).
+- `src/mcp.mjs` — local MCP JSON-RPC stdio server (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`, `list_board_queue`, `read_queued_board`) talking to the running server over `127.0.0.1` (`test/mcp.test.mjs`).
 
 ## Notes
 

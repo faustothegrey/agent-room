@@ -44,7 +44,7 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing, and session capture/restore (reads worker Git/worktree facts through `lanes.mjs`'s `workerFacts` port); reloaded with the room. |
 | `src/checkpoints.mjs` | Local checkpoint and closed-board storage under `~/.local/state/agent-room/paused/`; reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard and scheduled run execution (the per-workshop timer lives in `src/ui.mjs`). |
-| `src/queue.mjs` | Room-local Boards job queue: reads Markdown files in `discussions/queue/`, keeps UI order and pending launch state in `~/.local/state/agent-room/queues/`, watches for new files, verifies confirmed text on Start, and launches jobs through Boards; reloaded with the room. |
+| `src/queue.mjs` | Room-local Boards board queue: reads Markdown files in `discussions/queue/`, keeps UI order and pending launch state in `~/.local/state/agent-room/queues/`, watches for new files, verifies confirmed text on Start, and launches queued boards through Boards; reloaded with the room. |
 | `src/monitor.mjs` | Quota, provider and process monitoring, health and prompt tests. |
 | `src/workshop.mjs` | Worker queues, recovery and task execution, workbench instructions, auto dev and summary checks; reloaded with the room. |
 | `src/lanes.mjs` | Worker worktrees, Git snapshots, merge/discard/catch-up actions, Boards-facing `workerFacts` port, worker information, test reports and branch diagrams; reloaded with the room. |
@@ -70,7 +70,7 @@ flowchart LR
   UI --> W[workshop.mjs: worker queues and auto dev]
   UI --> L[lanes.mjs: worktrees and Git actions]
   UI --> S[scheduler.mjs: schedule and quota guard]
-  UI --> Q[queue.mjs: Boards job queue]
+  UI --> Q[queue.mjs: Boards board queue]
   UI --> M[monitor.mjs: quota and provider health]
   UI --> D[docs modules: HTTP and events]
   B -. callbacks .-> UI

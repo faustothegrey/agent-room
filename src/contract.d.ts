@@ -141,9 +141,9 @@ export interface ScheduleData { quotaFloor?: number; tasks: ScheduleTask[] }
 export type ScheduleRequest = { action: 'floor'; quotaFloor: number } | { action: 'toggle'; id: string; enabled: boolean } | { action: 'delete'; id: string }
   // researchKind: the kind the task's board is created with (missing: Feasibility); kept as it was once the task has a board.
   | ({ action: 'add' } | { action: 'edit'; id: string }) & { researchKind?: ResearchKind } & ({ kind: 'research'; title: string; date: string; time: string; prompt: string } | { kind: 'recurring'; title: string; time: string; prompt: string; enabled: boolean });
-// GET/POST __queue (Boards job queue): room-local Markdown jobs in discussions/queue/ with order and pending launch state.
+// GET/POST __queue (Boards board queue): room-local Markdown queued boards in discussions/queue/ with order and pending launch state.
 export type QueuePendingStatus = 'created' | 'sending' | 'accepted';
-export interface QueueJob {
+export interface QueuedBoard {
   id: string;
   kind: BoardKind;
   title: string;
@@ -157,14 +157,14 @@ export interface QueueJob {
   pendingStatus: QueuePendingStatus | null;
   starting: boolean;
 }
-export interface QueueData { jobs: QueueJob[] }
+export interface QueueData { queuedBoards: QueuedBoard[] }
 export type QueueRequest =
   | { action: 'add'; kind: BoardKind; title: string; why?: string; from?: string; researchKind?: ResearchKind; body: string }
   | { action: 'edit'; id: string; kind: BoardKind; title: string; why?: string; from?: string; researchKind?: ResearchKind; body: string }
   | { action: 'drop'; id: string }
   | { action: 'reorder'; order: string[] }
   | { action: 'start'; id: string; expectedBody: string; forceResend?: boolean };
-export interface QueueStartReply extends QueueData { ok?: true; changed?: boolean; ambiguous?: boolean; job?: QueueJob; error?: string; boardRef?: string; url?: string | null; alreadyAccepted?: boolean }
+export interface QueueStartReply extends QueueData { ok?: true; changed?: boolean; ambiguous?: boolean; queuedBoard?: QueuedBoard; error?: string; boardRef?: string; url?: string | null; alreadyAccepted?: boolean }
 // GET __instructions (Instructions service): the prompt catalog, read-only.
 export interface InstructionSet { type: string; pieces: { id: string; intent: string; when: string; content: string }[] }
 // GET __provider-health (POST: check now) and POST __prompt-test { provider, model } (Providers service).

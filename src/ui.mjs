@@ -1897,9 +1897,9 @@ function rejectQueueWaiter(ctx, err, { refused = false } = {}) {
   }
   waiter.reject(err instanceof Error ? err : new Error(String(err)));
 }
-async function sendQueuedText(targetCtx, job, { onAccepted, onRefused } = {}) {
-  if (job.kind === 'workbench') {
-    const err = await sendWorkbenchInstruction(targetCtx, job.body, undefined, { strict: true });
+async function sendQueuedText(targetCtx, queuedBoard, { onAccepted, onRefused } = {}) {
+  if (queuedBoard.kind === 'workbench') {
+    const err = await sendWorkbenchInstruction(targetCtx, queuedBoard.body, undefined, { strict: true });
     if (typeof err === 'string') {
       onRefused?.();
       throw new Error(err);
@@ -1915,7 +1915,7 @@ async function sendQueuedText(targetCtx, job, { onAccepted, onRefused } = {}) {
     onRefused?.();
     throw new Error('This board is closing.');
   }
-  const to = /^@(\w[\w-]*)/.exec(job.body)?.[1].toLowerCase();
+  const to = /^@(\w[\w-]*)/.exec(queuedBoard.body)?.[1].toLowerCase();
   if (to && !targetCtx.room?.agents?.some((a) => a.name.toLowerCase() === to)) {
     onRefused?.();
     throw new Error(`Unknown agent @${to}.`);
@@ -1926,8 +1926,8 @@ async function sendQueuedText(targetCtx, job, { onAccepted, onRefused } = {}) {
     throw new Error('This board cannot accept messages.');
   }
   await new Promise((resolve, reject) => {
-    targetCtx.queueAcceptWaiter = { text: job.body, resolve, reject, onAccepted, onRefused };
-    Promise.resolve().then(() => sayFn(job.body, false, job.kind === 'research' ? job.researchKind : undefined)).then(
+    targetCtx.queueAcceptWaiter = { text: queuedBoard.body, resolve, reject, onAccepted, onRefused };
+    Promise.resolve().then(() => sayFn(queuedBoard.body, false, queuedBoard.kind === 'research' ? queuedBoard.researchKind : undefined)).then(
       (warning) => {
         if (typeof warning === 'string') rejectQueueWaiter(targetCtx, new Error(warning), { refused: true });
       },
@@ -1935,12 +1935,12 @@ async function sendQueuedText(targetCtx, job, { onAccepted, onRefused } = {}) {
     );
   });
 }
-const jobQueue = queueModule.createQueue({
+const boardQueue = queueModule.createQueue({
   boardKinds,
   boards: {
     roomType: (room) => readRoomType(ctxForQueueRoom(room).cwd),
     boardUrlFor: (room, ref) => boardUrlForRef(ctxForQueueRoom(room), ref),
-    startQueueJob: (room, req) => startQueueBoard(ctxForQueueRoom(room), { ...req, sendToBoard: sendQueuedText }),
+    startQueuedBoard: (room, req) => startQueueBoard(ctxForQueueRoom(room), { ...req, sendToBoard: sendQueuedText }),
   },
   notify: {
     onChange(room) {
@@ -1950,15 +1950,15 @@ const jobQueue = queueModule.createQueue({
   },
   startingFor: (room) => (shopOf(ctxForQueueRoom(room)).queueStarting ??= new Set()),
 });
-export const queueStateFile = (ctx) => jobQueue.queueStateFile(queueRoom(ctx));
-export const getQueue = (ctx) => jobQueue.getQueue(queueRoom(ctx));
-export const saveQueue = (ctx, body) => jobQueue.saveQueue(queueRoom(ctx), body);
+export const queueStateFile = (ctx) => boardQueue.queueStateFile(queueRoom(ctx));
+export const getQueue = (ctx) => boardQueue.getQueue(queueRoom(ctx));
+export const saveQueue = (ctx, body) => boardQueue.saveQueue(queueRoom(ctx), body);
 function startQueueWatcher(ctx) {
   const shop = shopOf(ctx);
   shop.stopQueueWatcher?.();
   const room = queueRoom(ctx);
-  jobQueue.ensureWatcher(room);
-  shop.stopQueueWatcher = () => jobQueue.stopWatcher(room);
+  boardQueue.ensureWatcher(room);
+  shop.stopQueueWatcher = () => boardQueue.stopWatcher(room);
 }
 function stopQueueWatcherIfLast(ctx) {
   const shop = ctx.shop;
