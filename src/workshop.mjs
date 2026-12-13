@@ -1156,11 +1156,25 @@ function isOngoing(ctx) {
   return !!ctx.busy || hasWorkerTask(ctx)
     || !!(shop && ctx.board && !ctx.state.brainstorm && shop.closing?.has(ctx.board.name));
 }
+function isWorkMerged(ctx, name) {
+  if (!name) return false;
+  const info = ctx.screen?.workerInfo;
+  if (info?.disabled || info?.error) return false;
+  if (info) {
+    if (info.pending?.some((p) => p.lane === name && (p.ahead > 0 || p.dirty))
+        || info.discardable?.includes(name)) {
+      return false;
+    }
+    if (info.cleanLanes?.includes(name)) return true;
+    return !!(boards.readMerged?.(ctx, name)?.merges?.length || info.merged?.includes(name));
+  }
+  return !!boards.readMerged?.(ctx, name)?.merges?.length;
+}
 function waitingState(ctx) {
   const f = boards.boardFacts(ctx);
   const workReady = !!ctx.workReady && f.allowsAutoDev;
   if (ctx.autoDev?.status === 'paused') {
-    return { waitingForInput: true, waitingReason: ctx.autoDev.reason || 'Auto dev paused', readyForAutoDev: false, workReady };
+    return { waitingForInput: true, waitingReason: ctx.autoDev.reason || 'Auto dev paused', readyForAutoDev: false, workReady, finished: false };
   }
   if (ctx.retryFailure?.available) {
     return {
@@ -1168,22 +1182,26 @@ function waitingState(ctx) {
       waitingReason: ctx.retryFailure.error ? `Worker failed: ${ctx.retryFailure.error}` : 'Worker failed: Retry available',
       readyForAutoDev: false,
       workReady,
+      finished: false,
     };
   }
   const offer = autoDevOffer(ctx);
   if (offer?.error) {
-    return { waitingForInput: true, waitingReason: offer.error, readyForAutoDev: false, workReady };
+    return { waitingForInput: true, waitingReason: offer.error, readyForAutoDev: false, workReady, finished: false };
   }
   const t = ctx.state?.transcript ?? [];
   const last = t.at(-1);
-  if (t.length > (ctx.workDispatchedLen ?? 0) && last?.outcome === 'agreed' && summaryHasNextStep(last.text) && !offer?.text
-      && !(workReady && summaryOutcome(last.text) === 'FINISH')) {
-    return { waitingForInput: true, waitingReason: null, readyForAutoDev: false, workReady };
+  const hasNewSummary = t.length > (ctx.workDispatchedLen ?? 0) && last?.outcome === 'agreed';
+  const isFinish = hasNewSummary && summaryOutcome(last.text) === 'FINISH';
+  const finished = f.allowsAutoDev && !workReady && isFinish && isWorkMerged(ctx, f.name);
+  if (hasNewSummary && summaryHasNextStep(last.text) && !offer?.text
+      && !(workReady && isFinish) && !finished) {
+    return { waitingForInput: true, waitingReason: null, readyForAutoDev: false, workReady, finished: false };
   }
   if (offer?.text) {
-    return { waitingForInput: false, waitingReason: null, readyForAutoDev: true, workReady };
+    return { waitingForInput: false, waitingReason: null, readyForAutoDev: true, workReady, finished: false };
   }
-  return { waitingForInput: false, waitingReason: null, readyForAutoDev: false, workReady };
+  return { waitingForInput: false, waitingReason: null, readyForAutoDev: false, workReady, finished };
 }
 // Timestamp waiting transitions when the room publishes its state, or when first observed.
 function waitingAttention(ctx, waiting) {
@@ -1256,12 +1274,18 @@ const laneActionsWorkshop = {
   broadcastWorkerInfo(ctx, info) {
     for (const c of siblings(ctx)) if (c.screen) { c.screen.workerInfo = info; toScreen(c, { type: 'workerinfo', info }); }
   },
+  clearWorkReady(ctx) {
+    ctx.workReady = false;
+  },
   applyWorkerInfoUpdates(updates) {
+    let first = null;
     for (const [c, info] of updates) {
       if (!c.screen) continue;
       c.screen.workerInfo = info;
       toScreen(c, { type: 'workerinfo', info });
+      first ??= c;
     }
+    if (first) showHeader(first);
   },
   notify: (ctx, text, error = false) => note(ctx, text, error),
   workNote: (ctx, text, error, label, owner) => workNote(ctx, text, error, label, owner),

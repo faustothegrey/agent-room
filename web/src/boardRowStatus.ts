@@ -2,7 +2,7 @@ import type { BoardKind, MergeReadiness, OpenBoard } from '../../src/contract';
 
 export type BoardRowStatusEntry = Partial<Pick<
   OpenBoard,
-  'ongoing' | 'working' | 'workerBusy' | 'started' | 'waitingForInput' | 'waitingReason' | 'readyForAutoDev' | 'workReady'
+  'ongoing' | 'working' | 'workerBusy' | 'started' | 'waitingForInput' | 'waitingReason' | 'readyForAutoDev' | 'workReady' | 'finished'
 >>;
 
 export interface BoardRowStatusInput {
@@ -30,7 +30,7 @@ export interface BoardRowStatus {
   conflictWarning: string | null;
 }
 
-type RowState = 'ongoing' | 'closed' | 'waiting for input' | 'not started' | 'ready for auto dev' | 'work ready' | 'idle';
+type RowState = 'ongoing' | 'closed' | 'waiting for input' | 'not started' | 'ready for auto dev' | 'work ready' | 'finished' | 'idle';
 
 // Priority order for a board row's primary state (first match wins).
 function resolveState(input: BoardRowStatusInput, workerBusy: boolean, hasConflicts: boolean): RowState {
@@ -42,6 +42,7 @@ function resolveState(input: BoardRowStatusInput, workerBusy: boolean, hasConfli
     if (input.entry.waitingForInput) return 'waiting for input';
     if (input.entry.readyForAutoDev) return 'ready for auto dev';
     if (input.entry.workReady && input.allowsWorkReady) return 'work ready';
+    if (input.entry.finished && input.allowsWorkReady) return 'finished';
     return 'idle';
   }
   if (input.current && !input.roomStarted) return 'not started';

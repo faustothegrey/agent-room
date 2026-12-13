@@ -41,8 +41,8 @@ export interface QuotaAt { measured: string | null; providers?: Record<string, s
 export interface WorkerPending { lane: string | null; branch: string; ahead: number; dirty: boolean; conflicts: string[] }
 export interface MergeReadiness { canMerge: boolean; catchUp: boolean; disabledReason?: string | null; targetBranch?: string | null; behind?: number }
 export interface WorkerLane { summary: string; lines: string[]; own?: boolean; diagram?: { note?: string; graph?: string } }
-export interface WorkerInfo { lines: string[]; disabled?: boolean; error?: boolean; lanes?: WorkerLane[]; pending?: WorkerPending[]; discardable?: string[]; mergeable?: Record<string, MergeReadiness>; merged?: string[] }
-export interface OpenBoard { url: string; current: boolean; title: string; active: string | null; kind?: BoardKind; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean; started: boolean; working: boolean; workerBusy: boolean; ongoing: boolean; waitingForInput?: boolean; waitingReason?: string | null; readyForAutoDev?: boolean; workReady?: boolean }
+export interface WorkerInfo { lines: string[]; disabled?: boolean; error?: boolean; lanes?: WorkerLane[]; pending?: WorkerPending[]; discardable?: string[]; cleanLanes?: string[]; mergeable?: Record<string, MergeReadiness>; merged?: string[] }
+export interface OpenBoard { url: string; current: boolean; title: string; active: string | null; kind?: BoardKind; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean; started: boolean; working: boolean; workerBusy: boolean; ongoing: boolean; waitingForInput?: boolean; waitingReason?: string | null; readyForAutoDev?: boolean; workReady?: boolean; finished?: boolean }
 export interface BoardCheckpoint { name: string; title?: string; at?: string; kind?: string; summary?: boolean }
 export interface BoardRollback { name: string; status: string; report?: string | null; commit?: string | null }
 // A research board's kind (both false: Feasibility), chosen once when it is created.

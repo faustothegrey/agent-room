@@ -125,6 +125,43 @@ describe('boardRowStatus', () => {
     }))).toEqual({ text: 'work ready', tooltip: undefined, conflictWarning: null });
   });
 
+  it('shows finished next to work ready, gated on allowsWorkReady', () => {
+    expect(boardRowStatus(base({
+      entry: { started: true, finished: true },
+    }))).toEqual({ text: 'finished', tooltip: undefined, conflictWarning: null });
+
+    expect(boardRowStatus(base({
+      entry: { started: true, finished: true },
+      merged: true,
+    }))).toEqual({ text: 'finished · merged', tooltip: undefined, conflictWarning: null });
+
+    // Gated on allowsWorkReady (e.g. non-sprints never show finished).
+    expect(boardRowStatus(base({
+      kind: 'research',
+      hasWorker: false,
+      allowsWorkReady: false,
+      entry: { started: true, finished: true },
+    }))).toEqual({ text: 'idle', tooltip: undefined, conflictWarning: null });
+
+    // Precedence: work ready, ready for auto dev, waiting for input, closed, ongoing win over finished.
+    expect(boardRowStatus(base({
+      entry: { started: true, workReady: true, finished: true },
+    })).text).toBe('work ready');
+
+    expect(boardRowStatus(base({
+      entry: { started: true, readyForAutoDev: true, finished: true },
+    })).text).toBe('ready for auto dev');
+
+    expect(boardRowStatus(base({
+      entry: { started: true, waitingForInput: true, finished: true },
+    })).text).toBe('waiting for input');
+
+    expect(boardRowStatus(base({
+      closed: true,
+      entry: { started: true, finished: true },
+    })).text).toBe('closed');
+  });
+
   it('handles empty tooltip reasons, pending vs merged precedence, and closed rows with conflicts', () => {
     expect(boardRowStatus(base({
       entry: { started: true, waitingForInput: true, waitingReason: '' },

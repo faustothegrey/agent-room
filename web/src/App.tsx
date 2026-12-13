@@ -1682,7 +1682,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const unstartedOf = (section: 'sprints' | 'analysis' | 'research' | 'brainstorms') => unstarted.filter((entry) =>
     section === 'research' ? !!entry.research : section === 'analysis' ? !!entry.analysis : section === 'brainstorms' ? !!entry.brainstorm : !entry.research && !entry.analysis && !entry.brainstorm);
   const openUnstarted = (section: 'sprints' | 'analysis' | 'research' | 'brainstorms') => unstartedOf(section).map((entry) => {
-    const state = entry.ongoing || entry.working ? 'ongoing' : !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && (entry.kind ? policy?.kinds[entry.kind]?.allowsWorkReady : false) ? 'work ready' : 'idle';
+    const allowsWorkReady = entry.kind ? !!policy?.kinds[entry.kind]?.allowsWorkReady : false;
+    const state = entry.ongoing || entry.working ? 'ongoing' : !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && allowsWorkReady ? 'work ready' : entry.finished && allowsWorkReady ? 'finished' : 'idle';
     return <div className="board-row row discussion-row" key={entry.url}><a href={entry.url}>{entry.workbench ? '🔧 ' : entry.research ? '🔬 ' : entry.analysis ? '📊 ' : ''}{entry.title}</a><div className="local-label" title={state === 'waiting for input' ? entry.waitingReason || undefined : undefined}>{state}{entry.working && section === 'sprints' ? ' · worker working' : ''}</div>{section === 'research' && <div className="local-label">Laps: 0 · Last: — · Next: —</div>}</div>;
   });
   const remoteOnly = replica ? replica.received.filter((line) => !line.local && !foundSprints.some((name) => replica.own[name]?.board === line.board)) : [];
