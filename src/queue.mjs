@@ -431,7 +431,7 @@ export function createQueue({
     writeState(room, stateAfter);
   }
 
-  async function startQueuedBoard(room, id, expectedBody, { forceResend = false, scheduled = false, beforeLap = null, onFirstTurn = null } = {}) {
+  async function startQueuedBoard(room, id, expectedBody, { forceResend = false, scheduled = false, expectedApproved = null, beforeLap = null, onFirstTurn = null } = {}) {
     const full = queuedBoardPath(room, id);
     if (!existsSync(full)) throw new Error('Queued board not found.');
     const starting = startingSetFor(room);
@@ -441,9 +441,20 @@ export function createQueue({
       throw new Error('Confirm the exact text to send before starting this queued board.');
     }
     const stateBefore = readState(room);
-    if (queuedBoard.body !== expectedBody) {
+    const approvedMismatch = expectedApproved && (
+      queuedBoard.kind !== String(expectedApproved.kind ?? '').trim().toLowerCase()
+      || (queuedBoard.kind === 'research' && (
+        !!queuedBoard.researchKind?.deep !== !!expectedApproved.researchKind?.deep
+        || !!queuedBoard.researchKind?.theoretical !== !!expectedApproved.researchKind?.theoretical
+      ))
+      || queuedBoard.from !== String(expectedApproved.from ?? '').trim()
+      || queuedBoard.body !== String(expectedApproved.body ?? '').trim()
+    );
+    if (queuedBoard.body !== expectedBody || approvedMismatch) {
       const updated = queuedBoardView(room, queuedBoard, stateBefore, false);
-      const message = 'This queued board changed since you opened Start. Review the updated text below and confirm again.';
+      const message = scheduled
+        ? 'Queued board changed since it was scheduled. Review and schedule again.'
+        : 'This queued board changed since you opened Start. Review the updated text below and confirm again.';
       const err = new Error(message);
       err.status = 409;
       err.payload = { changed: true, queuedBoard: updated, error: message, ...getQueue(room) };

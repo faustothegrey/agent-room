@@ -64,11 +64,17 @@ export function createScheduler({
   probeRetryMs = QUEUE_PROBE_RETRY_MS,
 } = {}) {
   const localRunning = new Map();
+  const localPreflight = new Map();
   const runningFor = (room) => {
     if (runningTasksFor) return runningTasksFor(room);
     const key = realpathSync(room.root);
     if (!localRunning.has(key)) localRunning.set(key, new Set());
     return localRunning.get(key);
+  };
+  const preflightFor = (room) => {
+    const key = realpathSync(room.root);
+    if (!localPreflight.has(key)) localPreflight.set(key, new Set());
+    return localPreflight.get(key);
   };
   const onChange = (room) => notify.onChange?.(room);
   const onNotice = (room, text, error = false) => notify.onNotice?.(room, text, error);
@@ -455,57 +461,75 @@ export function createScheduler({
     const clockMs = () => (now ? now.getTime() : Date.now());
     const nowIso = () => new Date(clockMs()).toISOString();
     const running = runningFor(room);
+    const preflight = preflightFor(room);
     const queueKey = queueRunningKey(queueId);
+
+    const updateWaitingIfActive = (patch) => {
+      const currentEntry = readSchedule(room).queued[queueId];
+      if (!currentEntry || !(currentEntry.state === 'scheduled' || currentEntry.state === 'waiting')) return false;
+      return updateQueuedEntry(room, queueId, patch);
+    };
 
     const data = readSchedule(room);
     const appt = data.queued[queueId];
     if (!appt || !(appt.state === 'scheduled' || appt.state === 'waiting')) {
       return { launched: false, status: 'ignored' };
     }
+    if (preflight.size > 0) {
+      return { launched: false, status: 'waiting', reason: 'Waiting for another scheduled board to finish' };
+    }
     if (running.size > 0) {
       const reason = 'Waiting for another scheduled board to finish';
-      updateQueuedEntry(room, queueId, { state: 'waiting', reason });
+      updateWaitingIfActive({ state: 'waiting', reason });
       return { launched: false, status: 'waiting', reason };
     }
     if (!queue?.inspectQueuedBoard || !queue?.startQueuedBoard) {
       return { launched: false, status: 'ignored' };
     }
-    const current = queue.inspectQueuedBoard(room, queueId);
-    const label = appt.title || current?.title || queueId;
-    if (!current) {
-      const reason = 'Queued board not found.';
-      updateQueuedEntry(room, queueId, { state: 'failed', reason, lastRun: { at: nowIso(), status: 'failed', reason } });
-      onNotice(room, `Scheduled board did not start: ${label} — ${reason}`, true);
-      return { launched: false, status: 'failed', reason };
-    }
-    if (current.pendingStatus === 'sending') {
-      const reason = 'This may already have been sent. Check the board before sending again.';
-      updateQueuedEntry(room, queueId, {
-        state: 'needs-review',
-        reason,
-        lastRun: { at: nowIso(), status: 'skipped', reason, ...(current.pendingBoard && { board: current.pendingBoard }) },
-      });
-      onNotice(room, `Scheduled board did not start: ${label} — ${reason}`, true);
-      return { launched: false, status: 'skipped', reason };
-    }
-    if (!approvedMatches(appt.approved, current)) {
-      const reason = 'Queued board changed since it was scheduled. Review and schedule again.';
-      updateQueuedEntry(room, queueId, {
-        state: 'needs-reapproval',
-        reason,
-        lastRun: { at: nowIso(), status: 'skipped', reason },
-      });
-      onNotice(room, `Scheduled board did not start: ${label} — ${reason}`, true);
-      return { launched: false, status: 'skipped', reason };
-    }
-    if (current.starting) {
-      const reason = 'Queued board is already starting';
-      updateQueuedEntry(room, queueId, { state: 'waiting', reason });
-      return { launched: false, status: 'waiting', reason };
-    }
 
-    running.add(queueKey);
-    let keepRunning = false;
+    const inspectAndValidate = (expectedAppt) => {
+      const current = queue.inspectQueuedBoard(room, queueId);
+      const label = expectedAppt.title || current?.title || queueId;
+      if (!current) {
+        const reason = 'Queued board not found.';
+        updateQueuedEntry(room, queueId, { state: 'failed', reason, lastRun: { at: nowIso(), status: 'failed', reason } });
+        onNotice(room, `Scheduled board did not start: ${label} — ${reason}`, true);
+        return { ok: false, result: { launched: false, status: 'failed', reason } };
+      }
+      if (current.pendingStatus === 'sending') {
+        const reason = 'This may already have been sent. Check the board before sending again.';
+        updateQueuedEntry(room, queueId, {
+          state: 'needs-review',
+          reason,
+          lastRun: { at: nowIso(), status: 'skipped', reason, ...(current.pendingBoard && { board: current.pendingBoard }) },
+        });
+        onNotice(room, `Scheduled board did not start: ${label} — ${reason}`, true);
+        return { ok: false, result: { launched: false, status: 'skipped', reason } };
+      }
+      if (!approvedMatches(expectedAppt.approved, current)) {
+        const reason = 'Queued board changed since it was scheduled. Review and schedule again.';
+        updateQueuedEntry(room, queueId, {
+          state: 'needs-reapproval',
+          reason,
+          lastRun: { at: nowIso(), status: 'skipped', reason },
+        });
+        onNotice(room, `Scheduled board did not start: ${label} — ${reason}`, true);
+        return { ok: false, result: { launched: false, status: 'skipped', reason } };
+      }
+      if (current.starting) {
+        const reason = 'Queued board is already starting';
+        updateWaitingIfActive({ state: 'waiting', reason });
+        return { ok: false, result: { launched: false, status: 'waiting', reason } };
+      }
+      return { ok: true, current, label };
+    };
+
+    const initial = inspectAndValidate(appt);
+    if (!initial.ok) return initial.result;
+    const { current } = initial;
+
+    // Preflight is tracked separately from `running` so Cancel/Edit/Drop remain available until dispatch.
+    preflight.add(queueKey);
     try {
       const info = boards?.inspectQueuedBoard
         ? boards.inspectQueuedBoard(room, { kind: current.kind, pendingBoardRef: current.pendingBoard ?? null })
@@ -517,61 +541,58 @@ export function createScheduler({
       let quota = await providers.fetchQuota(room);
       let floor = readSchedule(room).quotaFloor;
       let check = providers.checkQuotaFloor(room, quota, providerList, floor, { now: clockMs() });
-      let testedThisTick = false;
 
+      const lastProbeMs = appt.lastProbeAt ? Date.parse(appt.lastProbeAt) : NaN;
       if (!check.ok) {
         const needsRefresh = check.needsRefresh === true
           || /stale|missing|unreadable|new reading is required/i.test(check.reason ?? '');
         if (!needsRefresh) {
-          updateQueuedEntry(room, queueId, { state: 'waiting', reason: check.reason, lastProbeFailed: false });
+          updateWaitingIfActive({ state: 'waiting', reason: check.reason, lastProbeFailed: false });
           return { launched: false, status: 'waiting', reason: check.reason };
         }
-        const lastProbeMs = appt.lastProbeAt ? Date.parse(appt.lastProbeAt) : NaN;
         if (Number.isFinite(lastProbeMs) && (clockMs() - lastProbeMs) < probeRetryMs) {
-          updateQueuedEntry(room, queueId, { state: 'waiting', reason: check.reason });
+          updateWaitingIfActive({ state: 'waiting', reason: check.reason });
           return { launched: false, status: 'waiting', reason: check.reason };
         }
-        const probeAt = nowIso();
-        const failure = await runTestPrompts(room, models);
-        if (failure) {
-          const reason = `Test prompt failed for ${failure}`;
-          updateQueuedEntry(room, queueId, { state: 'waiting', reason, lastProbeAt: probeAt, lastProbeFailed: true });
-          return { launched: false, status: 'waiting', reason };
-        }
-        testedThisTick = true;
-        quota = await providers.fetchQuota(room);
-        floor = readSchedule(room).quotaFloor;
-        check = providers.checkQuotaFloor(room, quota, providerList, floor, { now: clockMs() });
-        if (!check.ok) {
-          updateQueuedEntry(room, queueId, { state: 'waiting', reason: check.reason, lastProbeAt: probeAt, lastProbeFailed: false });
-          return { launched: false, status: 'waiting', reason: check.reason };
-        }
-        updateQueuedEntry(room, queueId, { lastProbeAt: probeAt, lastProbeFailed: false });
+      } else if (appt.lastProbeFailed && Number.isFinite(lastProbeMs) && (clockMs() - lastProbeMs) < probeRetryMs) {
+        const reason = appt.reason || 'Waiting to retry Test prompt';
+        updateWaitingIfActive({ state: 'waiting', reason });
+        return { launched: false, status: 'waiting', reason };
       }
 
-      if (!testedThisTick) {
-        const lastProbeMs = appt.lastProbeAt ? Date.parse(appt.lastProbeAt) : NaN;
-        if (appt.lastProbeFailed && Number.isFinite(lastProbeMs) && (clockMs() - lastProbeMs) < probeRetryMs) {
-          const reason = appt.reason || 'Waiting to retry Test prompt';
-          updateQueuedEntry(room, queueId, { state: 'waiting', reason });
-          return { launched: false, status: 'waiting', reason };
-        }
-        const failure = await runTestPrompts(room, models);
-        if (failure) {
-          const reason = `Test prompt failed for ${failure}`;
-          updateQueuedEntry(room, queueId, { state: 'waiting', reason, lastProbeAt: nowIso(), lastProbeFailed: true });
-          return { launched: false, status: 'waiting', reason };
-        }
+      const probeAt = nowIso();
+      const failure = await runTestPrompts(room, models);
+      if (failure) {
+        const reason = `Test prompt failed for ${failure}`;
+        updateWaitingIfActive({ state: 'waiting', reason, lastProbeAt: probeAt, lastProbeFailed: true });
+        return { launched: false, status: 'waiting', reason };
       }
 
-      // Re-check that the appointment is still active after async preflight.
+      // Always re-check quota AFTER Test prompts on both fresh and stale paths (workbenches included).
+      quota = await providers.fetchQuota(room);
+      floor = readSchedule(room).quotaFloor;
+      check = providers.checkQuotaFloor(room, quota, providerList, floor, { now: clockMs() });
+      if (!check.ok) {
+        updateWaitingIfActive({ state: 'waiting', reason: check.reason, lastProbeAt: probeAt, lastProbeFailed: false });
+        return { launched: false, status: 'waiting', reason: check.reason };
+      }
+
+      // Synchronously re-check appointment, concurrency, and full approved launch details right before dispatch.
       const freshAppt = readSchedule(room).queued[queueId];
       if (!freshAppt || !(freshAppt.state === 'scheduled' || freshAppt.state === 'waiting')) {
         return { launched: false, status: 'ignored' };
       }
+      if (running.size > 0) {
+        const reason = 'Waiting for another scheduled board to finish';
+        updateWaitingIfActive({ state: 'waiting', reason, lastProbeAt: probeAt, lastProbeFailed: false });
+        return { launched: false, status: 'waiting', reason };
+      }
+      const verified = inspectAndValidate(freshAppt);
+      if (!verified.ok) return verified.result;
+      const label = verified.label;
 
-      updateQueuedEntry(room, queueId, { state: 'running', reason: null, lastProbeFailed: false });
-      keepRunning = true;
+      running.add(queueKey);
+      updateQueuedEntry(room, queueId, { state: 'running', reason: null, lastProbeAt: probeAt, lastProbeFailed: false });
 
       const runPromise = (async () => {
         let started = false;
@@ -586,6 +607,7 @@ export function createScheduler({
           };
           const launchResult = await queue.startQueuedBoard(room, queueId, freshAppt.approved.body, {
             scheduled: true,
+            expectedApproved: freshAppt.approved,
             beforeLap,
             onFirstTurn({ boardName, boardTitle } = {}) {
               if (started) return;
@@ -645,7 +667,7 @@ export function createScheduler({
 
       return { launched: true, promise: runPromise };
     } finally {
-      if (!keepRunning) running.delete(queueKey);
+      preflight.delete(queueKey);
     }
   }
 
@@ -697,9 +719,10 @@ export function createScheduler({
     }
 
     // 3. Scheduled queued boards: earliest start (missed runs catch up), wait if any scheduled board is running.
+    const preflight = preflightFor(room);
     const freshQueued = Object.entries(readSchedule(room).queued ?? {})
       .filter(([queueId, entry]) => {
-        if (running.has(queueRunningKey(queueId))) return false;
+        if (running.has(queueRunningKey(queueId)) || preflight.has(queueRunningKey(queueId))) return false;
         if (entry.state !== 'scheduled' && entry.state !== 'waiting') return false;
         const startMs = Date.parse(entry.startAt);
         return Number.isFinite(startMs) && startMs <= current.getTime();
@@ -707,6 +730,7 @@ export function createScheduler({
       .sort(([idA, a], [idB, b]) => (Date.parse(a.startAt) || 0) - (Date.parse(b.startAt) || 0) || idA.localeCompare(idB));
 
     for (const [queueId] of freshQueued) {
+      if (preflight.size > 0) continue;
       if (running.size > 0) {
         updateQueuedEntry(room, queueId, { state: 'waiting', reason: 'Waiting for another scheduled board to finish' });
         continue;

@@ -101,13 +101,23 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
         const rKind = item.approved.kind === 'research'
           ? [item.approved.researchKind?.deep && 'Deep', item.approved.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ')
           : '';
+        const isFinished = !item.running && (
+          item.state === 'done' || item.state === 'stopped' || item.state === 'failed'
+          || ['ran', 'stopped', 'failed', 'skipped'].includes(item.lastRun?.status ?? '')
+        );
         return <div className="sched-card sched-queued-card" key={item.id}>
           <div className="sched-head">
             <span className="sched-time">from {longDate(item.startAt)}</span>
             <span className="sched-disc">{QUEUED_KIND_ICON[item.approved.kind] ?? '🏃'} {item.title}{item.lastRun?.board ? ' · ' + item.lastRun.board : ''}</span>
             {rKind && <span className="research-kind-badge">{rKind}</span>}
             <span className="sched-actions">
-              <button type="button" disabled={item.running} onClick={() => void mutate({ action: 'cancelQueued', queueId: item.id }, 'Scheduled start cancelled.')}>Cancel</button>
+              <button
+                type="button"
+                disabled={item.running}
+                onClick={() => void mutate({ action: 'cancelQueued', queueId: item.id }, isFinished ? 'Scheduled entry removed.' : 'Scheduled start cancelled.')}
+              >
+                {isFinished ? 'Remove' : 'Cancel'}
+              </button>
             </span>
           </div>
           {item.approved.from && <div className="settings-hint">From: {item.approved.from}</div>}

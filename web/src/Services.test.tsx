@@ -362,7 +362,7 @@ it('ignores a superseded start-of-run health response that resolves after a fini
   expect(report.textContent).toContain('CLAUDE · Browser use: passed · ');
 });
 
-it('shows scheduled queued boards in Schedule with state, reason, and Cancel', async () => {
+it('shows scheduled queued boards in Schedule with state, reason, Cancel for active and Remove for finished/stopped/failed/skipped', async () => {
   let queued = [
     {
       id: '2026-12-13-wb.md',
@@ -374,6 +374,26 @@ it('shows scheduled queued boards in Schedule with state, reason, and Cancel', a
       running: false,
       lastRun: null,
     },
+    {
+      id: '2026-12-13-done.md',
+      title: 'Finished sprint',
+      startAt: '2026-12-13T20:00:00Z',
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: '', body: 'Already ran.' },
+      state: 'done',
+      reason: null,
+      running: false,
+      lastRun: { at: '2026-12-13T20:05:00Z', status: 'ran', reason: null, board: 'discussions/2026-12-13-finished-sprint' },
+    },
+    {
+      id: '2026-12-13-skipped.md',
+      title: 'Changed board',
+      startAt: '2026-12-13T19:00:00Z',
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: '', body: 'Old text.' },
+      state: 'needs-reapproval',
+      reason: 'Queued board changed since it was scheduled.',
+      running: false,
+      lastRun: { at: '2026-12-13T19:00:00Z', status: 'skipped', reason: 'Queued board changed since it was scheduled.' },
+    },
   ];
   answer = (url, body) => {
     if (url === '__schedule') {
@@ -384,14 +404,21 @@ it('shows scheduled queued boards in Schedule with state, reason, and Cancel', a
   };
   render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
-  expect(await within(panel()).findByText('Scheduled queued boards (1)')).toBeTruthy();
-  const card = panel().querySelector('.sched-queued-card') as HTMLElement;
-  expect(card.textContent).toContain('Fix typo');
-  expect(card.textContent).toContain('From: discussions/2026-12-12-alpha');
-  expect(card.textContent).toContain('Fix the README typo.');
-  expect(card.textContent).toContain('Waiting · codex 5h has 10% remaining (below 20% floor)');
+  expect(await within(panel()).findByText('Scheduled queued boards (3)')).toBeTruthy();
+  const cards = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+  expect(cards[0].textContent).toContain('Fix typo');
+  expect(cards[0].textContent).toContain('From: discussions/2026-12-12-alpha');
+  expect(cards[0].textContent).toContain('Fix the README typo.');
+  expect(cards[0].textContent).toContain('Waiting · codex 5h has 10% remaining (below 20% floor)');
+  expect(within(cards[0]).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  expect(within(cards[1]).getByRole('button', { name: 'Remove' })).toBeTruthy();
+  expect(within(cards[2]).getByRole('button', { name: 'Remove' })).toBeTruthy();
 
-  await user.click(within(card).getByRole('button', { name: 'Cancel' }));
+  await user.click(within(cards[0]).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(bodies('__schedule')).toEqual([{ action: 'cancelQueued', queueId: '2026-12-13-wb.md' }]));
-  await waitFor(() => expect(panel().querySelector('.sched-queued-card')).toBeNull());
+  await user.click(within(panel().querySelectorAll('.sched-queued-card')[0] as HTMLElement).getByRole('button', { name: 'Remove' }));
+  await waitFor(() => expect(bodies('__schedule')).toEqual([
+    { action: 'cancelQueued', queueId: '2026-12-13-wb.md' },
+    { action: 'cancelQueued', queueId: '2026-12-13-done.md' },
+  ]));
 });

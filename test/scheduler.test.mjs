@@ -610,7 +610,8 @@ test('scheduled queued board: per-lap quota guard stops discussion round early a
   const { room, scheduler, writeQueueFile } = makeQueuedFixture(t, {
     providers: {
       fetchQuota: async () => ({ call: ++quotaCall }),
-      checkQuotaFloor: (_room, quota) => (quota.call === 1 ? { ok: true } : { ok: false, reason: 'quota dropped mid-run' }),
+      // Calls 1 & 2 are pre- and post-Test-prompt preflight checks; call 3 is before lap 2.
+      checkQuotaFloor: (_room, quota) => (quota.call <= 2 ? { ok: true } : { ok: false, reason: 'quota dropped mid-run' }),
     },
   });
 
@@ -663,7 +664,7 @@ test('scheduled queued board: workbench preflight uses worker provider and waits
   const tick = scheduler.checkSchedule(room, t0);
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(inspectCalls[0], { kind: 'workbench', pendingBoardRef: null });
-  assert.deepEqual(checkedProviders, [['codex']]);
+  assert.deepEqual(checkedProviders, [['codex'], ['codex']]);
   assert.deepEqual(promptCalls, [{ provider: 'codex', model: 'gpt-5' }]);
   assert.equal(scheduler.getSchedule(room).queued[0].state, 'running');
 
@@ -719,4 +720,125 @@ test('scheduled queued board: Start, Drop, Edit and Cancel stay in step with the
   });
   await queue.saveQueue(room, { action: 'start', id: 'manual-start.md', expectedBody: 'Run by hand.' });
   assert.equal(scheduler.getSchedule(room).queued.find((q) => q.id === 'manual-start.md'), undefined);
+});
+
+test('scheduled queued board: changing only kind while a Test prompt is pending marks Needs re-approval and sends nothing', async (t) => {
+  let releasePrompt;
+  const { room, scheduler, notices, startCalls, writeQueueFile } = makeQueuedFixture(t, {
+    providers: {
+      testPrompt: async () => new Promise((resolve) => { releasePrompt = () => resolve({ outcome: 'ok' }); }),
+    },
+  });
+
+  writeQueueFile('kind-swap.md', { kind: 'sprint', title: 'Swap kind', body: 'Same exact body.' });
+  const t0 = new Date(2026, 11, 13, 13, 0, 0);
+  scheduler.saveSchedule(room, {
+    action: 'scheduleQueue',
+    queueId: 'kind-swap.md',
+    title: 'Swap kind',
+    startAt: t0.toISOString(),
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-source', body: 'Same exact body.' },
+  });
+
+  const tick = scheduler.checkSchedule(room, t0);
+  await new Promise((r) => setTimeout(r, 15));
+
+  // While the Test prompt is pending, edit the file on disk changing ONLY `kind` to `workbench` (body unchanged).
+  writeQueueFile('kind-swap.md', { kind: 'workbench', title: 'Swap kind', body: 'Same exact body.' });
+
+  releasePrompt();
+  await tick;
+
+  assert.equal(startCalls.length, 0);
+  const appt = scheduler.getSchedule(room).queued.find((q) => q.id === 'kind-swap.md');
+  assert.equal(appt.state, 'needs-reapproval');
+  assert.equal(appt.lastRun.status, 'skipped');
+  assert.equal(notices.at(-1).error, true);
+  assert.equal(existsSync(join(room.root, 'discussions', 'queue', 'kind-swap.md')), true);
+});
+
+test('scheduled queued board: quota dropping below floor during Test prompts leaves appointment Waiting (workbenches included)', async (t) => {
+  let quotaCalls = 0;
+  const { room, scheduler, promptCalls, startCalls, writeQueueFile } = makeQueuedFixture(t, {
+    providers: {
+      fetchQuota: async () => ({ call: ++quotaCalls }),
+      // Fresh and above floor before Test prompts (call 1), then below floor after Test prompts (call 2).
+      checkQuotaFloor: (_room, quota) => (quota.call === 1
+        ? { ok: true }
+        : { ok: false, reason: 'codex 5h has 15% remaining (below 20% floor)' }),
+    },
+  });
+
+  writeQueueFile('wb-drop.md', { kind: 'workbench', title: 'Drop mid-probe', body: 'Apply small fix.' });
+  const t0 = new Date(2026, 11, 13, 14, 0, 0);
+  scheduler.saveSchedule(room, {
+    action: 'scheduleQueue',
+    queueId: 'wb-drop.md',
+    title: 'Drop mid-probe',
+    startAt: t0.toISOString(),
+    approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-source', body: 'Apply small fix.' },
+  });
+
+  await scheduler.checkSchedule(room, t0);
+  assert.equal(promptCalls.length, 1);
+  assert.equal(quotaCalls, 2);
+  assert.equal(startCalls.length, 0);
+  const appt = scheduler.getSchedule(room).queued.find((q) => q.id === 'wb-drop.md');
+  assert.equal(appt.state, 'waiting');
+  assert.match(appt.reason, /below 20% floor/);
+  assert.equal(existsSync(join(room.root, 'discussions', 'queue', 'wb-drop.md')), true);
+});
+
+test('scheduled queued board: cancelling while a Test prompt is pending removes the appointment and leaves the queued board untouched', async (t) => {
+  let releasePrompt;
+  const { room, scheduler, startCalls, writeQueueFile } = makeQueuedFixture(t, {
+    providers: {
+      testPrompt: async () => new Promise((resolve) => { releasePrompt = () => resolve({ outcome: 'ok' }); }),
+    },
+  });
+
+  writeQueueFile('cancel-preflight.md', { title: 'Cancel during probe', body: 'Do not send me.' });
+  const t0 = new Date(2026, 11, 13, 15, 0, 0);
+  scheduler.saveSchedule(room, {
+    action: 'scheduleQueue',
+    queueId: 'cancel-preflight.md',
+    title: 'Cancel during probe',
+    startAt: t0.toISOString(),
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-source', body: 'Do not send me.' },
+  });
+
+  const tick = scheduler.checkSchedule(room, t0);
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Preflight must not be treated as Running for cancellation.
+  assert.equal(scheduler.getSchedule(room).queued[0].running, false);
+  scheduler.saveSchedule(room, { action: 'cancelQueued', queueId: 'cancel-preflight.md' });
+  assert.equal(scheduler.getSchedule(room).queued.length, 0);
+
+  releasePrompt();
+  await tick;
+
+  assert.equal(startCalls.length, 0);
+  assert.equal(scheduler.getSchedule(room).queued.length, 0);
+  assert.equal(existsSync(join(room.root, 'discussions', 'queue', 'cancel-preflight.md')), true);
+});
+
+test('scheduledRoundOutcome records a round whose ending reports an agent failure as failed', async () => {
+  const { scheduledRoundOutcome } = await import('../src/ui.mjs');
+  assert.deepEqual(
+    scheduledRoundOutcome({ ending: 'Claude failed', stoppedReason: null, failedError: null }),
+    { status: 'failed', reason: 'Claude failed' },
+  );
+  assert.deepEqual(
+    scheduledRoundOutcome({ ending: 'Claude failed', stoppedReason: null, failedError: 'Claude: timeout' }),
+    { status: 'failed', reason: 'Claude: timeout' },
+  );
+  assert.deepEqual(
+    scheduledRoundOutcome({ ending: 'all passed', stoppedReason: null, failedError: null }),
+    { status: 'ran', reason: null },
+  );
+  assert.deepEqual(
+    scheduledRoundOutcome({ ending: 'stopped early', stoppedReason: 'quota guard', failedError: null }),
+    { status: 'stopped', reason: 'quota guard' },
+  );
 });

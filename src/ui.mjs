@@ -1961,6 +1961,12 @@ function rejectQueueWaiter(ctx, err, { refused = false } = {}) {
   }
   waiter.reject(err instanceof Error ? err : new Error(String(err)));
 }
+export function scheduledRoundOutcome(res) {
+  const failedEnding = typeof res?.ending === 'string' && res.ending.endsWith('failed');
+  const status = res?.stoppedReason ? 'stopped' : (res?.failedError || failedEnding) ? 'failed' : 'ran';
+  const reason = res?.stoppedReason ?? res?.failedError ?? (failedEnding ? res.ending : null);
+  return { status, reason };
+}
 async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, beforeLap = null, onFirstTurn = null, onAccepted, onRefused } = {}) {
   if (queuedBoard.kind === 'workbench') {
     let resolveCompletion;
@@ -2023,8 +2029,7 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
       });
     } : null,
     onDone: (res) => {
-      const status = res?.stoppedReason ? 'stopped' : res?.failedError ? 'failed' : 'ran';
-      const reason = res?.stoppedReason ?? res?.failedError ?? null;
+      const { status, reason } = scheduledRoundOutcome(res);
       resolveCompletion?.({ status, reason, boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null });
     },
   } : null;
