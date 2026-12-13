@@ -1532,6 +1532,17 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       : <><button type="button" disabled={!info.canMerge} title={mergeOnlyTip} onClick={() => void startBoardAction('merge-only', name)}>Merge</button><button type="button" disabled={!info.canMerge} title={closeMergeTip} onClick={() => void startBoardAction('merge', name)}>Merge and Close</button></>
     )}{discardable && <button type="button" title="Close this sprint and discard its worker worktree and branch (asks to confirm with a list of what will be lost)." onClick={() => void startBoardAction('discard', name)}>Close and Discard</button>}</>;
   };
+  const activateBoard = ({ path, name, label, brainstorm, archived, ref, openUrl }: {
+    path: string; name: string; label: string; brainstorm: boolean; archived: boolean; ref: string; openUrl?: string | null;
+  }) => {
+    const current = room?.active === path;
+    if (current) { if (peekRef.current) void backToCurrent(); else setFilePeek(null); return; }
+    if (openUrl) { notesGuard(() => navigate(openUrl)); return; }
+    const closed = brainstorm ? true : !!room?.closedBoards?.includes(name);
+    if (closed || brainstorm) { setExplorerMode('board'); setSubtab('explorer'); void boardCommand('/peek ' + ref); }
+    else if (!archived && input && !viewing.current) void boardCommand('/resume ' + ref);
+    else { setFilePeek({ path, name, title: label, readonly: archived }); setExplorerMode('board'); setSubtab('explorer'); }
+  };
   const boardRow = (name: string, path: string, brainstorm: boolean, archived = false, ordering?: { kind: OrderKind; names: string[] }) => {
     const current = room?.active === path, open = room?.open?.find((entry) => entry.active === path && !entry.current);
     const entry = room?.open?.find((item) => item.active === path);
@@ -1584,12 +1595,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const rowConversions = rowPolicy?.conversions ?? [];
     const deleteTitle = brainstorm ? deleteDisabled ? 'Close this brainstorm before deleting it' : 'Delete its folder (transcripts, drawings) and its checkpoint' : isNoWorker && deleteDisabled ? `Close this ${kindLabel} before deleting it` : 'Delete its folder and checkpoint';
     const deleteWarning = brainstorm ? 'Click again: its folder (transcripts, drawings) and checkpoint are removed; uncommitted files are lost for good' : isNoWorker ? 'Click again: its folder and checkpoint are removed; uncommitted files are lost for good' : `Delete this ${kind} from this room? Previous Git commits and copies already received by peers may still contain it.`;
-    const action = () => {
-      if (current) { if (peekRef.current) void backToCurrent(); else setFilePeek(null); return; }
-      if (closed || brainstorm) { setExplorerMode('board'); setSubtab('explorer'); void boardCommand('/peek ' + ref); }
-      else if (!archived && input && !viewing.current) void boardCommand('/resume ' + ref);
-      else { setFilePeek({ path, name, title: label, readonly: archived }); setExplorerMode('board'); setSubtab('explorer'); }
-    };
+    const action = () => activateBoard({ path, name, label, brainstorm, archived, ref, openUrl: open?.url ?? null });
     const kindBadge = isResearch ? [stats?.deep && 'Deep', stats?.theoretical && 'Theoretical'].filter(Boolean).join(' · ') : '';
     const content = <>{kind === 'workbench' ? '🔧 ' : kind === 'research' ? '🔬 ' : kind === 'analysis' ? '📊 ' : ''}{label}</>;
     const index = ordering?.names.indexOf(name) ?? -1;
@@ -1859,6 +1865,29 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     {autoDev?.status === 'running' && <span id="disc-autodev">Auto dev running · cycle {autoDev.cycle} of {autoDev.max} · {autoDev.waiting ? 'worker is working' : 'discussion is reviewing'}</span>}
     {autoDev?.status === 'paused' && <span id="disc-autodev" className="paused">Auto dev paused · {autoDev.reason}</span>}
     {autoDev?.status === 'finished' && <span id="disc-autodev">Auto dev finished · review and merge its worker branch</span>}
+    {(() => {
+      const cf = !peek && !remote ? room?.continuedFrom ?? null : null;
+      if (!cf) return null;
+      if (cf.status === 'unavailable') {
+        return <span id="disc-continued-from" className="continued-from unavailable" title={`Source unavailable (${cf.from})`}>Source unavailable</span>;
+      }
+      const parts = cf.ref.split('/');
+      const name = parts.at(-1) ?? cf.ref;
+      const brainstorm = cf.kind === 'brainstorm';
+      const archived = parts.length === 3 && (parts[1] === 'archive' || parts[1] === 'deferred');
+      const openEntry = room?.open?.find((entry) => entry.active === cf.ref && !entry.current);
+      const openUrl = openEntry?.url ?? cf.url ?? null;
+      const closed = brainstorm ? !openUrl : !!room?.closedBoards?.includes(name);
+      const tip = openUrl ? `Open ${cf.ref}` : closed || brainstorm ? `Peek at ${cf.ref} (read-only)` : `Continue ${cf.ref}`;
+      if (openUrl) {
+        return <a id="disc-continued-from" className="continued-from" href={openUrl} title={tip} onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+          event.preventDefault();
+          activateBoard({ path: cf.ref, name, label: cf.title, brainstorm, archived, ref: cf.peekRef, openUrl });
+        }}>Continued from {cf.title}</a>;
+      }
+      return <button type="button" id="disc-continued-from" className="continued-from" title={tip} onClick={() => activateBoard({ path: cf.ref, name, label: cf.title, brainstorm, archived, ref: cf.peekRef, openUrl: null })}>Continued from {cf.title}</button>;
+    })()}
     </div>
     {canCancel && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}
     </div>

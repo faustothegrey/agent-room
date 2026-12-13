@@ -4194,7 +4194,7 @@ test('Turn into a discussion, closed: the folder and checkpoint move, never over
   rmdirSync(`${cwd}/discussions/${name}`);
   await handleLine(`/convert ${ref}`, ctx);
   assert.equal(existsSync(`${cwd}/brainstorms/${name}`), false);
-  assert.deepEqual(readdirSync(`${cwd}/discussions/${name}`).sort(), ['drawings', 'transcripts']);
+  assert.deepEqual(readdirSync(`${cwd}/discussions/${name}`).sort(), ['.from-brainstorm', 'drawings', 'transcripts']);
   assert.equal(existsSync(await checkpointPath(cwd, ref)), false);
   const saved = JSON.parse(readFileSync(await checkpointPath(cwd, name), 'utf8'));
   assert.equal(saved.brainstorm, undefined);

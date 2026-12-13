@@ -964,9 +964,15 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       // to do before the instruction (merge, leftover edits, interruptions). These pieces come from
       // instructions.mjs, the same catalog the Instructions tab shows.
       const brief = instr.workerBrief(taskBoard, own, place);
+      const isWorkbench = !!own.workbench || boards.isWorkbenchBoard(taskDir);
+      const isFirstSession = !(seat ? !!seat.board?.continued : !!originFacts.continued);
+      const sourceContext = brief && isWorkbench && isFirstSession && taskDir
+        ? (boards.workerSourceContext?.(originFacts.root, taskDir) ?? '')
+        : '';
+      const briefWithSource = sourceContext ? `${brief}${sourceContext}\n\n` : brief;
       const tree = instr.workerLocation(own, place, { cwd: originFacts.root }, NOTES);
       const commit = instr.workerCommit(own, label, place);
-      const workbenchNote = instr.workerWorkbench ? instr.workerWorkbench(!!own.workbench || boards.isWorkbenchBoard(taskDir)) : '';
+      const workbenchNote = instr.workerWorkbench ? instr.workerWorkbench(isWorkbench) : '';
       const leftover = recovery ? instr.workerLeftover(recovery, label, place) : '';
       const isCatchUpAction = /^Catch up with \S+: merge \S+ into /i.test(text);
       const mainBehind = owedMain || !recovery && await gitOk(place.path, 'rev-parse', '--verify', 'main^{commit}') &&
@@ -983,7 +989,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
         gauges: ctx.screen?.quota,
         measured: ctx.screen?.quotaAt?.providers ?? ctx.screen?.quotaAt?.measured,
       });
-      const prompt = `${makeUsageLine()}\n\n` + interrupted + brief + tree + commit + workbenchNote + retryBrief + leftover + merge + (history ? instr.workerHistory(history, text) : text);
+      const prompt = `${makeUsageLine()}\n\n` + interrupted + briefWithSource + tree + commit + workbenchNote + retryBrief + leftover + merge + (history ? instr.workerHistory(history, text) : text);
       // Stopped while its worktree was prepared: its worker never starts.
       if (t?.stopNow) throw new Error('stopped by the User before the worker started');
       if (t) t.turnStarted = true;

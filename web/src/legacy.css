@@ -74,6 +74,10 @@ body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
 #disc-autodev { font-size: .75rem; color: light-dark(#15803d, #86efac); line-height: 1.35; }
 #disc-autodev.paused { color: light-dark(#b45309, #fcd34d); }
 #disc-autodev[hidden] { display: none; }
+#disc-continued-from { font-size: .75rem; line-height: 1.35; }
+a#disc-continued-from, button#disc-continued-from { color: var(--accent, light-dark(#2563eb, #60a5fa)); background: none; border: none; padding: 0; font-family: inherit; font-weight: inherit; cursor: pointer; text-decoration: none; }
+a#disc-continued-from:hover, button#disc-continued-from:hover { text-decoration: underline; }
+#disc-continued-from.unavailable { color: var(--dim); font-style: italic; }
 #actions-menu { flex: none; }
 #actions-menu > summary { padding: .2rem .45rem; margin-left: 0; font-size: .82rem; color: var(--dim); border-radius: 4px; }
 #actions-menu > summary:hover, #actions-menu[open] > summary { color: CanvasText; }
