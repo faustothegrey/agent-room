@@ -18,7 +18,7 @@ flowchart LR
 
 ## Source files
 
-- `src/queue.mjs` — `checkJobFile`, `parseJobMarkdown`, `serializeJobMarkdown`, and `createQueue` (`queueDir`, `queueStateFile`, `readState`, `writeState`, `listJobs`, `getQueue`, `saveQueue`, `startJob`, `ensureWatcher`, `stopWatcher`).
+- `src/queue.mjs` — `queueStateFilePath`, `checkJobFile`, `parseJobMarkdown`, `serializeJobMarkdown`, and `createQueue` (`queueDir`, `queueStateFile`, `readState`, `writeState`, `listJobs`, `getQueue`, `saveQueue`, `startJob`, `ensureWatcher`, `stopWatcher`).
 
 ## Interface boundary
 

@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { recordRoom, load, reloaded, route, roomId } from '../src/ui.mjs';
 import { writeCheckpoint } from '../src/checkpoints.mjs';
 import { refreshQuotaCache } from '../src/usage.mjs';
+import { queueStateFilePath } from '../src/queue.mjs';
 import {
   TOOLS,
-  queueStateFilePath,
   listRoomsTool,
   listBoardsTool,
   readBoardTool,
@@ -810,6 +810,24 @@ test('mcp read_job reads bare and prefixed job files and rejects unknown or unsa
     const prefixedRes = await readJobTool({ root: room, job: 'discussions/queue/2026-12-12-follow-up.md' }, { home });
     assert.equal(prefixedRes.isError, undefined, prefixedRes.content[0].text);
     assert.equal(prefixedRes.content[0].text, raw);
+
+    // Leading-space filename listed by list_queue round-trips through read_job
+    const spacedName = ' follow-up.md';
+    const spacedRaw = '---\nkind: sprint\ntitle: Spaced file\n---\n\nSpaced body.\n';
+    writeFileSync(join(queueDir, spacedName), spacedRaw);
+    const listSpaced = await listQueueTool({ root: room }, { home });
+    assert.equal(listSpaced.isError, undefined, listSpaced.content[0].text);
+    const spacedLine = listSpaced.content[0].text.split('\n').find((line) => line.includes('Spaced file'));
+    assert.ok(spacedLine, listSpaced.content[0].text);
+    const listedMatch = /^- (.+\.md) \[/.exec(spacedLine);
+    assert.ok(listedMatch, spacedLine);
+    assert.equal(listedMatch[1], spacedName);
+    const readSpaced = await readJobTool({ root: room, job: listedMatch[1] }, { home });
+    assert.equal(readSpaced.isError, undefined, readSpaced.content[0].text);
+    assert.equal(readSpaced.content[0].text, spacedRaw);
+    const readSpacedPrefixed = await readJobTool({ root: room, job: `discussions/queue/${listedMatch[1]}` }, { home });
+    assert.equal(readSpacedPrefixed.isError, undefined, readSpacedPrefixed.content[0].text);
+    assert.equal(readSpacedPrefixed.content[0].text, spacedRaw);
 
     // Unknown safe job name
     const unknownRes = await readJobTool({ root: room, job: '2026-12-12-does-not-exist.md' }, { home });

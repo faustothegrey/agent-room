@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // MCP stdio service for local clients (such as Hermes Agent).
 // Speaks newline-delimited JSON-RPC 2.0 over stdin/stdout with no external dependencies.
-import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -11,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const { parseSayInput } = await import('./screen-events.mjs');
 const { readCheckpoint, closedBoards } = await import('./checkpoints.mjs');
 const { meterTime } = await import('./usage.mjs');
-const { QUEUE_REL_DIR, checkJobFile, createQueue } = await import('./queue.mjs');
+const { QUEUE_REL_DIR, checkJobFile, createQueue, queueStateFilePath } = await import('./queue.mjs');
 
 export const DEFAULT_PORT = 5566;
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -20,14 +19,6 @@ const SERVER_INFO = { name: 'agent-room', version: '0.1.0' };
 const DEFAULT_MESSAGE_LIMIT = 15;
 
 export const roomsFilePath = (home = homedir()) => join(home, '.local', 'state', 'agent-room', 'rooms.json');
-export const queueStateFilePath = (realRoot, home = homedir()) => join(
-  home,
-  '.local',
-  'state',
-  'agent-room',
-  'queues',
-  createHash('sha256').update(realRoot).digest('hex') + '.json',
-);
 
 export const TOOLS = [
   {
@@ -763,9 +754,8 @@ export async function readJobTool(args = {}, opts = {}) {
   if (typeof rawJob !== 'string' || !rawJob.trim()) {
     return textResult('Missing required argument: job', true);
   }
-  const trimmed = rawJob.trim();
   const prefix = 'discussions/queue/';
-  const name = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+  const name = rawJob.startsWith(prefix) ? rawJob.slice(prefix.length) : rawJob;
 
   const queueDir = resolveSafeQueueDir(realRoot);
   const check = checkJobFile(queueDir, name);

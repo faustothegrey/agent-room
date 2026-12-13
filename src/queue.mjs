@@ -14,6 +14,15 @@ export const QUEUE_REL_DIR = join('discussions', 'queue');
 const SAFE_JOB_ID_RE = /^[^/\\.\0][^/\\\0]*\.md$/;
 const WATCH_DEBOUNCE_MS = 120;
 
+export const queueStateFilePath = (realRoot, home = homedir()) => join(
+  home,
+  '.local',
+  'state',
+  'agent-room',
+  'queues',
+  createHash('sha256').update(realRoot).digest('hex') + '.json',
+);
+
 export function checkJobFile(dir, name) {
   if (typeof name !== 'string' || !SAFE_JOB_ID_RE.test(name) || basename(name) !== name) {
     return { eligible: false, safe: false, path: null, stat: null };
@@ -156,14 +165,7 @@ export function createQueue({
   // Per-room queue order and pending launch state, stored outside the project's working tree:
   // ~/.local/state/agent-room/queues/<sha256 of realpath(room folder)>.json
   function queueStateFile(room) {
-    return room.queueStateFile ?? join(
-      homedir(),
-      '.local',
-      'state',
-      'agent-room',
-      'queues',
-      createHash('sha256').update(roomKey(room)).digest('hex') + '.json',
-    );
+    return room.queueStateFile ?? queueStateFilePath(roomKey(room));
   }
 
   function readState(room) {
