@@ -729,3 +729,188 @@ test('resolveSourceBoard rejects symlinked board directories pointing outside th
   boards.deleteBrainstorm(ctx, `brainstorms/${name}`);
   assert.ok(!notes.some((n) => /Queued symlink ref/.test(n.text)));
 });
+
+test('formatSourceContinuation omits a symlinked transcripts/ directory from briefing', (t) => {
+  const { cwd, ctx, boards } = makeBoardsHarness(t);
+  const outside = mkdtempSync(join(tmpdir(), 'outside-transcripts-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(join(outside, 'secret.md'), '# Secret\n');
+
+  const srcName = '2026-12-10-symlink-transcripts';
+  const srcDir = join(cwd, 'brainstorms', srcName);
+  mkdirSync(join(srcDir, 'drawings'), { recursive: true });
+  symlinkSync(outside, join(srcDir, 'transcripts'), 'dir');
+
+  const destName = '2026-12-13-follow-symlink-t';
+  const destDir = join(cwd, 'discussions', destName);
+  mkdirSync(destDir, { recursive: true });
+  // Verified link with no recorded transcript filename (source had no real transcripts at launch).
+  writeFileSync(join(destDir, '.continued-from'), `from: brainstorms/${srcName}\nstatus: verified\n`);
+
+  ctx.board = { name: destName, dir: destDir, title: 'Follow symlink t', continued: false };
+  const text = boards.briefing(ctx);
+  assert.ok(text.includes(srcDir));
+  assert.ok(text.includes(join(srcDir, 'drawings') + '/'));
+  assert.ok(!text.includes(join(srcDir, 'transcripts')), 'symlinked transcripts/ directory must be omitted from briefing');
+});
+
+test('header() exposes continuedFrom across open, paused, closed/archived/deferred/converted, moved, and unavailable sources', async (t) => {
+  const { handleLine } = await import('../src/ui.mjs');
+  const { createRoom } = await import('../src/room.mjs');
+  const docs = await import('../src/docs.mjs');
+  const usage = await import('../src/usage.mjs');
+
+  const cwd = mkdtempSync(join(tmpdir(), 'continued-from-header-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+  const rooms = new Map();
+  const makeUiCtx = (id, keySuffix = '') => {
+    const state = { transcript: [], seen: new Map() };
+    const fake = (name) => ({ name, provider: 'claude', turn: async () => 'PASS' });
+    const events = [];
+    const ctx = {
+      id,
+      cwd,
+      key: `${cwd}${keySuffix}`,
+      hub: { rooms, noScreen: false },
+      state,
+      room: createRoom([fake('A'), fake('B')], state),
+      worker: fake('W'),
+      agentSpecs: 'claude:A,claude:B',
+      workerSpec: 'claude:W',
+      docs: { ...docs, broadcast: (_screen, ev) => events.push(ev) },
+      usage: { ...usage, fetchQuota: async () => null },
+      totals: {},
+      screen: { clients: new Set(), transcript: state.transcript, worker: [] },
+      logPath: null,
+      board: null,
+      events,
+    };
+    rooms.set(ctx.key, ctx);
+    return ctx;
+  };
+
+  // Source brainstorm + follow-up sprint
+  const srcName = '2026-12-10-source-idea';
+  const srcDir = join(cwd, 'brainstorms', srcName);
+  mkdirSync(join(srcDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(srcDir, 'transcripts', 'session-2026-12-10-0900.md'), '# Source\n');
+
+  const followName = '2026-12-13-follow-sprint';
+  const followDir = join(cwd, 'discussions', followName);
+  mkdirSync(join(followDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(followDir, '.continued-from'), `from: brainstorms/${srcName}\nstatus: verified\ntranscript: session-2026-12-10-0900.md\n`);
+
+  const followCtx = makeUiCtx('follow', '');
+  followCtx.board = { name: followName, dir: followDir, title: 'Follow Sprint', continued: false };
+
+  // 1. Open source brainstorm -> status: 'available' with url and live title.
+  const srcCtx = makeUiCtx('src', '#d1');
+  srcCtx.state.brainstorm = true;
+  srcCtx.board = { name: srcName, dir: srcDir, title: 'Live Brainstorm Title', continued: false };
+
+  // Trigger header refresh via a harmless command or move; use /new check? Actually handleLine('/summary') won't run, so let's call /move on a closed board or trigger via a helper:
+  // A closed unrelated board move or calling handleLine('/peek') refreshes headers? Let's check: we can create a closed dummy or trigger via moveBrainstorm below!
+  // First, check open source by triggering header on followCtx via /peek (no-op when not peeking, or let's call /move on src after closing).
+  // Actually, handleLine('/move ...') calls showHeader(ctx) on every sibling! Let's first trigger showHeader by closing a scratch or using /autodev (no) — even simpler: open a third ctx or run /peek!
+  // Let's check: handleLine('/move', followCtx) returns error without showHeader, while handleLine('/move brainstorms/2026-12-10-source-idea active', followCtx) is a no-op.
+  // Better: call handleLine('/close', ...) or create a tiny closed board to test live move!
+  // Even cleaner: import header? header isn't exported, showHeader runs on /convert, /move, /delete, /close, /resume!
+  // Let's open srcCtx, then run a real /move on an unrelated closed brainstorm? No, let's test the real lifecycle transitions in sequence!
+
+  // Trigger initial header refresh by starting a dummy round-free /close? No, let's call reloaded(followCtx) from ui.mjs!
+  const { reloaded } = await import('../src/ui.mjs');
+  await reloaded(followCtx);
+  assert.deepEqual(followCtx.screen.room.continuedFrom, {
+    status: 'available',
+    from: `brainstorms/${srcName}`,
+    ref: `brainstorms/${srcName}`,
+    title: 'Live Brainstorm Title',
+    kind: 'brainstorm',
+    url: '/r/src/__room',
+    peekRef: `brainstorms/${srcName}`,
+  });
+
+  // 2. Close the source brainstorm (remove from open rooms) + save checkpoint title -> url becomes null, peekRef stays brainstorms/<name>.
+  rooms.delete(srcCtx.key);
+  checkpointsStore.writeCheckpoint(cwd, `brainstorms/${srcName}`, {
+    version: 1,
+    root: cwd,
+    brainstorm: true,
+    discussion: { name: srcName, title: 'Saved Brainstorm Title' },
+    state: { transcript: [] },
+  });
+  await reloaded(followCtx);
+  assert.deepEqual(followCtx.screen.room.continuedFrom, {
+    status: 'available',
+    from: `brainstorms/${srcName}`,
+    ref: `brainstorms/${srcName}`,
+    title: 'Saved Brainstorm Title',
+    kind: 'brainstorm',
+    url: null,
+    peekRef: `brainstorms/${srcName}`,
+  });
+
+  // 3. Archive the closed source brainstorm while followCtx stays loaded -> moveBrainstorm refreshes followCtx's header automatically without reload!
+  followCtx.events.length = 0;
+  await handleLine(`/move brainstorms/${srcName} archive`, followCtx);
+  assert.deepEqual(followCtx.screen.room.continuedFrom, {
+    status: 'available',
+    from: `brainstorms/${srcName}`,
+    ref: `brainstorms/archive/${srcName}`,
+    title: 'Saved Brainstorm Title',
+    kind: 'brainstorm',
+    url: null,
+    peekRef: `brainstorms/archive/${srcName}`,
+  });
+  assert.ok(followCtx.events.some((e) => e.type === 'room' && e.room.continuedFrom?.ref === `brainstorms/archive/${srcName}`));
+
+  // 4. Make active, then convert brainstorm to sprint (.from-brainstorm) -> paused active sprint with no open page (url: null, ref: discussions/<name>, peekRef: <name>).
+  await handleLine(`/move brainstorms/archive/${srcName} active`, followCtx);
+  await handleLine(`/convert brainstorms/${srcName}`, followCtx);
+  assert.deepEqual(followCtx.screen.room.continuedFrom, {
+    status: 'available',
+    from: `brainstorms/${srcName}`,
+    ref: `discussions/${srcName}`,
+    title: 'Saved Brainstorm Title',
+    kind: 'sprint',
+    url: null,
+    peekRef: srcName,
+  });
+
+  // 5. Mark the converted sprint closed and defer it while followCtx stays loaded -> moveBoard refreshes followCtx's header automatically!
+  checkpointsStore.setClosed(cwd, srcName, true);
+  followCtx.events.length = 0;
+  await handleLine(`/move ${srcName} deferred`, followCtx);
+  assert.deepEqual(followCtx.screen.room.continuedFrom, {
+    status: 'available',
+    from: `brainstorms/${srcName}`,
+    ref: `discussions/deferred/${srcName}`,
+    title: 'Saved Brainstorm Title',
+    kind: 'sprint',
+    url: null,
+    peekRef: `deferred/${srcName}`,
+  });
+  assert.ok(followCtx.events.some((e) => e.type === 'room' && e.room.continuedFrom?.peekRef === `deferred/${srcName}`));
+
+  // 6. Delete the source -> status becomes unavailable.
+  rmSync(join(cwd, 'discussions', 'deferred', srcName), { recursive: true, force: true });
+  await reloaded(followCtx);
+  assert.deepEqual(followCtx.screen.room.continuedFrom, {
+    status: 'unavailable',
+    from: `brainstorms/${srcName}`,
+  });
+
+  // 7. Unverified/ambiguous .continued-from -> status: unavailable.
+  writeFileSync(join(followDir, '.continued-from'), `from: brainstorms/${srcName}\nstatus: ambiguous\n`);
+  await reloaded(followCtx);
+  assert.deepEqual(followCtx.screen.room.continuedFrom, {
+    status: 'unavailable',
+    from: `brainstorms/${srcName}`,
+  });
+
+  // 8. Board without .continued-from -> null.
+  rmSync(join(followDir, '.continued-from'));
+  await reloaded(followCtx);
+  assert.equal(followCtx.screen.room.continuedFrom, null);
+});

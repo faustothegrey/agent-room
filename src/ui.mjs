@@ -436,6 +436,28 @@ const NEW_BOARD_TITLES = {
   research: 'New research board',
   analysis: 'New analysis board',
 };
+function continuedFromView(ctx, open) {
+  if (!ctx.board?.dir) return null;
+  const resolved = resolveContinuedFrom(ctx.cwd, ctx.board.dir);
+  if (!resolved) return null;
+  if (resolved.status !== 'found') return { status: 'unavailable', from: resolved.from };
+  const openEntry = open.find((entry) => entry.active === resolved.ref);
+  const saved = openEntry ? null : readCheckpoint(ctx, resolved.key);
+  const savedTitle = typeof saved?.discussion?.title === 'string' && saved.discussion.title.trim() ? saved.discussion.title : null;
+  const title = openEntry?.title || savedTitle || resolved.name;
+  const peekRef = resolved.rootDir === BRAINSTORMS
+    ? resolved.ref
+    : (resolved.section ? `${resolved.section}/${resolved.name}` : resolved.name);
+  return {
+    status: 'available',
+    from: resolved.from,
+    ref: resolved.ref,
+    title,
+    kind: resolved.kind,
+    url: openEntry?.url ?? null,
+    peekRef,
+  };
+}
 function header(ctx) {
   const d = ctx.board;
   const specs = (ctx.agentSpecs ?? '').split(',').filter(Boolean).map((s) => parseSpec(s));
@@ -466,6 +488,7 @@ function header(ctx) {
     workbench: !!ctx.state.workbench, // a worker-only board, in discussions/<name>/ with .workbench marker
     research: !!ctx.state.research, // a research board, in discussions/<name>/ with .research marker
     analysis: !!ctx.state.analysis, // an analysis board, in discussions/<name>/ with .analysis marker
+    continuedFrom: continuedFromView(ctx, open),
     workbenches: workbenchNames(ctx),
     researches: researchNames(ctx), analyses: analysisNames(ctx), researchStats: researchStats(ctx),
     // The agents this discussion started with, for the members panel once it has started.

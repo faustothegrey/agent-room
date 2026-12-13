@@ -96,10 +96,25 @@ export interface BoardPolicy {
   kinds: Record<BoardKind, BoardKindPolicy>;
   rows: Record<string, BoardRowEligibility>;
 }
+export type ContinuedFromInfo =
+  | {
+      status: 'available';
+      from: string;
+      ref: string;
+      title: string;
+      kind: BoardKind;
+      url: string | null;
+      peekRef: string;
+    }
+  | {
+      status: 'unavailable';
+      from: string;
+    };
 export interface Room {
   folder: string; roomType?: RoomType; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
+  continuedFrom?: ContinuedFromInfo | null;
   workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
   failedAgents: { name: string; disabled: boolean }[]; autoDev: AutoDev | null; workerStop: WorkerStop | null;
   retryId: string | null; transcript: string | null; checkpoints: BoardCheckpoint[]; closedBoards: string[];

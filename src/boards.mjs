@@ -205,10 +205,18 @@ function resolveContinuedFrom(root, dir) {
 function formatSourceContinuation(root, dir, { forWorker = false } = {}) {
   const resolved = resolveContinuedFrom(root, dir);
   if (!resolved || resolved.status !== 'found') return '';
+  const transcriptsDir = join(resolved.dir, 'transcripts');
+  const hasTranscripts = isRealDirectory(transcriptsDir);
   const extras = ['drawings', 'files']
     .filter((sub) => isRealDirectory(join(resolved.dir, sub)))
     .map((sub) => `${join(resolved.dir, sub)}/`);
-  const pointers = [`${join(resolved.dir, 'transcripts')}/`, ...extras].join(', ');
+  const pointers = [
+    ...(hasTranscripts ? [`${transcriptsDir}/`] : []),
+    ...extras,
+  ];
+  const pointerText = pointers.length
+    ? ` Read its ${hasTranscripts ? `transcripts${extras.length ? ' and attachments/drawings' : ''}` : 'attachments/drawings'} in ${pointers.join(', ')} for prior context.`
+    : '';
   const subject = forWorker ? 'This workbench' : 'This board';
   const authority = forWorker
     ? "The User's approved worker instruction governs this workbench; if later discussion in the source board conflicts with it, surface the conflict before acting."
@@ -216,7 +224,7 @@ function formatSourceContinuation(root, dir, { forWorker = false } = {}) {
   const saved = checkpointsStore?.readCheckpoint ? checkpointsStore.readCheckpoint(root, resolved.key) : null;
   const summary = checkpointSummary(saved);
   const summaryBlock = !summary ? '' : `\n\nThe latest summary from the source board (${summary.outcome === 'agreed' ? `agreed, by ${summary.by}` : `**not agreed**: the last version, by ${summary.by}; treat its points as proposals`}):\n\n${summary.text}`;
-  return `${subject} continues from ${resolved.dir}. Read its transcripts${extras.length ? ' and attachments/drawings' : ''} in ${pointers} for prior context. ${authority}${summaryBlock}`;
+  return `${subject} continues from ${resolved.dir}.${pointerText} ${authority}${summaryBlock}`;
 }
 
 function queueDeleteRefusal(root, targetDir, name) {
@@ -489,6 +497,7 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
     toScreen(ctx, { type: 'doc', file: ctx.screen.doc });
   }
   toScreen(ctx, { type: 'moved', from: rel(d.section), to: rel(target) });
+  if (!open) showHeader(ctx);
   log(ctx, `_(moved the sprint ${d.name} to ${target ?? 'active'})_\n\n`);
   note(ctx, `Moved the sprint ${d.name} to ${target ? `${target}/` : 'the active sprints'}.`);
   return { name: d.name };
@@ -533,6 +542,7 @@ function moveBrainstorm(ctx, ref, to) {
     }
     toScreen(c, { type: 'moved', from: fromRel, to: toRel });
   }
+  showHeader(ctx);
   log(ctx, `_(moved the brainstorm ${b.name} to ${target ?? 'active'})_\n\n`);
   note(ctx, `Moved the brainstorm ${b.name} to ${target ? `${target}/` : 'the active brainstorms'}.`);
   return { name: b.name };

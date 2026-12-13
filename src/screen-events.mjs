@@ -86,6 +86,7 @@ function roomView(room) {
     workbench: room.workbench,
     research: room.research,
     analysis: room.analysis,
+    continuedFrom: room.continuedFrom ?? null,
     workbenches: room.workbenches,
     researches: room.researches,
     analyses: room.analyses,
