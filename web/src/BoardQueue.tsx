@@ -528,14 +528,18 @@ export function BoardQueue({
               )}
               {queuedBoard.schedule && (() => {
                 const st = scheduleStateLabel(queuedBoard.schedule);
+                const delegatedLabel = queuedBoard.schedule.delegated
+                  ? `by agreement on ${queuedBoard.schedule.delegated.boardTitle || queuedBoard.schedule.delegated.board}`
+                  : null;
                 const tipText = [
                   `Scheduled from ${formatScheduleStart(queuedBoard.schedule.startAt)}`,
                   st.label,
+                  delegatedLabel && `Scheduled ${delegatedLabel}`,
                   queuedBoard.schedule.reason,
                 ].filter(Boolean).join(' · ');
                 return (
                   <div className={`local-label queue-schedule-badge${st.cls ? ' ' + st.cls : ''}`} title={tipText}>
-                    ⏰ {formatScheduleStart(queuedBoard.schedule.startAt)} · {st.label}
+                    ⏰ {formatScheduleStart(queuedBoard.schedule.startAt)} · {st.label}{delegatedLabel ? ` · ${delegatedLabel}` : ''}
                   </div>
                 );
               })()}

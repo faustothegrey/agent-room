@@ -27,6 +27,27 @@ const DATED = /^\d{4}-\d{2}-\d{2}-/;
 const BRAINSTORMS = 'brainstorms';
 const FROM_BRAINSTORM_MARKER = '.from-brainstorm';
 const CONTINUED_FROM_MARKER = '.continued-from';
+const FOLLOW_UP_MARKER = '.allow-scheduled-follow-up';
+
+function readFollowUpGrant(dir) {
+  if (!dir) return null;
+  try {
+    const raw = readFileSync(join(dir, FOLLOW_UP_MARKER), 'utf8').trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeFollowUpGrant(dir, grantId) {
+  if (!dir || !grantId) return;
+  writeFileSync(join(dir, FOLLOW_UP_MARKER), `${String(grantId).trim()}\n`);
+}
+
+function clearFollowUpGrant(dir) {
+  if (!dir) return;
+  try { unlinkSync(join(dir, FOLLOW_UP_MARKER)); } catch {}
+}
 const {
   WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER,
   normalizeRoomType, boardKindFromState, hasWorker, canCreateKind, canConvert,
@@ -692,6 +713,7 @@ async function openBoard(ctx, line, stagedFolder, { continuedFrom = null } = {})
         if (research) writeFileSync(join(dir, RESEARCH_MARKER), researchMarker(researchKind));
         if (analysis) writeFileSync(join(dir, ANALYSIS_MARKER), 'analysis\n');
         if (continuedFrom) writeFileSync(join(dir, CONTINUED_FROM_MARKER), formatContinuedFrom(continuedFrom));
+        if (!workbench && ctx.state.allowScheduledFollowUp) writeFollowUpGrant(dir, ctx.state.allowScheduledFollowUp);
         ctx.board = { name, dir, title: title ?? `${kindCap} — ${when(now)}`, continued: false };
         log(ctx, how);
       }
@@ -2539,5 +2561,5 @@ const workshopBoards = {
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, FOLLOW_UP_MARKER, readFollowUpGrant, writeFollowUpGrant, clearFollowUpGrant, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
 }

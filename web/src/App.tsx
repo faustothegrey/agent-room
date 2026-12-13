@@ -13,7 +13,7 @@ import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
 import { boardRowStatus } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
-import type { BoardKind, ContinuedFromInfo, FinderRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
+import type { BoardKind, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
@@ -863,11 +863,23 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       state.fail = setTimeout(() => { state.fail = undefined; setBusy(state.command || state.posting > 0 ? 'on' : null); }, 1500);
     }
   };
-  const post = async (path: '__finder' | '__schedule' | '__queue' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__view' | '__pair' | '__newroom' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose', body: Record<string, never> | FinderRequest | ScheduleRequest | QueueRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest) => {
+  const post = async (path: '__finder' | '__schedule' | '__queue' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__follow-up-permission' | '__view' | '__pair' | '__newroom' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose', body: Record<string, never> | FinderRequest | FollowUpPermissionRequest | ScheduleRequest | QueueRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest) => {
     const state = busyState.current; state.posting++; updateBusy();
     try {
       return await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-view-client': client.current }, body: JSON.stringify(body) });
     } finally { state.posting--; updateBusy(); }
+  };
+  const toggleFollowUpPermission = async (allow: boolean) => {
+    try {
+      const res = await post('__follow-up-permission', { allow });
+      if (!res.ok) {
+        addStatus((await res.text()).trim() || 'Could not update follow-up scheduling permission.', true);
+        return;
+      }
+      setRoom((cur) => (cur ? { ...cur, allowScheduledFollowUp: allow } : cur));
+    } catch (err) {
+      addStatus(err instanceof Error ? err.message : String(err), true);
+    }
   };
   const openInFinder = async (path: string) => {
     try {
@@ -1862,6 +1874,22 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
+        {canAct && room && (policy ? policy.current.hasAgents : !room.workbench) && (
+          <label
+            className="menu-check"
+            title="Allow this board's agents to schedule one queued follow-up (a workbench included) through an agreed summary. Spent as soon as an appointment is saved."
+          >
+            <input
+              type="checkbox"
+              checked={!!room.allowScheduledFollowUp}
+              onChange={(event) => void toggleFollowUpPermission(event.target.checked)}
+            />
+            <span>
+              Allow one scheduled follow-up
+              <span className="menu-check-hint">One follow-up, workbench included</span>
+            </span>
+          </label>
+        )}
         {canAct && canCreate('workbench') && <button type="button" title="Open a workbench: a special kind of sprint with only the worker (no agents), for one small fix. Your first message names it and goes straight to the worker." onClick={() => runAction('workbench', '/workbench', !room?.multi && !!room?.started)}>{armedActions.workbench ? 'Click again: this session ends and the chat clears' : 'New workbench'}</button>}
         {canAct && canCreate('analysis') && <button type="button" title="Open an analysis board: analyze source documents and maintain shared facts in knowledge/, with no worker, saved in discussions/ with a .analysis marker." onClick={() => runAction('analysis', '/analysis', !room?.multi && !!room?.started)}>{armedActions.analysis ? 'Click again: this session ends and the chat clears' : 'New analysis'}</button>}
         {canAct && canCreate('research') && <button type="button" title="Open a research board: investigate one question with no worker, saved in discussions/ with a .research marker." onClick={() => runAction('research', '/research', !room?.multi && !!room?.started)}>{armedActions.research ? 'Click again: this session ends and the chat clears' : 'New research'}</button>}
@@ -1879,6 +1907,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     {autoDev?.status === 'running' && <span id="disc-autodev">Auto dev running · cycle {autoDev.cycle} of {autoDev.max} · {autoDev.waiting ? 'worker is working' : 'discussion is reviewing'}</span>}
     {autoDev?.status === 'paused' && <span id="disc-autodev" className="paused">Auto dev paused · {autoDev.reason}</span>}
     {autoDev?.status === 'finished' && <span id="disc-autodev">Auto dev finished · review and merge its worker branch</span>}
+    {!peek && !remote && room?.allowScheduledFollowUp && (
+      <span id="disc-followup" className="followup-pill" title="This board's agents may schedule one queued follow-up (workbench included) through an agreed summary">
+        1 scheduled follow-up allowed
+      </span>
+    )}
     {(() => {
       const cf = !peek && !remote ? room?.continuedFrom ?? null : null;
       if (!cf) return null;

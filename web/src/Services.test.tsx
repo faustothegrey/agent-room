@@ -373,6 +373,7 @@ it('shows scheduled queued boards in Schedule with state, reason, Cancel for act
       reason: 'codex 5h has 10% remaining (below 20% floor)',
       running: false,
       lastRun: null,
+      delegated: { board: 'discussions/2026-12-12-alpha', boardTitle: 'Alpha' },
     },
     {
       id: '2026-12-13-done.md',
@@ -407,6 +408,7 @@ it('shows scheduled queued boards in Schedule with state, reason, Cancel for act
   expect(await within(panel()).findByText('Scheduled queued boards (3)')).toBeTruthy();
   const cards = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
   expect(cards[0].textContent).toContain('Fix typo');
+  expect(cards[0].textContent).toContain('Scheduled by agreement on Alpha');
   expect(cards[0].textContent).toContain('From: discussions/2026-12-12-alpha');
   expect(cards[0].textContent).toContain('Fix the README typo.');
   expect(cards[0].textContent).toContain('Waiting · codex 5h has 10% remaining (below 20% floor)');

@@ -483,3 +483,8 @@ a.queue-source-link:hover, button.queue-source-link:hover { text-decoration: und
 .queue-form label.queue-check { flex-direction: row; align-items: center; gap: .35rem; }
 .queue-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .6rem; }
 .queue-error { color: light-dark(#b91c1c, #fca5a5); font-size: .82rem; margin: .25rem 0; }
+.menu-check { display: flex; align-items: flex-start; gap: .45rem; padding: .35rem .6rem; font-size: .82rem; cursor: pointer; user-select: none; }
+.menu-check:hover { background: color-mix(in srgb, CanvasText 8%, transparent); }
+.menu-check input { margin-top: .15rem; }
+.menu-check-hint { display: block; font-size: .72rem; color: var(--dim); }
+#disc-followup { font-size: .74rem; font-weight: 500; padding: .1rem .45rem; border-radius: 999px; border: 1px solid light-dark(#2563eb, #60a5fa); color: light-dark(#1d4ed8, #93c5fd); background: light-dark(#eff6ff, #172554); white-space: nowrap; }

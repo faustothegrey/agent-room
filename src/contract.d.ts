@@ -115,6 +115,7 @@ export interface Room {
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   continuedFrom?: ContinuedFromInfo | null;
+  allowScheduledFollowUp?: boolean;
   workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
   failedAgents: { name: string; disabled: boolean }[]; autoDev: AutoDev | null; workerStop: WorkerStop | null;
   retryId: string | null; transcript: string | null; checkpoints: BoardCheckpoint[]; closedBoards: string[];
@@ -163,6 +164,7 @@ export interface ScheduledQueuedBoard {
   reason: string | null;
   running: boolean;
   lastRun: ScheduleRun | null;
+  delegated?: { board: string; boardTitle?: string | null } | null;
 }
 export interface ScheduleData { quotaFloor?: number; tasks: ScheduleTask[]; queued?: ScheduledQueuedBoard[] }
 export type ScheduleRequest = { action: 'floor'; quotaFloor: number } | { action: 'toggle'; id: string; enabled: boolean } | { action: 'delete'; id: string }
@@ -329,6 +331,7 @@ export type SettingsSaveRequest = RoomSettings & { scope: 'talk' | 'work' } | { 
 export interface SettingsSaveReply { applied: boolean; workerApplied?: boolean; settings?: RoomSettings }
 // POST __agent-enabled: an agent of this discussion left out (or back) from its next round; member: from the members panel.
 export interface AgentEnabledRequest { name: string; enabled: boolean; member?: boolean }
+export interface FollowUpPermissionRequest { allow: boolean }
 export interface SettingsReply { settings: RoomSettings; defaults?: RoomSettings; launchDefaults?: RoomSettings; started: boolean; models: Partial<Record<AgentSettings['provider'], { id: string; label: string }[]>> }
 export interface RetryRequest { id: string; settings?: RoomSettings & { scope: 'work' } }
 export interface WorkRequest { text: string; files?: SayAttachment[] }

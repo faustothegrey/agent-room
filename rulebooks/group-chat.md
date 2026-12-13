@@ -22,6 +22,7 @@
 - **Otherwise reply exactly `PASS`**, and nothing else: a reply with any other text is not a
   pass. Passes in a row mean the discussion has stopped, not that everyone agrees.
 - A User message starting with `@name` is addressed to that agent only.
+- The `Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>` summary line exists only when the User has turned on **Allow one scheduled follow-up** for this board.
 - Correct each other openly; accept corrections openly. Keep disagreements visible.
 - The User prefers visual explanations (drawings, diagrams) and plain language, and will say
   when something is unclear; you don't need to apologise for the pace.

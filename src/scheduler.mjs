@@ -88,7 +88,7 @@ export function createScheduler({
 
   function readSchedule(room) {
     const file = scheduleFile(room);
-    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {} });
+    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {}, spentGrants: {} });
     if (!existsSync(file)) return empty();
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'));
@@ -102,6 +102,7 @@ export function createScheduler({
           if (typeof id !== 'string' || !id || basename(id) !== id || !entry || typeof entry !== 'object') continue;
           if (typeof entry.startAt !== 'string' || !entry.approved || typeof entry.approved !== 'object') continue;
           queued[id] = {
+            appointmentId: typeof entry.appointmentId === 'string' ? entry.appointmentId : '',
             startAt: entry.startAt,
             title: typeof entry.title === 'string' ? entry.title : id,
             approved: normalizeApproved(entry.approved),
@@ -110,10 +111,30 @@ export function createScheduler({
             lastRun: entry.lastRun ?? null,
             lastProbeAt: typeof entry.lastProbeAt === 'string' ? entry.lastProbeAt : null,
             lastProbeFailed: entry.lastProbeFailed === true,
+            delegated: entry.delegated && typeof entry.delegated === 'object' && typeof entry.delegated.board === 'string'
+              ? {
+                  board: entry.delegated.board,
+                  boardTitle: typeof entry.delegated.boardTitle === 'string' ? entry.delegated.boardTitle : null,
+                  grantId: typeof entry.delegated.grantId === 'string' ? entry.delegated.grantId : null,
+                  summaryId: typeof entry.delegated.summaryId === 'string' ? entry.delegated.summaryId : null,
+                }
+              : null,
           };
         }
       }
-      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued };
+      const spentGrants = {};
+      if (parsed.spentGrants && typeof parsed.spentGrants === 'object' && !Array.isArray(parsed.spentGrants)) {
+        for (const [grantId, info] of Object.entries(parsed.spentGrants)) {
+          if (typeof grantId !== 'string' || !grantId || !info || typeof info !== 'object') continue;
+          spentGrants[grantId] = {
+            board: typeof info.board === 'string' ? info.board : '',
+            summaryId: typeof info.summaryId === 'string' ? info.summaryId : null,
+            queueId: typeof info.queueId === 'string' ? info.queueId : null,
+            at: typeof info.at === 'string' ? info.at : '',
+          };
+        }
+      }
+      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued, spentGrants };
     } catch {
       return empty();
     }
@@ -130,6 +151,7 @@ export function createScheduler({
         quotaFloor: data.quotaFloor,
         tasks: data.tasks,
         queued: data.queued ?? {},
+        spentGrants: data.spentGrants ?? {},
       }, null, 2) + '\n', { mode: 0o600 });
       renameSync(temp, file);
     } finally {
@@ -156,7 +178,18 @@ export function createScheduler({
       reason: isRunning ? null : (entry.reason ?? null),
       running: isRunning,
       lastRun: entry.lastRun ?? null,
+      delegated: entry.delegated ? { board: entry.delegated.board, boardTitle: entry.delegated.boardTitle ?? null } : null,
     };
+  }
+
+  function isGrantSpent(room, grantId) {
+    if (!grantId) return false;
+    return !!readSchedule(room).spentGrants[grantId];
+  }
+
+  function isSummarySpent(room, grantId, summaryId) {
+    if (!grantId || !summaryId) return false;
+    return readSchedule(room).spentGrants[grantId]?.summaryId === summaryId;
   }
 
   function getSchedule(room) {
@@ -300,7 +333,31 @@ export function createScheduler({
         }
         if (current.title) title = current.title;
       }
+      const delegated = body.delegated && typeof body.delegated === 'object' && typeof body.delegated.board === 'string'
+        ? {
+            board: body.delegated.board.trim(),
+            boardTitle: typeof body.delegated.boardTitle === 'string' ? body.delegated.boardTitle.trim() || null : null,
+            grantId: typeof body.delegated.grantId === 'string' ? body.delegated.grantId.trim() || null : null,
+            summaryId: typeof body.delegated.summaryId === 'string' ? body.delegated.summaryId.trim() || null : null,
+          }
+        : null;
+      if (delegated?.grantId) {
+        const existingSpent = data.spentGrants[delegated.grantId];
+        if (existingSpent) {
+          if (delegated.summaryId && existingSpent.summaryId === delegated.summaryId) {
+            return getSchedule(room);
+          }
+          throw new Error('This board has already used its scheduled follow-up permission.');
+        }
+        data.spentGrants[delegated.grantId] = {
+          board: delegated.board,
+          summaryId: delegated.summaryId,
+          queueId,
+          at: new Date().toISOString(),
+        };
+      }
       data.queued[queueId] = {
+        appointmentId: randomBytes(8).toString('hex'),
         startAt,
         title,
         approved,
@@ -309,6 +366,7 @@ export function createScheduler({
         lastRun: null,
         lastProbeAt: null,
         lastProbeFailed: false,
+        delegated,
       };
     } else if (action === 'cancelQueued') {
       const queueId = String(body.queueId ?? body.id ?? '').trim();
@@ -464,17 +522,18 @@ export function createScheduler({
     const preflight = preflightFor(room);
     const queueKey = queueRunningKey(queueId);
 
-    const updateWaitingIfActive = (patch) => {
-      const currentEntry = readSchedule(room).queued[queueId];
-      if (!currentEntry || !(currentEntry.state === 'scheduled' || currentEntry.state === 'waiting')) return false;
-      return updateQueuedEntry(room, queueId, patch);
-    };
-
     const data = readSchedule(room);
     const appt = data.queued[queueId];
     if (!appt || !(appt.state === 'scheduled' || appt.state === 'waiting')) {
       return { launched: false, status: 'ignored' };
     }
+    const appointmentId = appt.appointmentId || '';
+    const updateWaitingIfActive = (patch) => {
+      const currentEntry = readSchedule(room).queued[queueId];
+      if (!currentEntry || (currentEntry.appointmentId || '') !== appointmentId) return false;
+      if (!(currentEntry.state === 'scheduled' || currentEntry.state === 'waiting')) return false;
+      return updateQueuedEntry(room, queueId, patch);
+    };
     if (preflight.size > 0) {
       return { launched: false, status: 'waiting', reason: 'Waiting for another scheduled board to finish' };
     }
@@ -577,9 +636,13 @@ export function createScheduler({
         return { launched: false, status: 'waiting', reason: check.reason };
       }
 
-      // Synchronously re-check appointment, concurrency, and full approved launch details right before dispatch.
+      // Synchronously re-check appointment identity, startAt, concurrency, and full approved launch details right before dispatch.
       const freshAppt = readSchedule(room).queued[queueId];
-      if (!freshAppt || !(freshAppt.state === 'scheduled' || freshAppt.state === 'waiting')) {
+      if (!freshAppt || (freshAppt.appointmentId || '') !== appointmentId || !(freshAppt.state === 'scheduled' || freshAppt.state === 'waiting')) {
+        return { launched: false, status: 'ignored' };
+      }
+      const freshStartMs = Date.parse(freshAppt.startAt);
+      if (!Number.isFinite(freshStartMs) || freshStartMs > clockMs()) {
         return { launched: false, status: 'ignored' };
       }
       if (running.size > 0) {
@@ -751,6 +814,8 @@ export function createScheduler({
     broadcastSchedule,
     getSchedule,
     getQueuedSchedule,
+    isGrantSpent,
+    isSummarySpent,
     clearQueuedSchedule,
     markQueuedNeedsReapproval,
     saveSchedule,

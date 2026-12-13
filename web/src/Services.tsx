@@ -120,6 +120,7 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
               </button>
             </span>
           </div>
+          {item.delegated && <div className="settings-hint">Scheduled by agreement on {item.delegated.boardTitle || item.delegated.board}</div>}
           {item.approved.from && <div className="settings-hint">From: {item.approved.from}</div>}
           <div className="sched-prompt">{item.approved.body}</div>
           <div className={'sched-last' + (st.cls ? ' ' + st.cls : '')}>{st.text}</div>

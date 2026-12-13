@@ -421,6 +421,7 @@ function wire(ctx) {
   ctx.screen.closeAndMerge = (name, snapshot) => closeAndMerge(ctx, name, snapshot);
   ctx.screen.catchUpMerge = (name) => catchUpWithBranch(ctx, name);
   ctx.screen.setAgentEnabled = (name, enabled, member) => setAgentEnabled(ctx, name, enabled, { member });
+  ctx.screen.setFollowUpPermission = (allow) => setFollowUpPermission(ctx, allow);
   ctx.screen.getSchedule = () => getSchedule(ctx);
   ctx.screen.saveSchedule = (body) => saveSchedule(ctx, body);
   ctx.screen.getQueue = () => getQueue(ctx);
@@ -492,6 +493,7 @@ function header(ctx) {
     research: !!ctx.state.research, // a research board, in discussions/<name>/ with .research marker
     analysis: !!ctx.state.analysis, // an analysis board, in discussions/<name>/ with .analysis marker
     continuedFrom: continuedFromView(ctx, open),
+    allowScheduledFollowUp: isFollowUpAllowed(ctx),
     workbenches: workbenchNames(ctx),
     researches: researchNames(ctx), analyses: analysisNames(ctx), researchStats: researchStats(ctx),
     // The agents this discussion started with, for the members panel once it has started.
@@ -690,6 +692,143 @@ export function setAgentEnabled(ctx, name, enabled, { member = false } = {}) {
   ctx.state.disabledAgents = [...disabled];
   if (!ctx.busy) captureRound(ctx);
   showHeader(ctx);
+}
+
+function activeFollowUpGrant(ctx) {
+  if (!ctx?.state || !boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) return null;
+  const grantId = ctx.board?.dir ? readFollowUpGrant(ctx.board.dir) : (ctx.state.allowScheduledFollowUp || null);
+  if (!grantId) return null;
+  if (scheduler.isGrantSpent(scheduleRoom(ctx), grantId)) {
+    ctx.state.allowScheduledFollowUp = null;
+    if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
+    return null;
+  }
+  return grantId;
+}
+
+export function isFollowUpAllowed(ctx) {
+  return !!activeFollowUpGrant(ctx);
+}
+
+export function setFollowUpPermission(ctx, allow) {
+  if (!boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) {
+    throw new Error('Workbenches cannot schedule a follow-up.');
+  }
+  if (ctx.stopped) throw new Error('This room is ending.');
+  if (allow) {
+    if (!activeFollowUpGrant(ctx)) {
+      const grantId = randomBytes(8).toString('hex');
+      ctx.state.allowScheduledFollowUp = grantId;
+      if (ctx.board?.dir) writeFollowUpGrant(ctx.board.dir, grantId);
+    }
+  } else {
+    ctx.state.allowScheduledFollowUp = null;
+    if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
+  }
+  showHeader(ctx);
+  return isFollowUpAllowed(ctx);
+}
+
+export function parseSummarySchedule(summary) {
+  const lines = String(summary ?? '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('>')) continue;
+    const clean = trimmed.replace(/^[-*•]\s*/, '').replace(/[*_`]/g, '').trim();
+    if (!/^Schedule:/i.test(clean)) continue;
+    const m = /^Schedule:\s*discussions\/queue\/([^/\s\\]+\.md)\s+at\s+(now|\d{4}-\d{2}-\d{2}\s+(?:[01]\d|2[0-3]):[0-5]\d)\.?$/i.exec(clean);
+    if (!m) return { raw: clean, invalid: true };
+    const queueId = m[1];
+    const whenRaw = m[2].trim();
+    if (whenRaw.toLowerCase() === 'now') {
+      return { raw: clean, invalid: false, queueId, when: 'now', date: null, time: null };
+    }
+    const [date, time] = whenRaw.split(/\s+/);
+    return { raw: clean, invalid: false, queueId, when: `${date} ${time}`, date, time };
+  }
+  return null;
+}
+
+function sameLaunchDetails(a, b) {
+  if (!a || !b) return false;
+  const kindA = String(a.kind ?? '').trim().toLowerCase();
+  const kindB = String(b.kind ?? '').trim().toLowerCase();
+  if (kindA !== kindB) return false;
+  if (kindA === 'research') {
+    if (!!a.researchKind?.deep !== !!b.researchKind?.deep) return false;
+    if (!!a.researchKind?.theoretical !== !!b.researchKind?.theoretical) return false;
+  }
+  return String(a.from ?? '').trim() === String(b.from ?? '').trim()
+    && String(a.body ?? '').trim() === String(b.body ?? '').trim();
+}
+
+export function applyDelegatedSchedule(ctx, { result, snapshot = null, now = null } = {}) {
+  if (!result || result.outcome !== 'agreed') return { scheduled: false, reason: 'not agreed' };
+  const parsed = parseSummarySchedule(result.text);
+  if (!parsed) return { scheduled: false, reason: 'no schedule line' };
+  const boardRef = folderOf(ctx);
+  const summaryId = createHash('sha256').update(`${boardRef ?? ''}\n${result.text}`).digest('hex').slice(0, 16);
+  const rawGrantId = ctx.board?.dir ? readFollowUpGrant(ctx.board.dir) : (ctx.state?.allowScheduledFollowUp || null);
+  if (rawGrantId && scheduler.isSummarySpent(scheduleRoom(ctx), rawGrantId, summaryId)) {
+    ctx.state.allowScheduledFollowUp = null;
+    if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
+    showHeader(ctx);
+    return { scheduled: false, duplicate: true };
+  }
+  const grantId = activeFollowUpGrant(ctx);
+  if (!grantId) {
+    note(ctx, 'Ignored Schedule line in summary: Allow one scheduled follow-up is not enabled for this board.');
+    return { scheduled: false, ignored: true, reason: 'permission off' };
+  }
+  if (parsed.invalid) {
+    note(ctx, `Ignored Schedule line in summary: invalid format (${parsed.raw}). Expected "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".`);
+    return { scheduled: false, ignored: true, reason: 'invalid format' };
+  }
+  const current = boardQueue.inspectQueuedBoard(queueRoom(ctx), parsed.queueId);
+  if (!current) {
+    note(ctx, `Ignored Schedule line in summary: discussions/queue/${parsed.queueId} was not found or is not an eligible queued board.`);
+    return { scheduled: false, ignored: true, reason: 'missing file' };
+  }
+  const fromRef = String(current.from ?? '').trim();
+  const resolved = fromRef ? resolveSourceBoard(ctx.cwd, fromRef) : null;
+  const matchesThisBoard = !!(ctx.board?.dir && fromRef && (
+    fromRef === boardRef || (resolved?.status === 'found' && real(resolved.dir) === real(ctx.board.dir))
+  ));
+  if (!matchesThisBoard) {
+    note(ctx, `Ignored Schedule line in summary: ${parsed.queueId} does not name this board in from:.`);
+    return { scheduled: false, ignored: true, reason: 'from mismatch' };
+  }
+  const snap = snapshot && snapshot.queueId === parsed.queueId ? snapshot.approved : null;
+  if (!snap || !sameLaunchDetails(snap, current)) {
+    note(ctx, `Ignored Schedule line in summary: ${parsed.queueId} changed between the summary draft and agreement.`);
+    return { scheduled: false, ignored: true, reason: 'changed since draft' };
+  }
+  const startPayload = parsed.when === 'now'
+    ? { startAt: (now ?? new Date()).toISOString() }
+    : { date: parsed.date, time: parsed.time };
+  try {
+    scheduler.saveSchedule(scheduleRoom(ctx), {
+      action: 'scheduleQueue',
+      queueId: parsed.queueId,
+      title: current.title,
+      ...startPayload,
+      approved: snap,
+      delegated: {
+        board: boardRef,
+        boardTitle: ctx.board?.title || boardRef,
+        grantId,
+        summaryId,
+      },
+    });
+  } catch (err) {
+    note(ctx, `Ignored Schedule line in summary: ${err?.message || String(err)}`, true);
+    return { scheduled: false, ignored: true, reason: err?.message || String(err) };
+  }
+  ctx.state.allowScheduledFollowUp = null;
+  if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
+  showHeader(ctx);
+  note(ctx, `Scheduled follow-up queued board by agreement: ${current.title} (${parsed.when === 'now' ? 'now' : parsed.when}).`);
+  return { scheduled: true, queueId: parsed.queueId, grantId, summaryId };
 }
 
 // ── Discussions ───────────────────────────────────────────────────────
@@ -1207,13 +1346,17 @@ async function runSummary(ctx, auto = false, extra) {
   const paused = !extra && ctx.autoDev?.status === 'paused' ? ctx.autoDev : null;
   if (paused) extra = pausedTask(paused);
   const autoDevMode = paused ? 'paused' : (extra && ctx.autoDev?.status === 'running' ? 'running' : null);
+  const summaryExtra = isFollowUpAllowed(ctx)
+    ? [extra, instr.SUMMARY_SCHEDULE_FOLLOW_UP].filter(Boolean).join('\n')
+    : extra;
+  let draftScheduleSnapshot = null;
   let started = 0;
   let turns = 0;
   let used;
   log(ctx, auto ? '_(auto-summary)_\n\n' : '_(summary requested)_\n\n');
   ctx.busy = true;
   showHeader(ctx);
-  const { status, result } = await ctx.room.summary({ extra,
+  const { status, result } = await ctx.room.summary({ extra: summaryExtra,
     check: (text) => checkSummary(text, { autoDev: autoDevMode, noWorker: ctx.state.research ? 'research board' : ctx.state.analysis ? 'analysis board' : false }),
     onFormatNote(text, err) {
       log(ctx, `_(${text})_\n\n`);
@@ -1238,6 +1381,24 @@ async function runSummary(ctx, auto = false, extra) {
       if (m.error) {
         note(ctx, `✗ ${m.speaker} failed: ${m.text}`, true);
         toScreen(ctx, { type: 'agent-failure', agent: m.speaker, error: m.text });
+      } else if (!m.pass) {
+        const parsed = parseSummarySchedule(m.text);
+        const lineKey = parsed && !parsed.invalid ? `${parsed.queueId}@${parsed.when}` : null;
+        if (!lineKey) {
+          draftScheduleSnapshot = null;
+        } else if (!draftScheduleSnapshot || draftScheduleSnapshot.lineKey !== lineKey) {
+          const cur = boardQueue.inspectQueuedBoard(queueRoom(ctx), parsed.queueId);
+          draftScheduleSnapshot = {
+            lineKey,
+            queueId: parsed.queueId,
+            approved: cur ? {
+              kind: cur.kind,
+              researchKind: { deep: !!cur.researchKind?.deep, theoretical: !!cur.researchKind?.theoretical },
+              from: cur.from,
+              body: cur.body,
+            } : null,
+          };
+        }
       }
     },
   }).finally(() => { ctx.busy = false; showHeader(ctx); });
@@ -1246,6 +1407,7 @@ async function runSummary(ctx, auto = false, extra) {
     log(ctx, `**Summary** — ${label}\n\n${result.text}\n\n`);
     out(ctx, `\n${bold('Summary')} ${dim(`(${label})`)} ›\n${result.text}\n`);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(result) });
+    if (status === 'agreed') applyDelegatedSchedule(ctx, { result, snapshot: draftScheduleSnapshot });
     showHeader(ctx); // auto dev's offer follows the latest agreed summary
   }
   if (status === 'empty' && !auto) note(ctx, 'Nothing to summarize yet.');
@@ -1835,7 +1997,7 @@ const boards = boardsModule.createBoards({
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, readFollowUpGrant, writeFollowUpGrant, clearFollowUpGrant, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({

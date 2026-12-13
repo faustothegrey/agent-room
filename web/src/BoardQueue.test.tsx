@@ -521,3 +521,63 @@ it('opens Schedule start… with full preview and default now date/time, saves t
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Schedule start for Second research' })).toBeNull());
   expect(await screen.findByText(/⏰ .* · Scheduled/)).toBeTruthy();
 });
+
+it('shows Allow one scheduled follow-up in Actions ▾ and header indicator on discussion boards (hidden on workbenches), and shows delegated agreement on Queue rows', async () => {
+  const permPosts: Record<string, unknown>[] = [];
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'delegated.md',
+      kind: 'workbench',
+      title: 'Delegated fix',
+      body: 'Apply fix.',
+      schedule: {
+        id: 'delegated.md',
+        title: 'Delegated fix',
+        startAt: '2026-12-20T09:30:00Z',
+        approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-alpha', body: 'Apply fix.' },
+        state: 'scheduled',
+        reason: null,
+        running: false,
+        lastRun: null,
+        delegated: { board: 'discussions/2026-12-12-alpha', boardTitle: 'Alpha' },
+      },
+    }),
+  ];
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '__follow-up-permission' && init?.method === 'POST') {
+      permPosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+      return { ok: true, status: 204, json: async () => ({}), text: async () => '' } as Response;
+    }
+    return baseFetch(url, init);
+  });
+
+  setup({ allowScheduledFollowUp: false });
+  const user = userEvent.setup();
+
+  // Queue row shows delegated agreement provenance.
+  expect(await screen.findByText(/by agreement on Alpha/)).toBeTruthy();
+
+  // Header indicator is hidden while off.
+  expect(document.getElementById('disc-followup')).toBeNull();
+
+  // Open Actions ▾ and toggle Allow one scheduled follow-up on.
+  const actions = document.getElementById('actions-menu')!;
+  await user.click(within(actions).getByText('Actions'));
+  const checkbox = within(actions).getByRole('checkbox', { name: /Allow one scheduled follow-up/i }) as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+  expect(actions.textContent).toContain('workbench included');
+
+  await user.click(checkbox);
+  await waitFor(() => expect(permPosts).toEqual([{ allow: true }]));
+  await waitFor(() => expect(document.getElementById('disc-followup')?.textContent).toContain('1 scheduled follow-up allowed'));
+
+  // On a workbench, the checkbox and header indicator are not shown.
+  cleanup();
+  setup({ workbench: true, allowScheduledFollowUp: false });
+  const wbActions = document.getElementById('actions-menu');
+  if (wbActions) {
+    expect(within(wbActions).queryByRole('checkbox', { name: /Allow one scheduled follow-up/i })).toBeNull();
+  }
+  expect(document.getElementById('disc-followup')).toBeNull();
+});
