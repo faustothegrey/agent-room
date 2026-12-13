@@ -88,7 +88,7 @@ export function createScheduler({
 
   function readSchedule(room) {
     const file = scheduleFile(room);
-    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {}, spentGrants: {} });
+    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {}, followUpGrants: {}, spentGrants: {} });
     if (!existsSync(file)) return empty();
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'));
@@ -122,6 +122,14 @@ export function createScheduler({
           };
         }
       }
+      const followUpGrants = {};
+      if (parsed.followUpGrants && typeof parsed.followUpGrants === 'object' && !Array.isArray(parsed.followUpGrants)) {
+        for (const [boardRef, grantId] of Object.entries(parsed.followUpGrants)) {
+          if (typeof boardRef === 'string' && boardRef.trim() && typeof grantId === 'string' && grantId.trim()) {
+            followUpGrants[boardRef.trim()] = grantId.trim();
+          }
+        }
+      }
       const spentGrants = {};
       if (parsed.spentGrants && typeof parsed.spentGrants === 'object' && !Array.isArray(parsed.spentGrants)) {
         for (const [grantId, info] of Object.entries(parsed.spentGrants)) {
@@ -134,7 +142,7 @@ export function createScheduler({
           };
         }
       }
-      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued, spentGrants };
+      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued, followUpGrants, spentGrants };
     } catch {
       return empty();
     }
@@ -151,6 +159,7 @@ export function createScheduler({
         quotaFloor: data.quotaFloor,
         tasks: data.tasks,
         queued: data.queued ?? {},
+        followUpGrants: data.followUpGrants ?? {},
         spentGrants: data.spentGrants ?? {},
       }, null, 2) + '\n', { mode: 0o600 });
       renameSync(temp, file);
@@ -180,6 +189,40 @@ export function createScheduler({
       lastRun: entry.lastRun ?? null,
       delegated: entry.delegated ? { board: entry.delegated.board, boardTitle: entry.delegated.boardTitle ?? null } : null,
     };
+  }
+
+  function getFollowUpGrant(room, boardRef) {
+    const ref = typeof boardRef === 'string' ? boardRef.trim() : '';
+    if (!ref) return null;
+    const data = readSchedule(room);
+    const grantId = data.followUpGrants[ref] ?? null;
+    if (!grantId || data.spentGrants[grantId]) return null;
+    return grantId;
+  }
+
+  function setFollowUpGrant(room, boardRef, allow, preferredGrantId = null) {
+    const ref = typeof boardRef === 'string' ? boardRef.trim() : '';
+    if (!ref) return null;
+    const data = readSchedule(room);
+    if (allow) {
+      const existing = data.followUpGrants[ref];
+      if (existing && !data.spentGrants[existing] && (!preferredGrantId || existing === preferredGrantId)) {
+        return existing;
+      }
+      const grantId = (preferredGrantId && !data.spentGrants[preferredGrantId])
+        ? preferredGrantId
+        : randomBytes(8).toString('hex');
+      data.followUpGrants[ref] = grantId;
+      writeSchedule(room, data);
+      broadcastSchedule(room);
+      return grantId;
+    }
+    if (ref in data.followUpGrants) {
+      delete data.followUpGrants[ref];
+      writeSchedule(room, data);
+      broadcastSchedule(room);
+    }
+    return null;
   }
 
   function isGrantSpent(room, grantId) {
@@ -273,6 +316,40 @@ export function createScheduler({
     return { kind, title, prompt, time, enabled: body.enabled === undefined ? true : !!body.enabled, researchKind: taskKind(body) };
   }
 
+  function validateQueuedScheduleInput(room, body) {
+    const queueId = String(body.queueId ?? body.id ?? '').trim();
+    if (!queueId || basename(queueId) !== queueId || queueId.includes('/') || queueId.includes('\\')) {
+      throw new Error('Invalid queued board identifier.');
+    }
+    if (runningFor(room).has(queueRunningKey(queueId))) {
+      throw new Error('This queued board is already running.');
+    }
+    const startAt = parseQueuedStartAt(body);
+    const approved = normalizeApproved(body.approved);
+    if (!boardKinds.BOARD_KINDS.includes(approved.kind)) {
+      throw new Error(`Board kind "${approved.kind || 'unknown'}" cannot be scheduled.`);
+    }
+    if (!approved.body) {
+      throw new Error(approved.kind === 'workbench' ? 'Queued board has no worker instruction to send.' : 'Queued board has no opening message to send.');
+    }
+    if (approved.kind !== 'workbench' && approved.body.startsWith('/')) {
+      throw new Error('Opening message for a discussion board cannot start with /.');
+    }
+    let title = String(body.title ?? '').trim() || queueId;
+    if (queue?.inspectQueuedBoard) {
+      const current = queue.inspectQueuedBoard(room, queueId);
+      if (!current) throw new Error('Queued board not found.');
+      if (current.pendingStatus === 'sending') {
+        throw new Error('This may already have been sent. Check the board before sending again.');
+      }
+      if (!approvedMatches(approved, current)) {
+        throw new Error('This queued board changed since you opened Schedule start. Review the updated details and try again.');
+      }
+      if (current.title) title = current.title;
+    }
+    return { queueId, title, startAt, approved };
+  }
+
   function saveSchedule(room, body) {
     if (!body || typeof body !== 'object') throw new Error('Invalid schedule request.');
     const data = readSchedule(room);
@@ -303,59 +380,8 @@ export function createScheduler({
       data.tasks = data.tasks.filter((t) => t.id !== body.id);
       if (data.tasks.length === before) throw new Error('Scheduled task not found.');
     } else if (action === 'scheduleQueue') {
-      const queueId = String(body.queueId ?? body.id ?? '').trim();
-      if (!queueId || basename(queueId) !== queueId || queueId.includes('/') || queueId.includes('\\')) {
-        throw new Error('Invalid queued board identifier.');
-      }
-      if (runningFor(room).has(queueRunningKey(queueId))) {
-        throw new Error('This queued board is already running.');
-      }
-      const startAt = parseQueuedStartAt(body);
-      const approved = normalizeApproved(body.approved);
-      if (!boardKinds.BOARD_KINDS.includes(approved.kind)) {
-        throw new Error(`Board kind "${approved.kind || 'unknown'}" cannot be scheduled.`);
-      }
-      if (!approved.body) {
-        throw new Error(approved.kind === 'workbench' ? 'Queued board has no worker instruction to send.' : 'Queued board has no opening message to send.');
-      }
-      if (approved.kind !== 'workbench' && approved.body.startsWith('/')) {
-        throw new Error('Opening message for a discussion board cannot start with /.');
-      }
-      let title = String(body.title ?? '').trim() || queueId;
-      if (queue?.inspectQueuedBoard) {
-        const current = queue.inspectQueuedBoard(room, queueId);
-        if (!current) throw new Error('Queued board not found.');
-        if (current.pendingStatus === 'sending') {
-          throw new Error('This may already have been sent. Check the board before sending again.');
-        }
-        if (!approvedMatches(approved, current)) {
-          throw new Error('This queued board changed since you opened Schedule start. Review the updated details and try again.');
-        }
-        if (current.title) title = current.title;
-      }
-      const delegated = body.delegated && typeof body.delegated === 'object' && typeof body.delegated.board === 'string'
-        ? {
-            board: body.delegated.board.trim(),
-            boardTitle: typeof body.delegated.boardTitle === 'string' ? body.delegated.boardTitle.trim() || null : null,
-            grantId: typeof body.delegated.grantId === 'string' ? body.delegated.grantId.trim() || null : null,
-            summaryId: typeof body.delegated.summaryId === 'string' ? body.delegated.summaryId.trim() || null : null,
-          }
-        : null;
-      if (delegated?.grantId) {
-        const existingSpent = data.spentGrants[delegated.grantId];
-        if (existingSpent) {
-          if (delegated.summaryId && existingSpent.summaryId === delegated.summaryId) {
-            return getSchedule(room);
-          }
-          throw new Error('This board has already used its scheduled follow-up permission.');
-        }
-        data.spentGrants[delegated.grantId] = {
-          board: delegated.board,
-          summaryId: delegated.summaryId,
-          queueId,
-          at: new Date().toISOString(),
-        };
-      }
+      // Manual scheduleQueue always records a manual booking and ignores any client-supplied delegated field.
+      const { queueId, title, startAt, approved } = validateQueuedScheduleInput(room, body);
       data.queued[queueId] = {
         appointmentId: randomBytes(8).toString('hex'),
         startAt,
@@ -366,7 +392,7 @@ export function createScheduler({
         lastRun: null,
         lastProbeAt: null,
         lastProbeFailed: false,
-        delegated,
+        delegated: null,
       };
     } else if (action === 'cancelQueued') {
       const queueId = String(body.queueId ?? body.id ?? '').trim();
@@ -381,6 +407,65 @@ export function createScheduler({
     writeSchedule(room, data);
     broadcastSchedule(room);
     return getSchedule(room);
+  }
+
+  // Server-side only: schedules a queued board from an agreed summary and atomically spends the
+  // board's exact grantId in the same schedule.json write. Preserves any active appointment.
+  function scheduleDelegatedQueue(room, body) {
+    if (!body || typeof body !== 'object') throw new Error('Invalid delegated schedule request.');
+    const delegatedRaw = body.delegated;
+    const board = typeof delegatedRaw?.board === 'string' ? delegatedRaw.board.trim() : '';
+    const boardTitle = typeof delegatedRaw?.boardTitle === 'string' ? delegatedRaw.boardTitle.trim() || null : null;
+    const grantId = typeof delegatedRaw?.grantId === 'string' ? delegatedRaw.grantId.trim() : '';
+    const summaryId = typeof delegatedRaw?.summaryId === 'string' ? delegatedRaw.summaryId.trim() || null : null;
+    if (!board || !grantId) throw new Error('Delegated scheduling requires a board and active permission grant.');
+
+    const data = readSchedule(room);
+    const existingSpent = data.spentGrants[grantId];
+    if (existingSpent) {
+      if (summaryId && existingSpent.summaryId === summaryId) {
+        return { duplicate: true, schedule: getSchedule(room) };
+      }
+      throw new Error('This board has already used its scheduled follow-up permission.');
+    }
+    if (data.followUpGrants[board] !== grantId) {
+      throw new Error('The follow-up permission for this summary is no longer active.');
+    }
+
+    const { queueId, title, startAt, approved } = validateQueuedScheduleInput(room, body);
+    const existingAppt = data.queued[queueId];
+    const hasActiveAppt = !!existingAppt && (
+      runningFor(room).has(queueRunningKey(queueId))
+      || existingAppt.state === 'scheduled'
+      || existingAppt.state === 'waiting'
+      || existingAppt.state === 'running'
+    );
+    if (hasActiveAppt) {
+      throw new Error(`${queueId} already has an active scheduled start.`);
+    }
+
+    delete data.followUpGrants[board];
+    data.spentGrants[grantId] = {
+      board,
+      summaryId,
+      queueId,
+      at: new Date().toISOString(),
+    };
+    data.queued[queueId] = {
+      appointmentId: randomBytes(8).toString('hex'),
+      startAt,
+      title,
+      approved,
+      state: 'scheduled',
+      reason: null,
+      lastRun: null,
+      lastProbeAt: null,
+      lastProbeFailed: false,
+      delegated: { board, boardTitle, grantId, summaryId },
+    };
+    writeSchedule(room, data);
+    broadcastSchedule(room);
+    return { duplicate: false, schedule: getSchedule(room) };
   }
 
   function recordTaskRun(room, taskId, status, reason, at, triggerKey, board) {
@@ -814,11 +899,14 @@ export function createScheduler({
     broadcastSchedule,
     getSchedule,
     getQueuedSchedule,
+    getFollowUpGrant,
+    setFollowUpGrant,
     isGrantSpent,
     isSummarySpent,
     clearQueuedSchedule,
     markQueuedNeedsReapproval,
     saveSchedule,
+    scheduleDelegatedQueue,
     runScheduledTask,
     checkSchedule,
   };

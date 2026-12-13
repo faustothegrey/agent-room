@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -939,8 +939,10 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   assert.equal(noPerm.reason, 'permission off');
   assert.equal(ui.getSchedule(ctx).queued.length, 0);
 
-  // Enable permission and verify it persists on disk across a fresh ctx (restart).
+  // Enable permission and verify it persists in schedule.json across a fresh ctx (restart),
+  // with NO file written inside the board folder.
   assert.equal(ui.setFollowUpPermission(ctx, true), true);
+  assert.deepEqual(readdirSync(boardDir), []);
   assert.equal(ui.isFollowUpAllowed(makeCtx()), true);
 
   // 2. Ignored when summary is not agreed (permission stays on).
@@ -991,14 +993,15 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   assert.equal(appts[0].id, 'follow.md');
   assert.deepEqual(appts[0].delegated, { board: `discussions/${boardName}`, boardTitle: 'Origin Sprint' });
 
-  // 8. Simulate crash/restart where `.allow-scheduled-follow-up` was NOT yet deleted before restart:
-  // replaying the same agreed summary leaves exactly one appointment and the permission spent!
-  writeFileSync(join(boardDir, '.allow-scheduled-follow-up'), `${scheduled.grantId}\n`);
+  // 8. Replaying the same agreed summary after a restart (with its original grantId) leaves
+  // exactly one appointment and the permission spent!
   const restartedCtx = makeCtx();
-  assert.equal(ui.isFollowUpAllowed(restartedCtx), false, 'spent grant in schedule.json wins even if marker file remained');
-  // Re-write marker and replay applyDelegatedSchedule directly to simulate crash right before marker cleanup:
-  writeFileSync(join(boardDir, '.allow-scheduled-follow-up'), `${scheduled.grantId}\n`);
-  const replayed = ui.applyDelegatedSchedule(makeCtx(), { result: { outcome: 'agreed', text: summaryText }, snapshot: snap });
+  assert.equal(ui.isFollowUpAllowed(restartedCtx), false);
+  const replayed = ui.applyDelegatedSchedule(restartedCtx, {
+    result: { outcome: 'agreed', text: summaryText },
+    snapshot: snap,
+    grantId: scheduled.grantId,
+  });
   assert.equal(replayed.scheduled, false);
   assert.equal(replayed.duplicate, true);
   assert.equal(ui.getSchedule(restartedCtx).queued.length, 1);
@@ -1007,7 +1010,6 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   // 9. Cancelling / removing the appointment does NOT return the spent permission.
   ui.saveSchedule(ctx, { action: 'cancelQueued', queueId: 'follow.md' });
   assert.equal(ui.getSchedule(ctx).queued.length, 0);
-  writeFileSync(join(boardDir, '.allow-scheduled-follow-up'), `${scheduled.grantId}\n`);
   assert.equal(ui.isFollowUpAllowed(makeCtx()), false);
 
   // 10. A new board started from the appointment gets no permission of its own.
@@ -1015,4 +1017,102 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   mkdirSync(childDir, { recursive: true });
   const childCtx = makeCtx({ board: { name: '2026-12-13-follow-up-fix', dir: childDir, title: 'Follow-up fix' } });
   assert.equal(ui.isFollowUpAllowed(childCtx), false);
+});
+
+test('delegated scheduling: preserves existing active appointment, binds summary to original grant across mid-summary toggle, and blocks spoofed delegated on manual scheduleQueue', async (t) => {
+  const ui = await import('../src/ui.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'delegated-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const boardName = '2026-12-13-guard-sprint';
+  const boardDir = join(root, 'discussions', boardName);
+  mkdirSync(boardDir, { recursive: true });
+
+  const notes = [];
+  const makeCtx = () => ({
+    cwd: root,
+    scheduleFile: join(root, 'schedule.json'),
+    queueStateFile: join(root, 'queue.json'),
+    board: { name: boardName, dir: boardDir, title: 'Guard Sprint' },
+    state: { transcript: [], seen: new Map() },
+    room: { agents: [{ name: 'Claude', provider: 'claude' }, { name: 'Codex', provider: 'codex' }] },
+    worker: { name: 'Worker', provider: 'codex' },
+    screen: { clients: new Set() },
+    docs: { broadcast: (_screen, ev) => { if (ev?.type === 'note') notes.push(ev.text); } },
+    noScreen: true,
+  });
+
+  const qDir = join(root, 'discussions', 'queue');
+  mkdirSync(qDir, { recursive: true });
+  writeFileSync(join(qDir, 'existing.md'), serializeQueuedBoardMarkdown({
+    kind: 'sprint',
+    title: 'Already scheduled',
+    why: 'Keep existing',
+    from: `discussions/${boardName}`,
+    by: 'Claude',
+    date: '2026-12-13',
+    body: 'Existing body.',
+  }));
+  writeFileSync(join(qDir, 'toggle-test.md'), serializeQueuedBoardMarkdown({
+    kind: 'sprint',
+    title: 'Toggle test',
+    why: 'Mid-summary toggle',
+    from: `discussions/${boardName}`,
+    by: 'Claude',
+    date: '2026-12-13',
+    body: 'Toggle body.',
+  }));
+
+  const ctx = makeCtx();
+  const manualStartAt = new Date(2026, 11, 25, 10, 0, 0).toISOString();
+
+  // Grant permission; confirm no file is created in the board folder.
+  ui.setFollowUpPermission(ctx, true);
+  assert.deepEqual(readdirSync(boardDir), []);
+  const grantBefore = ui.readSchedule(ctx).followUpGrants[`discussions/${boardName}`];
+  assert.ok(grantBefore);
+
+  // 1. Manual scheduleQueue ignores client-supplied `delegated` and never spends the grant.
+  ui.saveSchedule(ctx, {
+    action: 'scheduleQueue',
+    queueId: 'existing.md',
+    title: 'Already scheduled',
+    startAt: manualStartAt,
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Existing body.' },
+    delegated: { board: `discussions/${boardName}`, boardTitle: 'Spoofed', grantId: grantBefore, summaryId: 'spoof' },
+  });
+  const manualAppt = ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md');
+  assert.equal(manualAppt.delegated, null);
+  assert.equal(manualAppt.startAt, manualStartAt);
+  assert.equal(ui.isFollowUpAllowed(ctx), true, 'manual scheduleQueue must not spend the board grant');
+
+  // 2. Delegated summary targeting an already-scheduled queue file keeps the existing appointment untouched and leaves permission unspent.
+  const collideRes = ui.applyDelegatedSchedule(ctx, {
+    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/existing.md at 2026-12-20 08:00' },
+    snapshot: { queueId: 'existing.md', approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Existing body.' } },
+    grantId: grantBefore,
+  });
+  assert.equal(collideRes.scheduled, false);
+  assert.equal(collideRes.ignored, true);
+  assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md').startAt, manualStartAt);
+  assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md').delegated, null);
+  assert.equal(ui.isFollowUpAllowed(ctx), true, 'permission must stay unspent when an active appointment already exists');
+
+  // 3. Toggling permission off and back on mid-summary creates a new grant; the in-flight summary bound to the old grant must not spend the new grant.
+  ui.setFollowUpPermission(ctx, false);
+  ui.setFollowUpPermission(ctx, true);
+  const grantAfter = ui.readSchedule(ctx).followUpGrants[`discussions/${boardName}`];
+  assert.ok(grantAfter && grantAfter !== grantBefore);
+
+  const staleSummaryRes = ui.applyDelegatedSchedule(ctx, {
+    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/toggle-test.md at now' },
+    snapshot: { queueId: 'toggle-test.md', approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Toggle body.' } },
+    grantId: grantBefore,
+  });
+  assert.equal(staleSummaryRes.scheduled, false);
+  assert.equal(staleSummaryRes.ignored, true);
+  assert.equal(staleSummaryRes.reason, 'grant changed');
+  assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'toggle-test.md'), undefined);
+  assert.equal(ui.isFollowUpAllowed(ctx), true, 'new grant must remain unspent');
+  assert.equal(ui.readSchedule(ctx).followUpGrants[`discussions/${boardName}`], grantAfter);
 });

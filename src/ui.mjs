@@ -696,14 +696,13 @@ export function setAgentEnabled(ctx, name, enabled, { member = false } = {}) {
 
 function activeFollowUpGrant(ctx) {
   if (!ctx?.state || !boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) return null;
-  const grantId = ctx.board?.dir ? readFollowUpGrant(ctx.board.dir) : (ctx.state.allowScheduledFollowUp || null);
-  if (!grantId) return null;
-  if (scheduler.isGrantSpent(scheduleRoom(ctx), grantId)) {
-    ctx.state.allowScheduledFollowUp = null;
-    if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
-    return null;
+  const boardRef = folderOf(ctx);
+  if (boardRef) {
+    return scheduler.getFollowUpGrant(scheduleRoom(ctx), boardRef);
   }
-  return grantId;
+  const pendingGrant = ctx.state.allowScheduledFollowUp || null;
+  if (!pendingGrant || scheduler.isGrantSpent(scheduleRoom(ctx), pendingGrant)) return null;
+  return pendingGrant;
 }
 
 export function isFollowUpAllowed(ctx) {
@@ -715,15 +714,12 @@ export function setFollowUpPermission(ctx, allow) {
     throw new Error('Workbenches cannot schedule a follow-up.');
   }
   if (ctx.stopped) throw new Error('This room is ending.');
-  if (allow) {
-    if (!activeFollowUpGrant(ctx)) {
-      const grantId = randomBytes(8).toString('hex');
-      ctx.state.allowScheduledFollowUp = grantId;
-      if (ctx.board?.dir) writeFollowUpGrant(ctx.board.dir, grantId);
-    }
-  } else {
+  const boardRef = folderOf(ctx);
+  if (boardRef) {
     ctx.state.allowScheduledFollowUp = null;
-    if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
+    scheduler.setFollowUpGrant(scheduleRoom(ctx), boardRef, !!allow);
+  } else {
+    ctx.state.allowScheduledFollowUp = allow ? (ctx.state.allowScheduledFollowUp || randomBytes(8).toString('hex')) : null;
   }
   showHeader(ctx);
   return isFollowUpAllowed(ctx);
@@ -762,23 +758,24 @@ function sameLaunchDetails(a, b) {
     && String(a.body ?? '').trim() === String(b.body ?? '').trim();
 }
 
-export function applyDelegatedSchedule(ctx, { result, snapshot = null, now = null } = {}) {
+export function applyDelegatedSchedule(ctx, { result, snapshot = null, grantId = undefined, now = null } = {}) {
   if (!result || result.outcome !== 'agreed') return { scheduled: false, reason: 'not agreed' };
   const parsed = parseSummarySchedule(result.text);
   if (!parsed) return { scheduled: false, reason: 'no schedule line' };
   const boardRef = folderOf(ctx);
   const summaryId = createHash('sha256').update(`${boardRef ?? ''}\n${result.text}`).digest('hex').slice(0, 16);
-  const rawGrantId = ctx.board?.dir ? readFollowUpGrant(ctx.board.dir) : (ctx.state?.allowScheduledFollowUp || null);
-  if (rawGrantId && scheduler.isSummarySpent(scheduleRoom(ctx), rawGrantId, summaryId)) {
-    ctx.state.allowScheduledFollowUp = null;
-    if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
-    showHeader(ctx);
+  const currentGrantId = activeFollowUpGrant(ctx);
+  const targetGrantId = grantId !== undefined ? grantId : currentGrantId;
+  if (targetGrantId && scheduler.isSummarySpent(scheduleRoom(ctx), targetGrantId, summaryId)) {
     return { scheduled: false, duplicate: true };
   }
-  const grantId = activeFollowUpGrant(ctx);
-  if (!grantId) {
+  if (!targetGrantId) {
     note(ctx, 'Ignored Schedule line in summary: Allow one scheduled follow-up is not enabled for this board.');
     return { scheduled: false, ignored: true, reason: 'permission off' };
+  }
+  if (currentGrantId !== targetGrantId) {
+    note(ctx, 'Ignored Schedule line in summary: follow-up permission changed during the summary.');
+    return { scheduled: false, ignored: true, reason: 'grant changed' };
   }
   if (parsed.invalid) {
     note(ctx, `Ignored Schedule line in summary: invalid format (${parsed.raw}). Expected "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".`);
@@ -806,9 +803,9 @@ export function applyDelegatedSchedule(ctx, { result, snapshot = null, now = nul
   const startPayload = parsed.when === 'now'
     ? { startAt: (now ?? new Date()).toISOString() }
     : { date: parsed.date, time: parsed.time };
+  let outcome;
   try {
-    scheduler.saveSchedule(scheduleRoom(ctx), {
-      action: 'scheduleQueue',
+    outcome = scheduler.scheduleDelegatedQueue(scheduleRoom(ctx), {
       queueId: parsed.queueId,
       title: current.title,
       ...startPayload,
@@ -816,7 +813,7 @@ export function applyDelegatedSchedule(ctx, { result, snapshot = null, now = nul
       delegated: {
         board: boardRef,
         boardTitle: ctx.board?.title || boardRef,
-        grantId,
+        grantId: targetGrantId,
         summaryId,
       },
     });
@@ -824,11 +821,13 @@ export function applyDelegatedSchedule(ctx, { result, snapshot = null, now = nul
     note(ctx, `Ignored Schedule line in summary: ${err?.message || String(err)}`, true);
     return { scheduled: false, ignored: true, reason: err?.message || String(err) };
   }
+  if (outcome?.duplicate) {
+    return { scheduled: false, duplicate: true };
+  }
   ctx.state.allowScheduledFollowUp = null;
-  if (ctx.board?.dir) clearFollowUpGrant(ctx.board.dir);
   showHeader(ctx);
   note(ctx, `Scheduled follow-up queued board by agreement: ${current.title} (${parsed.when === 'now' ? 'now' : parsed.when}).`);
-  return { scheduled: true, queueId: parsed.queueId, grantId, summaryId };
+  return { scheduled: true, queueId: parsed.queueId, grantId: targetGrantId, summaryId };
 }
 
 // ── Discussions ───────────────────────────────────────────────────────
@@ -1346,7 +1345,8 @@ async function runSummary(ctx, auto = false, extra) {
   const paused = !extra && ctx.autoDev?.status === 'paused' ? ctx.autoDev : null;
   if (paused) extra = pausedTask(paused);
   const autoDevMode = paused ? 'paused' : (extra && ctx.autoDev?.status === 'running' ? 'running' : null);
-  const summaryExtra = isFollowUpAllowed(ctx)
+  const summaryGrantId = activeFollowUpGrant(ctx);
+  const summaryExtra = summaryGrantId
     ? [extra, instr.SUMMARY_SCHEDULE_FOLLOW_UP].filter(Boolean).join('\n')
     : extra;
   let draftScheduleSnapshot = null;
@@ -1407,7 +1407,7 @@ async function runSummary(ctx, auto = false, extra) {
     log(ctx, `**Summary** — ${label}\n\n${result.text}\n\n`);
     out(ctx, `\n${bold('Summary')} ${dim(`(${label})`)} ›\n${result.text}\n`);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(result) });
-    if (status === 'agreed') applyDelegatedSchedule(ctx, { result, snapshot: draftScheduleSnapshot });
+    if (status === 'agreed') applyDelegatedSchedule(ctx, { result, snapshot: draftScheduleSnapshot, grantId: summaryGrantId });
     showHeader(ctx); // auto dev's offer follows the latest agreed summary
   }
   if (status === 'empty' && !auto) note(ctx, 'Nothing to summarize yet.');
@@ -1993,11 +1993,15 @@ const boards = boardsModule.createBoards({
   pushMergedOnClose: (...args) => pushMergedOnClose(...args),
   refreshQuota, pushReplica, recoverWorkerOwner: (...args) => recoverWorkerOwner(...args),
   startThinking, stopThinking, setScreenThinking, when, describe,
-  writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args), pageOf,
+  writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args),
+  persistFollowUpGrant: (c, boardRef, grantId) => {
+    c.state.allowScheduledFollowUp = null;
+    scheduler.setFollowUpGrant(scheduleRoom(c), boardRef, true, grantId);
+  }, pageOf,
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, readFollowUpGrant, writeFollowUpGrant, clearFollowUpGrant, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
