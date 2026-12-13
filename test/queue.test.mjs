@@ -750,3 +750,69 @@ test('transcript text alone (including Review notes + **Scope** heading) never c
   assert.equal(openedExistingBoard, true, 'transcript text alone did not clear the queued board');
   assert.equal(existsSync(boardFile), true);
 });
+
+test('ui.getQueue resolves queued board source refs via existing source board resolution', async (t) => {
+  const room = makeTempRoom(t);
+  mkdirSync(join(room.root, 'discussions', 'archive', '2026-12-10-archived-src'), { recursive: true });
+  writeAgentQueuedBoard(
+    room.root,
+    '2026-12-12-archived.md',
+    serializeQueuedBoardMarkdown({
+      kind: 'sprint',
+      title: 'From archived source',
+      from: 'discussions/2026-12-10-archived-src',
+      body: 'Follow up.',
+    }),
+  );
+  writeAgentQueuedBoard(
+    room.root,
+    '2026-12-12-missing.md',
+    serializeQueuedBoardMarkdown({
+      kind: 'sprint',
+      title: 'From missing source',
+      from: 'discussions/2026-12-10-does-not-exist',
+      body: 'Follow up.',
+    }),
+  );
+  writeAgentQueuedBoard(
+    room.root,
+    '2026-12-12-none.md',
+    serializeQueuedBoardMarkdown({
+      kind: 'sprint',
+      title: 'No source',
+      body: 'Standalone.',
+    }),
+  );
+
+  const ui = await import(`../src/ui.mjs?v=queue-source-${Date.now()}`);
+  const ctx = {
+    cwd: room.root,
+    queueStateFile: room.queueStateFile,
+    agentSpecs: 'claude:A',
+    workerSpec: 'claude:W',
+    board: null,
+    state: { transcript: [], seen: new Map() },
+    sessions: new Map(),
+    totals: {},
+    noScreen: true,
+    out: () => {},
+    print: () => {},
+  };
+  Object.assign(ctx, await ui.load(ctx, `?v=queue-source-${Date.now()}`));
+
+  const byId = new Map(ui.getQueue(ctx).queuedBoards.map((b) => [b.id, b]));
+  assert.deepEqual(byId.get('2026-12-12-archived.md')?.source, {
+    status: 'available',
+    from: 'discussions/2026-12-10-archived-src',
+    ref: 'discussions/archive/2026-12-10-archived-src',
+    title: '2026-12-10-archived-src',
+    kind: 'sprint',
+    url: null,
+    peekRef: 'archive/2026-12-10-archived-src',
+  });
+  assert.deepEqual(byId.get('2026-12-12-missing.md')?.source, {
+    status: 'unavailable',
+    from: 'discussions/2026-12-10-does-not-exist',
+  });
+  assert.equal(byId.get('2026-12-12-none.md')?.source, null);
+});

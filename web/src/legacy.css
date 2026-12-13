@@ -463,6 +463,10 @@ button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 
 .tools { flex-wrap: wrap; }
 .queue-entry { text-align: left; }
 #board-list .entry.queue-entry::before { content: none; display: none; }
+a.queue-source-link, button.queue-source-link { display: inline; color: var(--accent, light-dark(#2563eb, #60a5fa)); background: none; border: none; border-radius: 0; padding: 0; font: inherit; text-align: left; cursor: pointer; text-decoration: none; }
+a.queue-source-link:hover, button.queue-source-link:hover { text-decoration: underline; }
+.queue-source-icon { display: inline-block; vertical-align: -0.12em; margin-left: .22rem; opacity: .85; }
+.queue-source-unavailable { color: var(--dim); font-style: italic; }
 .queue-details { margin-top: .3rem; padding: .35rem .45rem; border-left: 2px solid var(--line); font-size: .78rem; }
 .queue-why { margin-bottom: .25rem; }
 .queue-body, .queue-confirm-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: .25rem 0 0; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: Canvas; max-height: 14rem; overflow: auto; }

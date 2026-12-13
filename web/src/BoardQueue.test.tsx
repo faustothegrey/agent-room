@@ -336,3 +336,124 @@ it('offers data-analysis room kinds in + Add for data-analysis rooms', async () 
   const kindSelect = within(dialog).getByLabelText('Board kind') as HTMLSelectElement;
   expect([...kindSelect.options].map((o) => o.value)).toEqual(['analysis', 'research', 'brainstorm']);
 });
+
+it('renders resolved queue source boards as links with a link icon that open like Continued from without expanding the row', async () => {
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'open.md',
+      kind: 'sprint',
+      title: 'From open board',
+      why: 'Open why',
+      from: 'discussions/2026-12-10-open-src',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-10-open-src',
+        ref: 'discussions/2026-12-10-open-src',
+        title: 'Open Source',
+        kind: 'sprint',
+        url: '/r/src/__room',
+        peekRef: '2026-12-10-open-src',
+      },
+      body: 'Open body',
+    }),
+    makeQueuedBoard({
+      id: 'paused.md',
+      kind: 'sprint',
+      title: 'From paused board',
+      why: 'Paused why',
+      from: 'discussions/2026-12-10-paused-src',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-10-paused-src',
+        ref: 'discussions/2026-12-10-paused-src',
+        title: 'Paused Sprint',
+        kind: 'sprint',
+        url: null,
+        peekRef: '2026-12-10-paused-src',
+      },
+      body: 'Paused body',
+    }),
+    makeQueuedBoard({
+      id: 'archived.md',
+      kind: 'workbench',
+      title: 'From archived brainstorm',
+      why: 'Archived why',
+      from: 'brainstorms/2026-12-10-old-idea',
+      source: {
+        status: 'available',
+        from: 'brainstorms/2026-12-10-old-idea',
+        ref: 'brainstorms/archive/2026-12-10-old-idea',
+        title: 'Old Idea',
+        kind: 'brainstorm',
+        url: null,
+        peekRef: 'brainstorms/archive/2026-12-10-old-idea',
+      },
+      body: 'Archived body',
+    }),
+  ];
+  const { navigate } = setup({
+    open: [{ active: 'discussions/2026-12-10-open-src', current: false, title: 'Open Source', url: '/r/src/__room' }],
+  });
+  const user = userEvent.setup();
+  const fetchSpy = vi.mocked(fetch);
+
+  // Open source -> anchor link with icon; clicking navigates without expanding row or posting __say.
+  const openLink = await screen.findByRole('link', { name: 'open src' });
+  expect(openLink.getAttribute('href')).toBe('/r/src/__room');
+  expect(openLink.querySelector('svg.queue-source-icon')).not.toBeNull();
+  await user.click(openLink);
+  expect(navigate).toHaveBeenCalledWith('/r/src/__room');
+  expect(screen.queryByText('Open body')).toBeNull();
+  expect(fetchSpy.mock.calls.some(([url]) => url === '__say')).toBe(false);
+
+  // Paused active source -> button with icon; clicking sends /resume without expanding row.
+  const pausedBtn = screen.getByRole('button', { name: 'paused src' });
+  expect(pausedBtn.querySelector('svg.queue-source-icon')).not.toBeNull();
+  await user.click(pausedBtn);
+  await waitFor(() => expect(
+    fetchSpy.mock.calls.some(([url, init]) => url === '__say' && JSON.parse(String(init?.body)).text === '/resume 2026-12-10-paused-src'),
+  ).toBe(true));
+  expect(screen.queryByText('Paused body')).toBeNull();
+
+  // Closed/archived source -> button with icon; clicking sends /peek without expanding row.
+  const archivedBtn = screen.getByRole('button', { name: 'old idea' });
+  expect(archivedBtn.querySelector('svg.queue-source-icon')).not.toBeNull();
+  await user.click(archivedBtn);
+  await waitFor(() => expect(
+    fetchSpy.mock.calls.some(([url, init]) => url === '__say' && JSON.parse(String(init?.body)).text === '/peek brainstorms/archive/2026-12-10-old-idea'),
+  ).toBe(true));
+  expect(screen.queryByText('Archived body')).toBeNull();
+});
+
+it('renders unavailable queue source boards as muted non-clickable text without a link icon', async () => {
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'gone.md',
+      kind: 'sprint',
+      title: 'From missing board',
+      why: 'Missing why',
+      from: 'discussions/2026-12-10-gone-src',
+      source: {
+        status: 'unavailable',
+        from: 'discussions/2026-12-10-gone-src',
+      },
+      body: 'Missing body',
+    }),
+  ];
+  const { navigate } = setup();
+  const user = userEvent.setup();
+  const fetchSpy = vi.mocked(fetch);
+
+  const label = await screen.findByText('gone src');
+  expect(label.tagName).toBe('SPAN');
+  expect(label.classList.contains('queue-source-unavailable')).toBe(true);
+  expect(label.getAttribute('title')).toBe('Source unavailable (discussions/2026-12-10-gone-src)');
+  expect(label.querySelector('svg.queue-source-icon')).toBeNull();
+  expect(screen.queryByRole('link', { name: 'gone src' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'gone src' })).toBeNull();
+
+  await user.click(label);
+  expect(navigate).not.toHaveBeenCalled();
+  expect(fetchSpy.mock.calls.some(([url]) => url === '__say')).toBe(false);
+  expect(screen.queryByText('Missing body')).toBeNull();
+});

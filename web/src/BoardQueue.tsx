@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { BoardKind, QueueData, QueuedBoard, QueueRequest, QueueStartReply, ResearchKind } from '../../src/contract.d.ts';
+import type { BoardKind, ContinuedFromInfo, QueueData, QueuedBoard, QueueRequest, QueueStartReply, ResearchKind } from '../../src/contract.d.ts';
 
 const KIND_ICON: Record<BoardKind, string> = {
   sprint: '🏃',
@@ -59,6 +59,7 @@ export interface BoardQueueProps {
   onQueueChange: (queuedBoards: QueuedBoard[]) => void;
   onStarted?: (url: string | null) => void;
   boardUrlFor?: (boardRef: string) => string | null;
+  sourceAction?: (source: Extract<ContinuedFromInfo, { status: 'available' }>) => { openUrl: string | null; tip: string; open: () => void };
   onOpenBoard?: (boardRef: string) => void;
   status: (text: string, error?: boolean) => void;
 }
@@ -77,6 +78,7 @@ export function BoardQueue({
   onQueueChange,
   onStarted,
   boardUrlFor,
+  sourceAction,
   onOpenBoard,
   status,
 }: BoardQueueProps) {
@@ -296,6 +298,54 @@ export function BoardQueue({
     );
   };
 
+  const sourceLinkIcon = (
+    <svg className="queue-source-icon" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.5 9.5l3-3" />
+      <path d="M8.5 4.5l1.5-1.5a2.5 2.5 0 0 1 3.5 3.5L12 8" />
+      <path d="M7.5 11.5L6 13a2.5 2.5 0 0 1-3.5-3.5L4 8" />
+    </svg>
+  );
+
+  const renderSource = (queuedBoard: QueuedBoard, sourceLabel: string) => {
+    if (!sourceLabel) return null;
+    if (queuedBoard.source?.status === 'available' && sourceAction) {
+      const { openUrl, tip, open } = sourceAction(queuedBoard.source);
+      if (openUrl) {
+        return (
+          <a
+            className="queue-source-link"
+            href={openUrl}
+            title={tip}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+              event.preventDefault();
+              open();
+            }}
+          >
+            {sourceLabel}
+            {sourceLinkIcon}
+          </a>
+        );
+      }
+      return (
+        <button
+          type="button"
+          className="queue-source-link"
+          title={tip}
+          onClick={(event) => {
+            event.stopPropagation();
+            open();
+          }}
+        >
+          {sourceLabel}
+          {sourceLinkIcon}
+        </button>
+      );
+    }
+    return <span className="queue-source-unavailable" title={`Source unavailable (${queuedBoard.from})`}>{sourceLabel}</span>;
+  };
+
   const formKinds: BoardKind[] = form && !creatable.includes(form.kind) ? [form.kind, ...creatable] : creatable;
 
   return <>
@@ -372,9 +422,9 @@ export function BoardQueue({
                 <span className="queue-kind-icon" aria-hidden="true">{KIND_ICON[queuedBoard.kind] ?? '🏃'} </span>
                 {queuedBoard.title}
               </button>
-              <div className="local-label" title={queuedBoard.from || undefined}>
+              <div className="local-label">
                 {kindBadge && <><span className="research-kind-badge">{kindBadge}</span> </>}
-                {sourceLabel && <span>{sourceLabel}</span>}
+                {renderSource(queuedBoard, sourceLabel)}
                 {queuedBoard.pendingBoard && queuedBoard.pendingStatus !== 'sending' && (
                   <span
                     className="queue-pending-badge"
