@@ -28,7 +28,7 @@ export function parseMeterTime(text) {
 
 // Check that the quota meter reading is present, fresh, and every provider has at least `floor`%
 // remaining in both its 5-hour and weekly windows. Returns { ok: true } or { ok: false, reason }.
-export function checkQuotaFloor(quota, providers, floor = 50, { now = Date.now(), maxAgeMs = QUOTA_STALE_MS } = {}) {
+export function checkQuotaFloor(quota, providers, floor = 20, { now = Date.now(), maxAgeMs = QUOTA_STALE_MS } = {}) {
   const unique = [...new Set(providers)].filter(Boolean);
   if (!unique.length) return { ok: true };
   if (!quota || typeof quota !== 'object') return { ok: false, reason: 'quota meter reading is missing' };

@@ -7809,7 +7809,7 @@ test('research scheduler applies the real quota guard before creating a board an
     board = next;
     const agent = { name: 'A', provider: 'claude', turn: async () => {
       turns++;
-      quota = { ...healthy, claude: { ok: true, updated_at: '2026-11-21 02:58:00', parsed: { current_session: { used_percent: 65 }, current_week_all_models: { used_percent: 10 } } } };
+      quota = { ...healthy, claude: { ok: true, updated_at: '2026-11-21 02:58:00', parsed: { current_session: { used_percent: 90 }, current_week_all_models: { used_percent: 10 } } } };
       return 'A finding';
     } };
     return { room: createRoom([agent], next.state), worker: { name: 'Worker' }, docs, usage: ctx.usage };
@@ -7817,7 +7817,7 @@ test('research scheduler applies the real quota guard before creating a board an
   for (const [reading, reason] of [
     [null, /unavailable|missing|reachable/i],
     [{ ...healthy, claude: { ...healthy.claude, updated_at: '2026-11-21 02:00:00' } }, /stale/i],
-    [{ ...healthy, claude: { ok: true, updated_at: '2026-11-21 02:58:00', parsed: { current_session: { used_percent: 55 }, current_week_all_models: { used_percent: 10 } } } }, /45% remaining/i],
+    [{ ...healthy, claude: { ok: true, updated_at: '2026-11-21 02:58:00', parsed: { current_session: { used_percent: 85 }, current_week_all_models: { used_percent: 10 } } } }, /15% remaining/i],
   ]) {
     quota = reading;
     const skipped = await runScheduledTask(ctx, id, { now, loadRoom });

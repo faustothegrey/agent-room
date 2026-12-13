@@ -27,10 +27,10 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
   const [notice, setNotice] = useState<{ text: string; error: boolean }>({ text: '', error: false });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
-  const [floor, setFloor] = useState('50');
+  const [floor, setFloor] = useState('');
   const blank = { kind: 'research' as ScheduleTask['kind'], title: '', date: '', time: '03:00', prompt: '', enabled: true, deep: false, theoretical: false };
   const [form, setForm] = useState(blank);
-  const show = (next: ScheduleData, text = '', isError = false) => { setData(next); setError(''); setNotice({ text, error: isError }); setFloor(String(next.quotaFloor ?? 50)); };
+  const show = (next: ScheduleData, text = '', isError = false) => { setData(next); setError(''); setNotice({ text, error: isError }); setFloor(next.quotaFloor == null ? '' : String(next.quotaFloor)); };
   useEffect(() => {
     if (!open) return;
     fetch('__schedule').then(async (res) => { if (!res.ok) throw new Error(await res.text()); show(await res.json() as ScheduleData); })
@@ -54,7 +54,7 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
     <section className="sched-section"><h3>Quota guard</h3>
       <div className="sched-floor-row"><label>Minimum quota remaining (% for all providers): <input type="number" min="0" max="100" step="1" value={floor} onChange={(e) => setFloor(e.target.value)} /></label>
         <button type="button" onClick={() => void mutate({ action: 'floor', quotaFloor: Number(floor) }, 'Quota floor saved (' + floor + '%).')}>Save floor</button></div>
-      <p className="settings-hint">Checked before each scheduled run and before each lap across every agent’s 5-hour and weekly windows. Missing or stale meter readings skip or stop the run. Runs happen only while agent-room is open (no catch-up).</p>
+      <p className="settings-hint">Checked before each scheduled run and before each lap across every agent’s 5-hour and weekly windows, and before auto dev cycle 2+ and automatic catch-up merges. Missing or stale meter readings skip, stop, or pause the run. Runs happen only while agent-room is open (no catch-up).</p>
     </section>
     <section className="sched-section"><h3>Scheduled tasks ({data.tasks.length})</h3>
       {!data.tasks.length && <p className="settings-hint">No scheduled tasks for this room yet.</p>}
