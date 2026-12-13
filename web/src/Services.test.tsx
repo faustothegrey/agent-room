@@ -412,6 +412,10 @@ it('shows scheduled queued boards in Schedule with state, reason, Cancel for act
   expect(cards[0].textContent).toContain('From: discussions/2026-12-12-alpha');
   expect(cards[0].textContent).toContain('Fix the README typo.');
   expect(cards[0].textContent).toContain('Waiting · codex 5h has 10% remaining (below 20% floor)');
+  expect(cards[1].querySelector('.sched-last')?.textContent).toMatch(/^Scheduled run completed · /);
+  expect(cards[1].querySelector('.sched-last')?.textContent).not.toContain('Finished:');
+  expect(within(cards[1]).queryByRole('button', { name: "See board's current state" })).toBeNull();
+  expect(cards[1].querySelector('.sched-board-ref')?.textContent).toBe('discussions/2026-12-13-finished-sprint');
   expect(within(cards[0]).getByRole('button', { name: 'Cancel' })).toBeTruthy();
   expect(within(cards[1]).getByRole('button', { name: 'Remove' })).toBeTruthy();
   expect(within(cards[2]).getByRole('button', { name: 'Remove' })).toBeTruthy();
@@ -423,4 +427,127 @@ it('shows scheduled queued boards in Schedule with state, reason, Cancel for act
     { action: 'cancelQueued', queueId: '2026-12-13-wb.md' },
     { action: 'cancelQueued', queueId: '2026-12-13-done.md' },
   ]));
+});
+
+it('describes scheduled runs accurately, keeps failed runs failed when a board is later finished, and navigates via See board\'s current state', async () => {
+  localStorage.setItem('agent-room:list-collapsed', '1');
+  const finishedBoard = 'discussions/2026-12-13-manual-finish';
+  const archivedBoard = 'discussions/2026-12-13-moved-archive';
+  const deferredBoard = 'discussions/2026-12-13-moved-deferred';
+  const missingBoard = 'discussions/2026-12-13-nowhere';
+  const queued = [
+    {
+      id: '2026-12-13-failed.md',
+      title: 'Fix scheduler wording',
+      startAt: '2026-12-13T18:00:00Z',
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: '', body: 'Run sprint.' },
+      state: 'failed',
+      reason: 'worker crashed',
+      running: false,
+      lastRun: { at: '2026-12-13T18:05:00Z', status: 'failed', reason: 'worker crashed', board: finishedBoard },
+    },
+    {
+      id: '2026-12-13-stopped.md',
+      title: 'Archived follow-up',
+      startAt: '2026-12-13T17:00:00Z',
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: '', body: 'Stop early.' },
+      state: 'stopped',
+      reason: 'quota dropped below 20%',
+      running: false,
+      lastRun: { at: '2026-12-13T17:05:00Z', status: 'stopped', reason: 'quota dropped below 20%', board: archivedBoard },
+    },
+    {
+      id: '2026-12-13-skipped.md',
+      title: 'Deferred follow-up',
+      startAt: '2026-12-13T16:00:00Z',
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: '', body: 'Skipped run.' },
+      state: 'done',
+      reason: null,
+      running: false,
+      lastRun: { at: '2026-12-13T16:05:00Z', status: 'skipped', reason: 'round already running', board: deferredBoard },
+    },
+    {
+      id: '2026-12-13-gone.md',
+      title: 'Unlocated board',
+      startAt: '2026-12-13T15:00:00Z',
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: '', body: 'Ran earlier.' },
+      state: 'done',
+      reason: null,
+      running: false,
+      lastRun: { at: '2026-12-13T15:05:00Z', status: 'ran', reason: null, board: missingBoard },
+    },
+  ];
+  answer = (url) => {
+    if (url === '__schedule') return ok({ quotaFloor: 20, tasks: [], queued });
+    if (url === '__files?detail=1') {
+      return ok({
+        files: [
+          `${finishedBoard}/transcripts/001.md`,
+          'discussions/archive/2026-12-13-moved-archive/transcripts/001.md',
+          'discussions/deferred/2026-12-13-moved-deferred/transcripts/001.md',
+        ],
+        unviewable: [],
+      });
+    }
+    return ok([]);
+  };
+  render(<App version="one" refresh={() => {}} />);
+  reset({
+    room: {
+      ...room,
+      board: 'Fix scheduler wording',
+      active: finishedBoard,
+      closedBoards: ['2026-12-13-moved-archive'],
+      open: [{ active: finishedBoard, title: 'Fix scheduler wording', url: '/__room?b=1', current: true, started: true, finished: true }],
+      boardPolicy: {
+        current: { kind: 'sprint', hasAgents: true, hasWorkerTab: true, hasWorker: true, allowsWorkReady: true, canSummarize: true, canClose: true, canCancel: false, conversions: [] },
+        kinds: { sprint: { label: 'sprint', possessive: 'sprint’s', hasAgents: true, hasWorkerTab: true, hasWorker: true, allowsWorkReady: true } },
+        creatable: ['sprint'],
+        rows: {},
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+  expect(await within(panel()).findByText('Scheduled queued boards (4)')).toBeTruthy();
+
+  const cards = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+  expect(cards[0].querySelector('.sched-last')?.textContent).toMatch(/^Scheduled run failed: worker crashed · /);
+  expect(cards[0].textContent).not.toMatch(/\bfinished\b/i);
+  expect(cards[1].querySelector('.sched-last')?.textContent).toMatch(/^Scheduled run stopped by the quota guard: quota dropped below 20% · /);
+  expect(cards[2].querySelector('.sched-last')?.textContent).toMatch(/^Scheduled run skipped: round already running · /);
+  expect(cards[3].querySelector('.sched-last')?.textContent).toMatch(/^Scheduled run completed · /);
+
+  // Unlocatable board shows saved reference as plain text with no action button and no claim about what happened.
+  expect(within(cards[3]).queryByRole('button', { name: "See board's current state" })).toBeNull();
+  expect(cards[3].querySelector('.sched-board-ref')?.textContent).toBe(missingBoard);
+  expect(cards[3].textContent).not.toMatch(/deleted|missing|removed|not found/i);
+
+  // Original scenario: current board is already active & finished, Boards list was collapsed before Schedule opened.
+  await user.click(within(cards[0]).getByRole('button', { name: "See board's current state" }));
+  expect(panel().hidden).toBe(true);
+  const boardsAside = screen.getByLabelText('Boards');
+  expect(within(boardsAside).getByText('Fix scheduler wording')).toBeTruthy();
+  const row = within(boardsAside).getByText('Fix scheduler wording').closest('.board-row') as HTMLElement;
+  expect(row.textContent).toContain('finished');
+  expect(localStorage.getItem('agent-room:list-collapsed')).toBe('0');
+
+  // Reopen Schedule and click a board that was moved to archive/ (closed -> read-only /peek).
+  await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+  const cardsAfter = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+  const archiveBtn = within(cardsAfter[1]).getByRole('button', { name: "See board's current state" });
+  expect(archiveBtn.getAttribute('title')).toBe('discussions/archive/2026-12-13-moved-archive');
+  await user.click(archiveBtn);
+  expect(panel().hidden).toBe(true);
+  expect(bodies('__say')).toContainEqual({ text: '/peek archive/2026-12-13-moved-archive' });
+  expect(within(screen.getByLabelText('Boards')).getByText('moved archive')).toBeTruthy();
+
+  // Reopen Schedule and click a board moved to deferred/ (not closed -> read-only file peek).
+  await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+  const cardsDeferred = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+  const deferBtn = within(cardsDeferred[2]).getByRole('button', { name: "See board's current state" });
+  expect(deferBtn.getAttribute('title')).toBe('discussions/deferred/2026-12-13-moved-deferred');
+  await user.click(deferBtn);
+  expect(panel().hidden).toBe(true);
+  expect(within(screen.getByLabelText('Boards')).getByText('moved deferred')).toBeTruthy();
 });

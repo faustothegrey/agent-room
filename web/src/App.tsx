@@ -1699,6 +1699,68 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const brainstormsHint = room?.brainstorm && !room.active && canAddBoards ? 'Your first message names this brainstorm and saves it here.' : !orderedBrainstorms.length && !unstartedOf('brainstorms').length ? 'No brainstorms yet: use the 💡 icon in the header to start one.' : '';
   const inactive = ['archive', 'deferred'].flatMap((section) => ['discussions', 'brainstorms'].flatMap((kind) => namesUnder(`${kind}/${section}`).map((name) => ({ name, path: `${kind}/${section}/${name}`, brainstorm: kind === 'brainstorms' }))));
   const sectionToggle = (key: string, open: boolean) => setBoardSections((previous) => { if (previous.has(key) === open) return previous; const next = new Set(previous); if (open) next.add(key); else next.delete(key); return next; });
+  const resolveScheduledBoard = (boardRef: string): { path: string; open: () => void } | null => {
+    const normalized = boardRef.trim().replace(/\/+$/, '');
+    if (!normalized) return null;
+    type Candidate = { name: string; path: string; brainstorm: boolean; archived: boolean };
+    const known = new Map<string, Candidate>();
+    const add = (c: Candidate) => { if (!known.has(c.path)) known.set(c.path, c); };
+    for (const name of boards) add({ name, path: 'discussions/' + name, brainstorm: false, archived: false });
+    for (const name of brainstorms) add({ name, path: 'brainstorms/' + name, brainstorm: true, archived: false });
+    for (const item of inactive) add({ name: item.name, path: item.path, brainstorm: item.brainstorm, archived: true });
+    const addFromPath = (p?: string | null) => {
+      if (!p) return;
+      const parts = p.split('/');
+      if ((parts[0] !== 'discussions' && parts[0] !== 'brainstorms') || parts.length < 2) return;
+      const brainstorm = parts[0] === 'brainstorms';
+      const archived = parts.length === 3 && (parts[1] === 'archive' || parts[1] === 'deferred');
+      add({ name: parts.at(-1)!, path: p, brainstorm, archived });
+    };
+    addFromPath(room?.active);
+    for (const entry of room?.open ?? []) addFromPath(entry.active);
+
+    const all = [...known.values()];
+    let target: Candidate | null = known.get(normalized) ?? null;
+    if (!target) {
+      const parts = normalized.split('/');
+      const root = parts[0] === 'discussions' || parts[0] === 'brainstorms' ? parts[0] : null;
+      const name = parts.at(-1)!;
+      if (root) {
+        const sameRoot = all.filter((c) => (c.brainstorm ? 'brainstorms' : 'discussions') === root && c.name === name);
+        if (sameRoot.length === 1) target = sameRoot[0];
+      }
+      if (!target) {
+        const byName = all.filter((c) => c.name === name);
+        if (byName.length === 1) target = byName[0];
+      }
+    }
+    if (!target) return null;
+
+    const { name, path, brainstorm, archived } = target;
+    const openEntry = room?.open?.find((entry) => entry.active === path && !entry.current);
+    const ref = brainstorm ? path : archived ? path.slice('discussions/'.length) : name;
+    const label = boardTitle(name, path, brainstorm);
+    const sectionKey = archived
+      ? 'archived-deferred'
+      : brainstorm
+        ? 'brainstorms'
+        : room?.researches?.includes(name)
+          ? 'research'
+          : room?.analyses?.includes(name)
+            ? 'analysis'
+            : 'sprints';
+    return {
+      path,
+      open: () => {
+        openService(null);
+        setBoardsClosed(false);
+        refreshWorker();
+        try { localStorage.setItem('agent-room:list-collapsed', '0'); } catch {}
+        sectionToggle(sectionKey, true);
+        activateBoard({ path, name, label, brainstorm, archived, ref, openUrl: openEntry?.url ?? null });
+      },
+    };
+  };
   const canAct = !!(room && input && !peek && !viewLayout);
   const autoDev = canAct && policy?.current.hasAgents ? room?.autoDev : null;
   const summaryIndex = messages.findLastIndex((message) => message.outcome === 'agreed');
@@ -1814,7 +1876,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <div id="services-bar"><span id="services-title">{service ? SERVICES[service] : ''}</span><button type="button" className="pane-ctrl" title="Close services panel" aria-label="Close services panel" onClick={() => openService(null)}>✕</button></div>
       {service === 'providers' && <div className="view" id="providers"><ProvidersPanel open healthOpen={healthOpen} setHealthOpen={setHealthOpen} warning={Object.keys(monitor).some((p) => providerHealth(monitor, p)?.level)} monitorTick={monitorTick} post={(path, body) => post(path, body)} queue={settingsQueue} done={() => openService(null)} /></div>}
       <div className="view" id="instructions" hidden={service !== 'instructions'}><InstructionsPanel open={service === 'instructions'} /></div>
-      <div className="view" id="schedule" hidden={service !== 'schedule'}><SchedulePanel open={service === 'schedule'} reload={scheduleReload} post={(path, body) => post(path, body)} /></div>
+      <div className="view" id="schedule" hidden={service !== 'schedule'}><SchedulePanel open={service === 'schedule'} reload={scheduleReload} post={(path, body) => post(path, body)} resolveBoard={resolveScheduledBoard} /></div>
       <div className="view" id="notes" hidden={service !== 'notes'}><Notes open={service === 'notes'} show={() => openService('notes')} api={notesApi} kept={notesKept} brainstorm={(value) => createBoard('/brainstorm', value)} brainstormDisabled={canAddBoards ? '' : ended ? 'This room has ended.' : peek ? 'Leave the peek to create a brainstorm.' : viewLayout ? 'This view is read-only.' : 'A brainstorm cannot be created here.'} armed={!!armedCreation['/brainstorm']} post={(path, body) => post(path, body)} /></div>
       {isLocalPage && <div className="view" id="terminal" hidden={service !== 'terminal'}><TerminalPane visible={service === 'terminal'} fitKey={layout} running={setShellAlive} /></div>}
       <div className="view" id="office" hidden={service !== 'office'}><Office boardTitle={title} agents={room?.agents ?? room?.members?.map((m) => m.name) ?? []} workerName={room?.worker || 'Worker'} thinking={thinking} working={working} passedAgents={passedAgents} failedAgents={(room?.failedAgents ?? []).map((f) => f.name)} roundEnded={yourTurn} workbench={peek ? peek.kind === 'workbench' : !!room?.workbench} /></div>
