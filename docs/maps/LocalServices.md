@@ -6,19 +6,19 @@
 flowchart LR
   NotesService["NotesService<br/>Per-room personal notes & tags"]
   HostShell["HostShell<br/>Local-only PTY WebSocket & Finder"]
-  McpBridge["McpBridge<br/>Local stdio bridge for rooms, boards, chat & usage"]
+  McpBridge["McpBridge<br/>Local stdio bridge for rooms, boards, queue, chat & usage"]
   LocalState["LocalState<br/>Outside-room storage on this host"]
 
   NotesService -->|reads & writes| LocalState
   HostShell -->|spawns shell in room folder| LocalState
-  McpBridge -->|reads saved rooms, checkpoints & local server HTTP| LocalState
+  McpBridge -->|reads saved rooms, checkpoints, queue state & local server HTTP| LocalState
 ```
 
 ## Source files
 
 - `src/notes.mjs` — personal notes CRUD and tag storage outside the room folder (`test/notes.test.mjs`).
 - `src/host-shell.mjs` — loopback-only token endpoint, `node-pty` WebSocket shell, `ownHost` check, and macOS Open-in-Finder (`test/host-shell.test.mjs`).
-- `src/mcp.mjs` — local MCP JSON-RPC stdio server (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`) talking to the running server over `127.0.0.1` (`test/mcp.test.mjs`).
+- `src/mcp.mjs` — local MCP JSON-RPC stdio server (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`, `list_queue`, `read_job`) talking to the running server over `127.0.0.1` (`test/mcp.test.mjs`).
 
 ## Notes
 

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { recordRoom, load, reloaded, route, roomId } from '../src/ui.mjs';
 import { writeCheckpoint } from '../src/checkpoints.mjs';
 import { refreshQuotaCache } from '../src/usage.mjs';
+import { queueStateFilePath } from '../src/queue.mjs';
 import {
   TOOLS,
   listRoomsTool,
@@ -17,6 +18,8 @@ import {
   openBoardTool,
   sendMessageTool,
   getUsageTool,
+  listQueueTool,
+  readJobTool,
 } from '../src/mcp.mjs';
 
 const MCP_BIN = fileURLToPath(new URL('../src/mcp.mjs', import.meta.url));
@@ -235,7 +238,7 @@ test('mcp stdio server handles initialize, ping, tools/list, and tools/call over
         assert.equal(listed.id, 3);
         assert.deepEqual(
           listed.result.tools.map((t) => t.name),
-          ['list_rooms', 'list_boards', 'read_board', 'open_board', 'send_message', 'get_usage'],
+          ['list_rooms', 'list_boards', 'read_board', 'open_board', 'send_message', 'get_usage', 'list_queue', 'read_job'],
         );
 
         send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_rooms', arguments: {} } });
@@ -650,6 +653,247 @@ test('mcp /__open-board returns 409 naming the room when the room is not loaded 
       assert.ok(toolRes.content[0].text.includes(unloadedRoom), toolRes.content[0].text);
       assert.equal(hub.rooms.size, beforeCount);
     });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp list_queue lists jobs in saved order with expected fields, omits launch status, and handles empty/missing queues', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-queue-list-')));
+  try {
+    const home = join(dir, 'home');
+    const room = join(dir, 'room');
+    const missingQueueRoom = join(dir, 'missing-queue-room');
+    mkdirSync(join(room, 'discussions', 'queue'), { recursive: true });
+    mkdirSync(join(missingQueueRoom, 'discussions'), { recursive: true });
+
+    // Tool annotations are read-only, non-destructive, idempotent, closed-world
+    for (const toolName of ['list_queue', 'read_job']) {
+      const def = TOOLS.find((t) => t.name === toolName);
+      assert.ok(def, `missing tool definition for ${toolName}`);
+      assert.deepEqual(def.annotations, {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    }
+
+    // Missing discussions/queue/ returns non-error empty message
+    const missingRes = await listQueueTool({ root: missingQueueRoom }, { home });
+    assert.equal(missingRes.isError, undefined);
+    assert.equal(missingRes.content[0].text, `No queued jobs in ${missingQueueRoom}.`);
+
+    // Empty discussions/queue/ returns non-error empty message
+    const emptyRes = await listQueueTool({ root: room }, { home });
+    assert.equal(emptyRes.isError, undefined);
+    assert.equal(emptyRes.content[0].text, `No queued jobs in ${room}.`);
+
+    const jobA = [
+      '---',
+      'kind: sprint',
+      'title: Alpha job',
+      'why: Needed for alpha',
+      'from: discussions/2026-12-01-alpha',
+      'by: Ada',
+      'date: 2026-12-10',
+      '---',
+      '',
+      'Start working on alpha.',
+      '',
+    ].join('\n');
+    const jobB = [
+      '---',
+      'kind: research',
+      'title: Beta research',
+      'why: Explore beta options',
+      'from: brainstorms/2026-12-02-beta',
+      'by: Bob',
+      'date: 2026-12-11',
+      'deep: true',
+      '---',
+      '',
+      'Investigate beta thoroughly.',
+      '',
+    ].join('\n');
+    const jobC = [
+      '---',
+      'kind: workbench',
+      'title: Gamma task',
+      'date: 2026-12-12',
+      '---',
+      '',
+      'Run gamma cleanup.',
+      '',
+    ].join('\n');
+
+    writeFileSync(join(room, 'discussions', 'queue', '2026-12-10-alpha.md'), jobA);
+    writeFileSync(join(room, 'discussions', 'queue', '2026-12-11-beta.md'), jobB);
+    writeFileSync(join(room, 'discussions', 'queue', '2026-12-12-gamma.md'), jobC);
+
+    // Save custom order (beta before alpha, gamma unordered) and pending launch state in opts.home
+    const stateFile = queueStateFilePath(room, home);
+    mkdirSync(join(home, '.local', 'state', 'agent-room', 'queues'), { recursive: true });
+    writeFileSync(stateFile, JSON.stringify({
+      version: 1,
+      root: room,
+      order: ['2026-12-11-beta.md', '2026-12-10-alpha.md'],
+      pending: {
+        '2026-12-11-beta.md': {
+          boardRef: 'discussions/2026-12-11-beta-research',
+          kind: 'research',
+          at: '2026-12-11T10:00:00.000Z',
+          status: 'sending',
+        },
+      },
+    }, null, 2));
+
+    const res = await listQueueTool({ root: room }, { home });
+    assert.equal(res.isError, undefined, res.content[0].text);
+    const text = res.content[0].text;
+    const itemLines = text.split('\n').filter((line) => line.startsWith('- '));
+    assert.equal(itemLines.length, 3);
+
+    // Order matches saved order: beta, alpha, then remaining gamma
+    assert.match(itemLines[0], /^- 2026-12-11-beta\.md \[research\] Beta research/);
+    assert.match(itemLines[0], /Explore beta options/);
+    assert.match(itemLines[0], /brainstorms\/2026-12-02-beta/);
+    assert.match(itemLines[0], /Bob/);
+    assert.match(itemLines[0], /2026-12-11/);
+
+    assert.match(itemLines[1], /^- 2026-12-10-alpha\.md \[sprint\] Alpha job/);
+    assert.match(itemLines[1], /Needed for alpha/);
+    assert.match(itemLines[1], /discussions\/2026-12-01-alpha/);
+    assert.match(itemLines[1], /Ada/);
+    assert.match(itemLines[1], /2026-12-10/);
+
+    assert.match(itemLines[2], /^- 2026-12-12-gamma\.md \[workbench\] Gamma task/);
+    assert.match(itemLines[2], /2026-12-12/);
+
+    // Launch status is omitted
+    assert.doesNotMatch(text, /sending|pending|2026-12-11-beta-research/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp read_job reads bare and prefixed job files and rejects unknown or unsafe references', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-queue-read-')));
+  try {
+    const home = join(dir, 'home');
+    const room = join(dir, 'room');
+    const queueDir = join(room, 'discussions', 'queue');
+    mkdirSync(queueDir, { recursive: true });
+
+    const raw = [
+      '---',
+      'kind: sprint',
+      'title: Follow-up task',
+      'why: Important follow-up',
+      'from: discussions/2026-12-10-source',
+      'by: Ada',
+      'date: 2026-12-12',
+      '---',
+      '',
+      'Please implement the follow-up.',
+      '',
+    ].join('\n');
+    writeFileSync(join(queueDir, '2026-12-12-follow-up.md'), raw);
+    writeFileSync(join(room, 'discussions', 'secret.md'), 'top secret\n');
+
+    // Bare file name
+    const bareRes = await readJobTool({ root: room, job: '2026-12-12-follow-up.md' }, { home });
+    assert.equal(bareRes.isError, undefined, bareRes.content[0].text);
+    assert.equal(bareRes.content[0].text, raw);
+
+    // Prefixed with discussions/queue/
+    const prefixedRes = await readJobTool({ root: room, job: 'discussions/queue/2026-12-12-follow-up.md' }, { home });
+    assert.equal(prefixedRes.isError, undefined, prefixedRes.content[0].text);
+    assert.equal(prefixedRes.content[0].text, raw);
+
+    // Leading-space filename listed by list_queue round-trips through read_job
+    const spacedName = ' follow-up.md';
+    const spacedRaw = '---\nkind: sprint\ntitle: Spaced file\n---\n\nSpaced body.\n';
+    writeFileSync(join(queueDir, spacedName), spacedRaw);
+    const listSpaced = await listQueueTool({ root: room }, { home });
+    assert.equal(listSpaced.isError, undefined, listSpaced.content[0].text);
+    const spacedLine = listSpaced.content[0].text.split('\n').find((line) => line.includes('Spaced file'));
+    assert.ok(spacedLine, listSpaced.content[0].text);
+    const listedMatch = /^- (.+\.md) \[/.exec(spacedLine);
+    assert.ok(listedMatch, spacedLine);
+    assert.equal(listedMatch[1], spacedName);
+    const readSpaced = await readJobTool({ root: room, job: listedMatch[1] }, { home });
+    assert.equal(readSpaced.isError, undefined, readSpaced.content[0].text);
+    assert.equal(readSpaced.content[0].text, spacedRaw);
+    const readSpacedPrefixed = await readJobTool({ root: room, job: `discussions/queue/${listedMatch[1]}` }, { home });
+    assert.equal(readSpacedPrefixed.isError, undefined, readSpacedPrefixed.content[0].text);
+    assert.equal(readSpacedPrefixed.content[0].text, spacedRaw);
+
+    // Unknown safe job name
+    const unknownRes = await readJobTool({ root: room, job: '2026-12-12-does-not-exist.md' }, { home });
+    assert.equal(unknownRes.isError, true);
+    assert.equal(unknownRes.content[0].text, 'Job not found: 2026-12-12-does-not-exist.md (use list_queue).');
+
+    // Unknown safe job name with prefix reports stripped name
+    const unknownPrefixed = await readJobTool({ root: room, job: 'discussions/queue/2026-12-12-missing.md' }, { home });
+    assert.equal(unknownPrefixed.isError, true);
+    assert.equal(unknownPrefixed.content[0].text, 'Job not found: 2026-12-12-missing.md (use list_queue).');
+
+    // Unsafe names
+    for (const bad of [
+      '../secret.md',
+      'discussions/queue/../secret.md',
+      'nested/job.md',
+      '.hidden.md',
+      'plain.txt',
+      'discussions/queue/',
+    ]) {
+      const badRes = await readJobTool({ root: room, job: bad }, { home });
+      assert.equal(badRes.isError, true, `expected error for ${bad}`);
+      assert.equal(badRes.content[0].text, `Invalid job reference: ${bad}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp list_queue and read_job exclude symlinked job files and symlinked discussions/queue outside the room', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-queue-symlinks-')));
+  try {
+    const home = join(dir, 'home');
+    const outside = join(dir, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, '2026-12-12-external.md'), '---\nkind: sprint\ntitle: External\n---\n\nOutside body.\n');
+
+    // Case 1: regular queue dir containing a symlinked job file
+    const roomWithSymlinkJob = join(dir, 'room-symlink-job');
+    const queueDir = join(roomWithSymlinkJob, 'discussions', 'queue');
+    mkdirSync(queueDir, { recursive: true });
+    writeFileSync(join(queueDir, '2026-12-12-real.md'), '---\nkind: sprint\ntitle: Real job\n---\n\nReal body.\n');
+    symlinkSync(join(outside, '2026-12-12-external.md'), join(queueDir, '2026-12-12-linked.md'));
+
+    const listRes1 = await listQueueTool({ root: roomWithSymlinkJob }, { home });
+    assert.equal(listRes1.isError, undefined, listRes1.content[0].text);
+    assert.match(listRes1.content[0].text, /2026-12-12-real\.md/);
+    assert.doesNotMatch(listRes1.content[0].text, /2026-12-12-linked\.md/);
+
+    const readLinked = await readJobTool({ root: roomWithSymlinkJob, job: '2026-12-12-linked.md' }, { home });
+    assert.equal(readLinked.isError, true);
+    assert.equal(readLinked.content[0].text, 'Job not found: 2026-12-12-linked.md (use list_queue).');
+
+    // Case 2: discussions/queue is a symlink pointing outside the room
+    const roomWithOutsideQueue = join(dir, 'room-outside-queue');
+    mkdirSync(join(roomWithOutsideQueue, 'discussions'), { recursive: true });
+    symlinkSync(outside, join(roomWithOutsideQueue, 'discussions', 'queue'));
+
+    const listRes2 = await listQueueTool({ root: roomWithOutsideQueue }, { home });
+    assert.equal(listRes2.isError, undefined, listRes2.content[0].text);
+    assert.equal(listRes2.content[0].text, `No queued jobs in ${roomWithOutsideQueue}.`);
+    assert.doesNotMatch(listRes2.content[0].text, /2026-12-12-external\.md/);
+
+    const readOutside = await readJobTool({ root: roomWithOutsideQueue, job: '2026-12-12-external.md' }, { home });
+    assert.equal(readOutside.isError, true);
+    assert.equal(readOutside.content[0].text, 'Job not found: 2026-12-12-external.md (use list_queue).');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

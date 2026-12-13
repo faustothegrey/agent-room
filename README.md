@@ -1139,6 +1139,11 @@ no server answers. Tools that take `board` accept either a full ref (`discussion
 - `get_usage()`: returns the running server's cached subscription quota gauges (`/__usage`, never a
   fresh provider probe), with percent used, time window, reading age, `"unavailable"` when missing,
   and a marker when a value is the last successful reading after a failed refresh.
+- `list_queue(root)`: lists queued job files in `discussions/queue/` (when that directory resolves
+  inside the room) in saved queue order, with exact file name, kind, title, why, from, by, and date
+  (omitting launch status).
+- `read_job(root, job)`: reads the raw Markdown (front matter and body) of a single eligible regular
+  job file in `discussions/queue/`, accepting either the bare file name or `discussions/queue/<name>`.
 
 To register it in Hermes, add an entry under `mcp_servers` in `~/.hermes/config.yaml` (set `env.AGENT_ROOM_PORT` if your server runs on a port other than `5566`):
 
@@ -1214,7 +1219,7 @@ agent-room's source.
 | `src/notes.mjs` | The My notes service's storage and endpoints: list, read, create, save and remove, served to the room's own Host and Origin (`ownHost` in `host-shell.mjs`). |
 | `src/replicate.mjs` | Separate discussion Git storage, pairing, background transfer and immutable received snapshots. |
 | `src/usage.mjs` | Token accounting, cached quota readings and the providers' login status. |
-| `src/mcp.mjs` | Local MCP stdio service (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`) for clients such as Hermes. |
+| `src/mcp.mjs` | Local MCP stdio service (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`, `list_queue`, `read_job`) for clients such as Hermes. |
 
 Run `npm test` for the fast suite and the TypeScript check of opted-in JavaScript, `npm run test:slow` for the slow suite, or `npm run test:all` for both. Tests exercise provider arguments with fake runners, round logic, HTTP endpoints,
 settings persistence across CLI restarts, and screen/terminal coordination; they do not establish

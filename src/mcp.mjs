@@ -3,13 +3,14 @@
 // Speaks newline-delimited JSON-RPC 2.0 over stdin/stdout with no external dependencies.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const { parseSayInput } = await import('./screen-events.mjs');
 const { readCheckpoint, closedBoards } = await import('./checkpoints.mjs');
 const { meterTime } = await import('./usage.mjs');
+const { QUEUE_REL_DIR, checkJobFile, createQueue, queueStateFilePath } = await import('./queue.mjs');
 
 export const DEFAULT_PORT = 5566;
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -122,6 +123,42 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {},
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'list_queue',
+    description: 'List queued job files in a room\'s discussions/queue/ directory in saved queue order, with exact file name, kind, title, why, from, by, and date.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: {
+          type: 'string',
+          description: 'Path to the room root folder (containing discussions/ or brainstorms/).',
+        },
+      },
+      required: ['root'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'read_job',
+    description: 'Read the raw Markdown (front matter and body) of a single queued job file from a room\'s discussions/queue/ directory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: {
+          type: 'string',
+          description: 'Path to the room root folder (containing discussions/ or brainstorms/).',
+        },
+        job: {
+          type: 'string',
+          description: 'Job file name as listed by list_queue (e.g. 2026-12-12-slug.md) or discussions/queue/<name>.',
+        },
+      },
+      required: ['root', 'job'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -668,6 +705,73 @@ export async function getUsageTool(opts = {}) {
   return textResult(lines.join('\n'));
 }
 
+function resolveSafeQueueDir(realRoot) {
+  const queueDir = join(realRoot, QUEUE_REL_DIR);
+  if (!existsSync(queueDir)) return null;
+  const realQueueDir = safeRealpath(queueDir);
+  if (!realQueueDir || !isDirectory(realQueueDir)) return null;
+  const rel = relative(realRoot, realQueueDir);
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  return realQueueDir;
+}
+
+export async function listQueueTool(args = {}, opts = {}) {
+  const home = opts.home ?? homedir();
+  const rootRes = resolveRoomRoot(args?.root, home);
+  if (rootRes.error) return textResult(rootRes.error, true);
+  const { realRoot } = rootRes;
+
+  if (!resolveSafeQueueDir(realRoot)) {
+    return textResult(`No queued jobs in ${realRoot}.`);
+  }
+
+  const queueStateFile = opts.queueStateFile ?? queueStateFilePath(realRoot, home);
+  const jobs = createQueue({}).listJobs({ root: realRoot, queueStateFile });
+  if (!jobs.length) {
+    return textResult(`No queued jobs in ${realRoot}.`);
+  }
+
+  const lines = [`Queue for ${realRoot} (${jobs.length}):`];
+  for (const job of jobs) {
+    const meta = [];
+    if (job.date) meta.push(`date: ${job.date}`);
+    if (job.by) meta.push(`by: ${job.by}`);
+    if (job.from) meta.push(`from: ${job.from}`);
+    const metaPart = meta.length ? ` | ${meta.join(', ')}` : '';
+    const whyPart = job.why ? ` — ${job.why}` : '';
+    lines.push(`- ${job.id} [${job.kind}] ${job.title}${whyPart}${metaPart}`);
+  }
+  return textResult(lines.join('\n'));
+}
+
+export async function readJobTool(args = {}, opts = {}) {
+  const home = opts.home ?? homedir();
+  const rootRes = resolveRoomRoot(args?.root, home);
+  if (rootRes.error) return textResult(rootRes.error, true);
+  const { realRoot } = rootRes;
+
+  const rawJob = args?.job;
+  if (typeof rawJob !== 'string' || !rawJob.trim()) {
+    return textResult('Missing required argument: job', true);
+  }
+  const prefix = 'discussions/queue/';
+  const name = rawJob.startsWith(prefix) ? rawJob.slice(prefix.length) : rawJob;
+
+  const queueDir = resolveSafeQueueDir(realRoot);
+  const check = checkJobFile(queueDir, name);
+  if (!check.safe) {
+    return textResult(`Invalid job reference: ${rawJob}`, true);
+  }
+  if (!check.eligible) {
+    return textResult(`Job not found: ${name} (use list_queue).`, true);
+  }
+  try {
+    return textResult(readFileSync(check.path, 'utf8'));
+  } catch {
+    return textResult(`Job not found: ${name} (use list_queue).`, true);
+  }
+}
+
 export async function handleMessage(msg, opts = {}) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
@@ -726,6 +830,12 @@ export async function handleMessage(msg, opts = {}) {
     }
     if (name === 'get_usage') {
       return { jsonrpc: '2.0', id, result: await getUsageTool(opts) };
+    }
+    if (name === 'list_queue') {
+      return { jsonrpc: '2.0', id, result: await listQueueTool(args, opts) };
+    }
+    if (name === 'read_job') {
+      return { jsonrpc: '2.0', id, result: await readJobTool(args, opts) };
     }
     return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
   }
