@@ -1996,7 +1996,7 @@ const boards = boardsModule.createBoards({
   writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args),
   persistFollowUpGrant: (c, boardRef, grantId) => {
     c.state.allowScheduledFollowUp = null;
-    scheduler.setFollowUpGrant(scheduleRoom(c), boardRef, true, grantId);
+    scheduler.setFollowUpGrant(scheduleRoom(c), boardRef, !!grantId, grantId || null);
   }, pageOf,
   modelLabel, currentSettings, saveClosed,
 });

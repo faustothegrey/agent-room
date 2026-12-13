@@ -693,9 +693,7 @@ async function openBoard(ctx, line, stagedFolder, { continuedFrom = null } = {})
         if (analysis) writeFileSync(join(dir, ANALYSIS_MARKER), 'analysis\n');
         if (continuedFrom) writeFileSync(join(dir, CONTINUED_FROM_MARKER), formatContinuedFrom(continuedFrom));
         ctx.board = { name, dir, title: title ?? `${kindCap} — ${when(now)}`, continued: false };
-        if (!workbench && ctx.state.allowScheduledFollowUp) {
-          persistFollowUpGrant?.(ctx, folderOf(ctx), ctx.state.allowScheduledFollowUp);
-        }
+        persistFollowUpGrant?.(ctx, folderOf(ctx), workbench ? null : (ctx.state.allowScheduledFollowUp || null));
         log(ctx, how);
       }
       const { title, dir } = ctx.board;

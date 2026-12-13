@@ -1116,3 +1116,115 @@ test('delegated scheduling: preserves existing active appointment, binds summary
   assert.equal(ui.isFollowUpAllowed(ctx), true, 'new grant must remain unspent');
   assert.equal(ui.readSchedule(ctx).followUpGrants[`discussions/${boardName}`], grantAfter);
 });
+
+test('openBoard clears stale follow-up grant on reused board path and preserves explicit pre-first-message grant', async (t) => {
+  const { createBoards } = await import('../src/boards.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'reused-board-grant-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const room = { root, scheduleFile: join(root, 'schedule.json') };
+  const scheduler = createScheduler({ boardKinds });
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const fixedNow = new Date(2026, 11, 13, 10, 0, 0);
+  const boards = createBoards({
+    boardKinds,
+    checkpointsStore: { checkpoints: () => [], readCheckpoint: () => null, writeCheckpoint: () => {}, clearMerged: () => {} },
+    workerFacts: {},
+    day: (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    hhmm: (d) => `${pad(d.getHours())}${pad(d.getMinutes())}`,
+    pad,
+    clock: () => fixedNow,
+    slug: (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
+    SCHEDULE_TIME_RE: /^(?:[01]\d|2[0-3]):[0-5]\d$/,
+    readSchedule: () => scheduler.readSchedule(room),
+    siblings: (c) => [c],
+    multi: () => false,
+    fresh: () => true,
+    ownerOf: () => 'o',
+    originLabel: () => 'o',
+    baseKey: () => root,
+    roomPath: () => '/r/test/',
+    roomDefaults: () => ({ agents: 'claude', worker: 'claude' }),
+    parseSpec: () => ({ name: 'A', provider: 'claude', model: '' }),
+    specFor: () => 'claude',
+    load: async () => ({}),
+    wire: () => {},
+    note: () => {},
+    out: () => {},
+    red: (s) => s,
+    dim: (s) => s,
+    bold: (s) => s,
+    log: () => {},
+    toScreen: () => {},
+    showHeader: () => {},
+    runRound: async () => ({}),
+    refreshWorker: async () => {},
+    laneOf: () => null,
+    workerHold: () => null,
+    plural: (n, s) => `${n} ${s}`,
+    shopOf: () => ({ log: [] }),
+    laneState: () => ({ tasks: [] }),
+    lanesOf: () => [],
+    runningTasks: () => [],
+    queuedTasks: () => [],
+    workNote: () => {},
+    queueWork: () => {},
+    pump: async () => {},
+    autoDevInput: () => {},
+    cleanupMergedOnClose: async () => {},
+    refreshQuota: async () => {},
+    pushReplica: async () => {},
+    recoverWorkerOwner: async () => {},
+    startThinking: () => {},
+    stopThinking: () => {},
+    setScreenThinking: () => {},
+    when: () => '2026-12-13 10:00',
+    describe: () => 'Claude',
+    writeSchedule: (_c, d) => scheduler.writeSchedule(room, d),
+    broadcastSchedule: () => scheduler.broadcastSchedule(room),
+    persistFollowUpGrant: (c, boardRef, grantId) => {
+      c.state.allowScheduledFollowUp = null;
+      scheduler.setFollowUpGrant(room, boardRef, !!grantId, grantId || null);
+    },
+    pageOf: () => '/r/test/__room',
+    modelLabel: () => '',
+    currentSettings: () => ({}),
+    saveClosed: () => {},
+  });
+
+  const makeNewCtx = (preGrant = null) => ({
+    cwd: root,
+    board: null,
+    logPath: null,
+    state: { transcript: [], seen: new Map(), ...(preGrant ? { allowScheduledFollowUp: preGrant } : {}) },
+    room: { agents: [{ name: 'Claude', provider: 'claude' }] },
+    worker: { name: 'Worker', provider: 'codex' },
+    suggestTitle: async () => ({ title: 'Same Title' }),
+    noScreen: true,
+  });
+
+  // 1. Create board, grant permission, then delete its folder (leaving stale grant in schedule.json).
+  const ctx1 = makeNewCtx();
+  assert.equal(await boards.openBoard(ctx1, 'First message'), true);
+  const reusedRef = boards.folderOf(ctx1);
+  assert.equal(reusedRef, 'discussions/2026-12-13-same-title');
+  const staleGrant = scheduler.setFollowUpGrant(room, reusedRef, true);
+  assert.equal(scheduler.getFollowUpGrant(room, reusedRef), staleGrant);
+  rmSync(ctx1.board.dir, { recursive: true, force: true });
+
+  // 2. Create a new board at the same path without pre-first-message permission -> stale grant is cleared.
+  const ctx2 = makeNewCtx();
+  assert.equal(await boards.openBoard(ctx2, 'Second message'), true);
+  assert.equal(boards.folderOf(ctx2), reusedRef);
+  assert.equal(scheduler.getFollowUpGrant(room, reusedRef), null);
+
+  // 3. Grant permission again, delete folder, then create a new board at the same path WITH an explicit pre-first-message grant -> keeps the new grant.
+  const oldGrant2 = scheduler.setFollowUpGrant(room, reusedRef, true);
+  rmSync(ctx2.board.dir, { recursive: true, force: true });
+  const explicitGrant = 'explicit12345678';
+  const ctx3 = makeNewCtx(explicitGrant);
+  assert.equal(await boards.openBoard(ctx3, 'Third message'), true);
+  assert.equal(boards.folderOf(ctx3), reusedRef);
+  assert.notEqual(explicitGrant, oldGrant2);
+  assert.equal(scheduler.getFollowUpGrant(room, reusedRef), explicitGrant);
+});
