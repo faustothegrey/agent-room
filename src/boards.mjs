@@ -490,7 +490,7 @@ function briefing(ctx) {
   const summary = !s ? '' : `\n\nThe latest summary from the previous session (${s.outcome === 'agreed' ? `agreed, by ${s.by}` : `**not agreed**: the last version, by ${s.by}; treat its points as proposals`}):\n\n${s.text}`;
   const roomContext = hasRoomFile(ctx.cwd) ? ` Read ${join(ctx.cwd, ROOM_FILE)} as context about this room.` : '';
   if (ctx.state.brainstorm) {
-    const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/ (and follow-up jobs for the room queue, per citizenship.md). `
+    const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/ (and queued boards for the room queue, per citizenship.md). `
       + `You may read the project in the room's root, ${ctx.cwd}.${roomContext}`;
     if (!continued) return rules;
     // A fresh start with no summary: its saved transcripts are the record to read first.
@@ -2102,7 +2102,7 @@ function boardUrlForRef(ctx, boardRef) {
   return existing ? pageOf(existing) : null;
 }
 
-async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreated, onBeforeSend, onAccepted, onRefused, sendToBoard }) {
+async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, onBoardCreated, onBeforeSend, onAccepted, onRefused, sendToBoard }) {
   let targetCtx = null;
   let createdBeside = false;
   if (pendingBoardRef) {
@@ -2114,29 +2114,29 @@ async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreate
       targetCtx = opened;
     }
   } else {
-    if (!ctx.hub?.addRoom) throw new Error('Starting queued jobs requires multi-board room support.');
+    if (!ctx.hub?.addRoom) throw new Error('Starting queued boards requires multi-board room support.');
     targetCtx = await openBeside(ctx);
     createdBeside = true;
     try {
-      if (job.kind === 'brainstorm') await newBrainstorm(targetCtx);
-      else if (job.kind === 'workbench') await newWorkbench(targetCtx);
-      else if (job.kind === 'research') {
+      if (queuedBoard.kind === 'brainstorm') await newBrainstorm(targetCtx);
+      else if (queuedBoard.kind === 'workbench') await newWorkbench(targetCtx);
+      else if (queuedBoard.kind === 'research') {
         await newResearch(targetCtx);
-        chooseResearchKind(targetCtx, job.researchKind);
-      } else if (job.kind === 'analysis') {
+        chooseResearchKind(targetCtx, queuedBoard.researchKind);
+      } else if (queuedBoard.kind === 'analysis') {
         if (!targetCtx.state.analysis) await newAnalysis(targetCtx);
       }
       const prevSuggest = targetCtx.suggestTitle;
-      if (job.title) targetCtx.suggestTitle = async () => ({ title: job.title });
+      if (queuedBoard.title) targetCtx.suggestTitle = async () => ({ title: queuedBoard.title });
       let opened;
       try {
-        opened = await openBoard(targetCtx, job.body);
+        opened = await openBoard(targetCtx, queuedBoard.body);
       } finally {
         targetCtx.suggestTitle = prevSuggest;
       }
       if (!opened || !targetCtx.board) {
         if (createdBeside && !targetCtx.stopped && fresh(targetCtx)) closeContext(targetCtx);
-        throw new Error(`Could not create the ${kindLabel(job.kind)} board.`);
+        throw new Error(`Could not create the ${kindLabel(queuedBoard.kind)} board.`);
       }
     } catch (err) {
       if (createdBeside && targetCtx && !targetCtx.stopped && fresh(targetCtx)) closeContext(targetCtx);
@@ -2147,7 +2147,7 @@ async function startQueueBoard(ctx, { job, pendingBoardRef = null, onBoardCreate
   }
   const boardRefValue = folderOf(targetCtx);
   onBeforeSend?.(boardRefValue);
-  await sendToBoard(targetCtx, job, {
+  await sendToBoard(targetCtx, queuedBoard, {
     onAccepted: () => onAccepted?.(boardRefValue),
     onRefused: () => onRefused?.(boardRefValue),
   });

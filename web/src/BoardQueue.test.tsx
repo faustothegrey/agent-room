@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
 import { withBoardPolicy } from './test-policy';
-import type { QueueJob } from '../../src/contract';
+import type { QueuedBoard } from '../../src/contract';
 
 class Source {
   static current: Source;
@@ -16,12 +16,12 @@ class Source {
 const folder = '/room';
 const alpha = '2026-12-12-alpha';
 
-let jobs: QueueJob[];
+let queuedBoards: QueuedBoard[];
 let queuePosts: { action: string; [k: string]: unknown }[];
 let startError: string | null;
 
-const makeJob = (overrides: Partial<QueueJob>): QueueJob => ({
-  id: '2026-12-12-job.md',
+const makeQueuedBoard = (overrides: Partial<QueuedBoard>): QueuedBoard => ({
+  id: '2026-12-12-board.md',
   kind: 'sprint',
   title: 'Follow-up sprint',
   why: 'Keep scope small',
@@ -67,25 +67,25 @@ beforeEach(() => {
   localStorage.clear();
   queuePosts = [];
   startError = null;
-  jobs = [
-    makeJob({ id: 'a.md', kind: 'sprint', title: 'First sprint', why: 'Why first', body: 'First exact prompt' }),
-    makeJob({ id: 'b.md', kind: 'research', title: 'Second research', why: 'Why second', researchKind: { deep: true, theoretical: false }, body: 'Second exact prompt' }),
+  queuedBoards = [
+    makeQueuedBoard({ id: 'a.md', kind: 'sprint', title: 'First sprint', why: 'Why first', body: 'First exact prompt' }),
+    makeQueuedBoard({ id: 'b.md', kind: 'research', title: 'Second research', why: 'Why second', researchKind: { deep: true, theoretical: false }, body: 'Second exact prompt' }),
   ];
   vi.stubGlobal('EventSource', Source);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '__queue' && (!init?.method || init.method === 'GET')) {
-      return { ok: true, status: 200, json: async () => ({ jobs }), text: async () => JSON.stringify({ jobs }) };
+      return { ok: true, status: 200, json: async () => ({ queuedBoards }), text: async () => JSON.stringify({ queuedBoards }) };
     }
     if (url === '__queue' && init?.method === 'POST') {
       const body = JSON.parse(String(init.body ?? '{}'));
       queuePosts.push(body);
       if (body.action === 'reorder') {
-        const byId = new Map(jobs.map((j) => [j.id, j]));
-        jobs = (body.order as string[]).map((id) => byId.get(id)!).filter(Boolean);
-        return { ok: true, status: 200, json: async () => ({ jobs }), text: async () => '' };
+        const byId = new Map(queuedBoards.map((b) => [b.id, b]));
+        queuedBoards = (body.order as string[]).map((id) => byId.get(id)!).filter(Boolean);
+        return { ok: true, status: 200, json: async () => ({ queuedBoards }), text: async () => '' };
       }
       if (body.action === 'add') {
-        const added = makeJob({
+        const added = makeQueuedBoard({
           id: 'added.md',
           kind: body.kind,
           title: body.title,
@@ -94,25 +94,25 @@ beforeEach(() => {
           researchKind: body.researchKind ?? { deep: false, theoretical: false },
           body: body.body,
         });
-        jobs = [...jobs, added];
-        return { ok: true, status: 200, json: async () => ({ id: added.id, jobs }), text: async () => '' };
+        queuedBoards = [...queuedBoards, added];
+        return { ok: true, status: 200, json: async () => ({ id: added.id, queuedBoards }), text: async () => '' };
       }
       if (body.action === 'edit') {
-        jobs = jobs.map((j) => (j.id === body.id ? { ...j, kind: body.kind, title: body.title, why: body.why ?? '', from: body.from ?? '', researchKind: body.researchKind ?? { deep: false, theoretical: false }, body: body.body } : j));
-        return { ok: true, status: 200, json: async () => ({ jobs }), text: async () => '' };
+        queuedBoards = queuedBoards.map((b) => (b.id === body.id ? { ...b, kind: body.kind, title: body.title, why: body.why ?? '', from: body.from ?? '', researchKind: body.researchKind ?? { deep: false, theoretical: false }, body: body.body } : b));
+        return { ok: true, status: 200, json: async () => ({ queuedBoards }), text: async () => '' };
       }
       if (body.action === 'drop') {
-        jobs = jobs.filter((j) => j.id !== body.id);
-        return { ok: true, status: 200, json: async () => ({ jobs }), text: async () => '' };
+        queuedBoards = queuedBoards.filter((b) => b.id !== body.id);
+        return { ok: true, status: 200, json: async () => ({ queuedBoards }), text: async () => '' };
       }
       if (body.action === 'start') {
-        const current = jobs.find((j) => j.id === body.id);
+        const current = queuedBoards.find((b) => b.id === body.id);
         if (current && body.expectedBody !== current.body) {
           const payload = {
             changed: true,
-            job: current,
-            jobs,
-            error: 'This job changed since you opened Start. Review the updated text below and confirm again.',
+            queuedBoard: current,
+            queuedBoards,
+            error: 'This queued board changed since you opened Start. Review the updated text below and confirm again.',
           };
           return { ok: false, status: 409, text: async () => JSON.stringify(payload), json: async () => payload };
         }
@@ -120,18 +120,18 @@ beforeEach(() => {
           const payload = {
             ambiguous: true,
             boardRef: current.pendingBoard,
-            job: current,
-            jobs,
+            queuedBoard: current,
+            queuedBoards,
             error: 'This may already have been sent. Check the board before sending again.',
           };
           return { ok: false, status: 409, text: async () => JSON.stringify(payload), json: async () => payload };
         }
         if (startError) {
-          jobs = jobs.map((j) => (j.id === body.id ? { ...j, pendingBoard: 'discussions/2026-12-12-first-sprint', pendingStatus: 'created' } : j));
+          queuedBoards = queuedBoards.map((b) => (b.id === body.id ? { ...b, pendingBoard: 'discussions/2026-12-12-first-sprint', pendingStatus: 'created' } : b));
           return { ok: false, status: 400, text: async () => startError, json: async () => ({}) };
         }
-        jobs = jobs.filter((j) => j.id !== body.id);
-        return { ok: true, status: 200, json: async () => ({ ok: true, boardRef: current?.pendingBoard ?? 'discussions/2026-12-12-first-sprint', url: '/r/new/__room', jobs }), text: async () => '' };
+        queuedBoards = queuedBoards.filter((b) => b.id !== body.id);
+        return { ok: true, status: 200, json: async () => ({ ok: true, boardRef: current?.pendingBoard ?? 'discussions/2026-12-12-first-sprint', url: '/r/new/__room', queuedBoards }), text: async () => '' };
       }
     }
     const files = [`discussions/${alpha}/notes.md`, 'discussions/queue/a.md', 'discussions/queue/b.md'];
@@ -175,9 +175,9 @@ it('shows Queue section with kind icons, source board, hover/expand details, and
   expect(screen.getByText('First exact prompt')).toBeTruthy();
 
   // SSE queue event refreshes automatically.
-  jobs = [...jobs, makeJob({ id: 'c.md', kind: 'workbench', title: 'Agent added job', body: 'Run fix' })];
+  queuedBoards = [...queuedBoards, makeQueuedBoard({ id: 'c.md', kind: 'workbench', title: 'Agent added board', body: 'Run fix' })];
   Source.current.send({ type: 'queue' });
-  await screen.findByRole('button', { name: /Agent added job/ });
+  await screen.findByRole('button', { name: /Agent added board/ });
 });
 
 it('supports Move up/down, drag reorder, Drop, and + Add / Edit using room-type creation rules', async () => {
@@ -206,8 +206,8 @@ it('supports Move up/down, drag reorder, Drop, and + Add / Edit using room-type 
   await waitFor(() => expect(queuePosts[1]).toEqual({ action: 'reorder', order: ['a.md', 'b.md'] }));
 
   // + Add opens form with app room kinds and research Deep/Theoretical toggles (default Feasibility).
-  await user.click(screen.getByRole('button', { name: 'Add queued job' }));
-  const dialog = screen.getByRole('dialog', { name: 'Add queued job' });
+  await user.click(screen.getByRole('button', { name: 'Add queued board' }));
+  const dialog = screen.getByRole('dialog', { name: 'Add queued board' });
   const kindSelect = within(dialog).getByLabelText('Board kind') as HTMLSelectElement;
   expect([...kindSelect.options].map((o) => o.value)).toEqual(['sprint', 'workbench', 'research', 'brainstorm']);
   await user.selectOptions(kindSelect, 'research');
@@ -216,21 +216,21 @@ it('supports Move up/down, drag reorder, Drop, and + Add / Edit using room-type 
   expect(deepCheck.checked).toBe(false);
   expect(theoryCheck.checked).toBe(false);
   await user.click(deepCheck);
-  await user.type(within(dialog).getByLabelText('Title'), 'New research job');
+  await user.type(within(dialog).getByLabelText('Title'), 'New research board');
   await user.type(within(dialog).getByLabelText('Opening message'), 'Investigate queue UX.');
-  await user.click(within(dialog).getByRole('button', { name: 'Add job' }));
+  await user.click(within(dialog).getByRole('button', { name: 'Add queued board' }));
   await waitFor(() => expect(queuePosts.at(-1)).toMatchObject({
     action: 'add',
     kind: 'research',
-    title: 'New research job',
+    title: 'New research board',
     researchKind: { deep: true, theoretical: false },
     body: 'Investigate queue UX.',
   }));
 
-  // Edit opens the same form pre-filled with the job's fields.
+  // Edit opens the same form pre-filled with the queued board's fields.
   await user.click(screen.getByLabelText('Queue actions for First sprint'));
   await user.click(screen.getByRole('button', { name: 'Edit' }));
-  const editDialog = screen.getByRole('dialog', { name: 'Edit queued job' });
+  const editDialog = screen.getByRole('dialog', { name: 'Edit queued board' });
   const titleInput = within(editDialog).getByLabelText('Title') as HTMLInputElement;
   expect(titleInput.value).toBe('First sprint');
   await user.clear(titleInput);
@@ -242,13 +242,13 @@ it('supports Move up/down, drag reorder, Drop, and + Add / Edit using room-type 
     title: 'Edited sprint',
   }));
 
-  // Drop removes a job.
-  await user.click(screen.getByLabelText('Queue actions for New research job'));
+  // Drop removes a queued board.
+  await user.click(screen.getByLabelText('Queue actions for New research board'));
   await user.click(screen.getByRole('button', { name: 'Drop' }));
   await waitFor(() => expect(queuePosts.at(-1)).toEqual({ action: 'drop', id: 'added.md' }));
 });
 
-it('Start shows the exact text to send, keeps the job on failure, and navigates on acceptance', async () => {
+it('Start shows the exact text to send, keeps the queued board on failure, and navigates on acceptance', async () => {
   const { navigate } = setup();
   await screen.findByLabelText('Queue actions for First sprint');
   const user = userEvent.setup();
@@ -271,7 +271,7 @@ it('Start shows the exact text to send, keeps the job on failure, and navigates 
   expect(queuePosts.at(-1)).toEqual({ action: 'start', id: 'a.md', expectedBody: 'First exact prompt' });
 });
 
-it('Start refreshes the dialog and asks to confirm again when the job text changed since preview', async () => {
+it('Start refreshes the dialog and asks to confirm again when the queued board text changed since preview', async () => {
   const { navigate } = setup();
   await screen.findByLabelText('Queue actions for First sprint');
   const user = userEvent.setup();
@@ -281,8 +281,8 @@ it('Start refreshes the dialog and asks to confirm again when the job text chang
   const dialog = screen.getByRole('dialog', { name: 'Start First sprint' });
   expect(within(dialog).getByText('First exact prompt')).toBeTruthy();
 
-  // Simulate the job file changing on disk before confirmation.
-  jobs = jobs.map((j) => (j.id === 'a.md' ? { ...j, body: 'Changed prompt on disk' } : j));
+  // Simulate the queued board file changing on disk before confirmation.
+  queuedBoards = queuedBoards.map((b) => (b.id === 'a.md' ? { ...b, body: 'Changed prompt on disk' } : b));
   await user.click(within(dialog).getByRole('button', { name: 'Start and send' }));
 
   await within(dialog).findByText(/changed since you opened Start/i);
@@ -296,8 +296,8 @@ it('Start refreshes the dialog and asks to confirm again when the job text chang
 });
 
 it('unresolved sending shows "This may already have been sent", links to the board, sends nothing on Start, and requires explicit Send again', async () => {
-  jobs = [
-    makeJob({
+  queuedBoards = [
+    makeQueuedBoard({
       id: 'ambig.md',
       kind: 'sprint',
       title: 'Ambiguous sprint',
@@ -329,10 +329,10 @@ it('unresolved sending shows "This may already have been sent", links to the boa
 
 it('offers data-analysis room kinds in + Add for data-analysis rooms', async () => {
   setup({ roomType: 'data-analysis', analysis: true });
-  await screen.findByRole('button', { name: 'Add queued job' });
+  await screen.findByRole('button', { name: 'Add queued board' });
   const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: 'Add queued job' }));
-  const dialog = screen.getByRole('dialog', { name: 'Add queued job' });
+  await user.click(screen.getByRole('button', { name: 'Add queued board' }));
+  const dialog = screen.getByRole('dialog', { name: 'Add queued board' });
   const kindSelect = within(dialog).getByLabelText('Board kind') as HTMLSelectElement;
   expect([...kindSelect.options].map((o) => o.value)).toEqual(['analysis', 'research', 'brainstorm']);
 });

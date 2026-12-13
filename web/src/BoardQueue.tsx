@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { BoardKind, QueueData, QueueJob, QueueRequest, QueueStartReply, ResearchKind } from '../../src/contract.d.ts';
+import type { BoardKind, QueueData, QueuedBoard, QueueRequest, QueueStartReply, ResearchKind } from '../../src/contract.d.ts';
 
 const KIND_ICON: Record<BoardKind, string> = {
   sprint: '🏃',
@@ -24,13 +24,13 @@ function formatSource(from: string): string {
   return stripped.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/-/g, ' ') || s;
 }
 
-function tooltipFor(job: QueueJob): string {
+function tooltipFor(queuedBoard: QueuedBoard): string {
   const parts: string[] = [];
-  if (job.why) parts.push(`Why: ${job.why}`);
-  if (job.from) parts.push(`From: ${job.from}`);
-  if (job.by || job.date) parts.push([job.by && `By: ${job.by}`, job.date].filter(Boolean).join(' · '));
-  if (job.body) parts.push(`${job.kind === 'workbench' ? 'Instruction' : 'Opening message'}:\n${job.body}`);
-  return parts.join('\n\n') || job.title;
+  if (queuedBoard.why) parts.push(`Why: ${queuedBoard.why}`);
+  if (queuedBoard.from) parts.push(`From: ${queuedBoard.from}`);
+  if (queuedBoard.by || queuedBoard.date) parts.push([queuedBoard.by && `By: ${queuedBoard.by}`, queuedBoard.date].filter(Boolean).join(' · '));
+  if (queuedBoard.body) parts.push(`${queuedBoard.kind === 'workbench' ? 'Instruction' : 'Opening message'}:\n${queuedBoard.body}`);
+  return parts.join('\n\n') || queuedBoard.title;
 }
 
 type FormState = {
@@ -46,7 +46,7 @@ type FormState = {
 };
 
 export interface BoardQueueProps {
-  jobs: QueueJob[];
+  queuedBoards: QueuedBoard[];
   open: boolean;
   onToggle: (open: boolean) => void;
   creatable: BoardKind[];
@@ -56,7 +56,7 @@ export interface BoardQueueProps {
   setRowMenu: (key: string | null) => void;
   onOpenRowMenu: (key: string) => void;
   post: (path: '__queue', body: QueueRequest) => Promise<Response>;
-  onQueueChange: (jobs: QueueJob[]) => void;
+  onQueueChange: (queuedBoards: QueuedBoard[]) => void;
   onStarted?: (url: string | null) => void;
   boardUrlFor?: (boardRef: string) => string | null;
   onOpenBoard?: (boardRef: string) => void;
@@ -64,7 +64,7 @@ export interface BoardQueueProps {
 }
 
 export function BoardQueue({
-  jobs,
+  queuedBoards,
   open,
   onToggle,
   creatable,
@@ -84,7 +84,7 @@ export function BoardQueue({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [formBusy, setFormBusy] = useState(false);
-  const [startTarget, setStartTarget] = useState<{ job: QueueJob; changed?: boolean; ambiguous?: boolean; error: string | null } | null>(null);
+  const [startTarget, setStartTarget] = useState<{ queuedBoard: QueuedBoard; changed?: boolean; ambiguous?: boolean; error: string | null } | null>(null);
   const [startBusy, setStartBusy] = useState(false);
   const formDialogRef = useRef<HTMLDialogElement>(null);
   const startDialogRef = useRef<HTMLDialogElement>(null);
@@ -128,17 +128,17 @@ export function BoardQueue({
     });
   };
 
-  const openEdit = (job: QueueJob) => {
+  const openEdit = (queuedBoard: QueuedBoard) => {
     setRowMenu(null);
     setForm({
       mode: 'edit',
-      id: job.id,
-      kind: job.kind,
-      title: job.title,
-      why: job.why,
-      from: job.from,
-      researchKind: { deep: !!job.researchKind?.deep, theoretical: !!job.researchKind?.theoretical },
-      body: job.body,
+      id: queuedBoard.id,
+      kind: queuedBoard.kind,
+      title: queuedBoard.title,
+      why: queuedBoard.why,
+      from: queuedBoard.from,
+      researchKind: { deep: !!queuedBoard.researchKind?.deep, theoretical: !!queuedBoard.researchKind?.theoretical },
+      body: queuedBoard.body,
       error: null,
     });
   };
@@ -176,7 +176,7 @@ export function BoardQueue({
         return;
       }
       const data = (await response.json()) as QueueData;
-      if (Array.isArray(data?.jobs)) onQueueChange(data.jobs);
+      if (Array.isArray(data?.queuedBoards)) onQueueChange(data.queuedBoards);
       setForm(null);
     } catch (err) {
       setForm((cur) => (cur ? { ...cur, error: err instanceof Error ? err.message : String(err) } : null));
@@ -186,9 +186,9 @@ export function BoardQueue({
   };
 
   const reorderIds = async (nextOrder: string[]) => {
-    const byId = new Map(jobs.map((j) => [j.id, j]));
-    const optimistic = nextOrder.map((id) => byId.get(id)).filter((j): j is QueueJob => !!j);
-    if (optimistic.length === jobs.length) onQueueChange(optimistic);
+    const byId = new Map(queuedBoards.map((b) => [b.id, b]));
+    const optimistic = nextOrder.map((id) => byId.get(id)).filter((b): b is QueuedBoard => !!b);
+    if (optimistic.length === queuedBoards.length) onQueueChange(optimistic);
     try {
       const response = await post('__queue', { action: 'reorder', order: nextOrder });
       if (!response.ok) {
@@ -196,30 +196,30 @@ export function BoardQueue({
         return;
       }
       const data = (await response.json()) as QueueData;
-      if (Array.isArray(data?.jobs)) onQueueChange(data.jobs);
+      if (Array.isArray(data?.queuedBoards)) onQueueChange(data.queuedBoards);
     } catch (err) {
       status(err instanceof Error ? err.message : String(err), true);
     }
   };
 
-  const moveJob = (id: string, toIndex: number) => {
+  const moveQueuedBoard = (id: string, toIndex: number) => {
     setRowMenu(null);
-    const ids = jobs.map((j) => j.id);
+    const ids = queuedBoards.map((b) => b.id);
     const without = ids.filter((item) => item !== id);
     without.splice(Math.max(0, Math.min(toIndex, without.length)), 0, id);
     void reorderIds(without);
   };
 
-  const dropJob = async (job: QueueJob) => {
+  const dropQueuedBoard = async (queuedBoard: QueuedBoard) => {
     setRowMenu(null);
     try {
-      const response = await post('__queue', { action: 'drop', id: job.id });
+      const response = await post('__queue', { action: 'drop', id: queuedBoard.id });
       if (!response.ok) {
-        status((await response.text()) || `Could not drop job (HTTP ${response.status}).`, true);
+        status((await response.text()) || `Could not drop queued board (HTTP ${response.status}).`, true);
         return;
       }
       const data = (await response.json()) as QueueData;
-      if (Array.isArray(data?.jobs)) onQueueChange(data.jobs);
+      if (Array.isArray(data?.queuedBoards)) onQueueChange(data.queuedBoards);
     } catch (err) {
       status(err instanceof Error ? err.message : String(err), true);
     }
@@ -232,28 +232,28 @@ export function BoardQueue({
     try {
       const response = await post('__queue', {
         action: 'start',
-        id: startTarget.job.id,
-        expectedBody: startTarget.job.body,
+        id: startTarget.queuedBoard.id,
+        expectedBody: startTarget.queuedBoard.body,
         ...(forceResend ? { forceResend: true } : {}),
       });
       if (!response.ok) {
         const raw = await response.text();
         let parsed: QueueStartReply | null = null;
         try { parsed = raw ? (JSON.parse(raw) as QueueStartReply) : null; } catch {}
-        if (parsed?.changed && parsed.job) {
-          if (Array.isArray(parsed.jobs)) onQueueChange(parsed.jobs);
+        if (parsed?.changed && parsed.queuedBoard) {
+          if (Array.isArray(parsed.queuedBoards)) onQueueChange(parsed.queuedBoards);
           setStartTarget({
-            job: parsed.job,
+            queuedBoard: parsed.queuedBoard,
             changed: true,
-            ambiguous: parsed.job.pendingStatus === 'sending',
-            error: parsed.error ?? 'This job changed since you opened Start. Review the updated text below and confirm again.',
+            ambiguous: parsed.queuedBoard.pendingStatus === 'sending',
+            error: parsed.error ?? 'This queued board changed since you opened Start. Review the updated text below and confirm again.',
           });
           return;
         }
-        if (parsed?.ambiguous && parsed.job) {
-          if (Array.isArray(parsed.jobs)) onQueueChange(parsed.jobs);
+        if (parsed?.ambiguous && parsed.queuedBoard) {
+          if (Array.isArray(parsed.queuedBoards)) onQueueChange(parsed.queuedBoards);
           setStartTarget({
-            job: parsed.job,
+            queuedBoard: parsed.queuedBoard,
             ambiguous: true,
             error: parsed.error ?? 'This may already have been sent. Check the board before sending again.',
           });
@@ -261,17 +261,17 @@ export function BoardQueue({
         }
         const msg = raw || `HTTP ${response.status}`;
         setStartTarget((cur) => (cur ? { ...cur, error: msg } : null));
-        status(`Could not start queued job: ${msg}`, true);
+        status(`Could not start queued board: ${msg}`, true);
         return;
       }
       const data = (await response.json()) as QueueStartReply;
-      if (Array.isArray(data?.jobs)) onQueueChange(data.jobs);
+      if (Array.isArray(data?.queuedBoards)) onQueueChange(data.queuedBoards);
       setStartTarget(null);
       if (data.url && onStarted) onStarted(data.url);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setStartTarget((cur) => (cur ? { ...cur, error: msg } : null));
-      status(`Could not start queued job: ${msg}`, true);
+      status(`Could not start queued board: ${msg}`, true);
     } finally {
       setStartBusy(false);
     }
@@ -302,43 +302,43 @@ export function BoardQueue({
     <details className="list-section" open={open} onToggle={(e) => onToggle(e.currentTarget.open)}>
       <summary>
         <span className="boards-header">
-          <span>Queue ({jobs.length})</span>
+          <span>Queue ({queuedBoards.length})</span>
           {canAct && creatable.length > 0 && (
             <span className="boards-new">
               <button
                 type="button"
-                title="Add a job to the queue"
-                aria-label="Add queued job"
+                title="Add a board to the queue"
+                aria-label="Add queued board"
                 onClick={(e) => { e.preventDefault(); e.stopPropagation(); openAdd(); }}
               >+ Add</button>
             </span>
           )}
         </span>
       </summary>
-      {jobs.length === 0 && <span className="hint">No queued jobs.</span>}
-      {jobs.map((job, index) => {
-        const menuKey = 'queue:' + job.id;
-        const isExpanded = expanded.has(job.id);
-        const kindBadge = job.kind === 'research'
-          ? [job.researchKind?.deep && 'Deep', job.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ')
+      {queuedBoards.length === 0 && <span className="hint">No queued boards.</span>}
+      {queuedBoards.map((queuedBoard, index) => {
+        const menuKey = 'queue:' + queuedBoard.id;
+        const isExpanded = expanded.has(queuedBoard.id);
+        const kindBadge = queuedBoard.kind === 'research'
+          ? [queuedBoard.researchKind?.deep && 'Deep', queuedBoard.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ')
           : '';
-        const sourceLabel = formatSource(job.from);
-        const tip = tooltipFor(job);
+        const sourceLabel = formatSource(queuedBoard.from);
+        const tip = tooltipFor(queuedBoard);
         return (
           <div
-            key={job.id}
+            key={queuedBoard.id}
             className="board-row row discussion-row queue-row"
             onDragOver={(event) => {
-              if (draggedId && draggedId !== job.id) {
+              if (draggedId && draggedId !== queuedBoard.id) {
                 event.preventDefault();
                 event.dataTransfer.dropEffect = 'move';
               }
             }}
             onDrop={(event) => {
-              if (!draggedId || draggedId === job.id) return;
+              if (!draggedId || draggedId === queuedBoard.id) return;
               event.preventDefault();
-              const remaining = jobs.map((j) => j.id).filter((id) => id !== draggedId);
-              const targetIdx = remaining.indexOf(job.id);
+              const remaining = queuedBoards.map((b) => b.id).filter((id) => id !== draggedId);
+              const targetIdx = remaining.indexOf(queuedBoard.id);
               if (targetIdx < 0) return;
               const bounds = event.currentTarget.getBoundingClientRect();
               remaining.splice(targetIdx + (event.clientY > bounds.top + bounds.height / 2 ? 1 : 0), 0, draggedId);
@@ -346,16 +346,16 @@ export function BoardQueue({
               void reorderIds(remaining);
             }}
           >
-            {canAct && jobs.length > 1 && (
+            {canAct && queuedBoards.length > 1 && (
               <span
                 className="drag-handle"
                 draggable
                 title="Drag to reorder"
-                aria-label={`Drag ${job.title} to reorder`}
+                aria-label={`Drag ${queuedBoard.title} to reorder`}
                 onDragStart={(event) => {
-                  setDraggedId(job.id);
+                  setDraggedId(queuedBoard.id);
                   event.dataTransfer.effectAllowed = 'move';
-                  event.dataTransfer.setData('text/plain', job.id);
+                  event.dataTransfer.setData('text/plain', queuedBoard.id);
                 }}
                 onDragEnd={() => setDraggedId(null)}
               >⠿</span>
@@ -364,38 +364,38 @@ export function BoardQueue({
               <button
                 type="button"
                 className="entry queue-entry"
-                data-kind={job.kind}
+                data-kind={queuedBoard.kind}
                 title={tip}
                 aria-expanded={isExpanded}
-                onClick={() => toggleExpand(job.id)}
+                onClick={() => toggleExpand(queuedBoard.id)}
               >
-                <span className="queue-kind-icon" aria-hidden="true">{KIND_ICON[job.kind] ?? '🏃'} </span>
-                {job.title}
+                <span className="queue-kind-icon" aria-hidden="true">{KIND_ICON[queuedBoard.kind] ?? '🏃'} </span>
+                {queuedBoard.title}
               </button>
-              <div className="local-label" title={job.from || undefined}>
+              <div className="local-label" title={queuedBoard.from || undefined}>
                 {kindBadge && <><span className="research-kind-badge">{kindBadge}</span> </>}
                 {sourceLabel && <span>{sourceLabel}</span>}
-                {job.pendingBoard && job.pendingStatus !== 'sending' && (
+                {queuedBoard.pendingBoard && queuedBoard.pendingStatus !== 'sending' && (
                   <span
                     className="queue-pending-badge"
-                    title={`Board already created (${job.pendingBoard}); Start will retry sending to it`}
+                    title={`Board already created (${queuedBoard.pendingBoard}); Start will retry sending to it`}
                   >
                     {sourceLabel ? ' · ' : ''}retry pending
                   </span>
                 )}
               </div>
-              {job.pendingBoard && job.pendingStatus === 'sending' && (
+              {queuedBoard.pendingBoard && queuedBoard.pendingStatus === 'sending' && (
                 <div className="local-label queue-pending-badge">
-                  This may already have been sent · {renderBoardLink(job.pendingBoard)}
+                  This may already have been sent · {renderBoardLink(queuedBoard.pendingBoard)}
                 </div>
               )}
               {isExpanded && (
                 <div className="queue-details">
-                  {job.why && <div className="queue-why"><strong>Why:</strong> {job.why}</div>}
-                  {(job.by || job.date) && (
-                    <div className="local-label">{[job.by, job.date].filter(Boolean).join(' · ')}</div>
+                  {queuedBoard.why && <div className="queue-why"><strong>Why:</strong> {queuedBoard.why}</div>}
+                  {(queuedBoard.by || queuedBoard.date) && (
+                    <div className="local-label">{[queuedBoard.by, queuedBoard.date].filter(Boolean).join(' · ')}</div>
                   )}
-                  <pre className="queue-body">{job.body}</pre>
+                  <pre className="queue-body">{queuedBoard.body}</pre>
                 </div>
               )}
             </div>
@@ -409,30 +409,30 @@ export function BoardQueue({
                   else if (!isOpen && rowMenu === menuKey) setRowMenu(null);
                 }}
               >
-                <summary aria-label={`Queue actions for ${job.title}`} title="Actions">⋯</summary>
+                <summary aria-label={`Queue actions for ${queuedBoard.title}`} title="Actions">⋯</summary>
                 <div className="row-menu-items menu-items" hidden={rowMenu !== menuKey}>
                   <button
                     type="button"
-                    disabled={job.starting}
-                    onClick={() => { setRowMenu(null); setStartTarget({ job, error: null }); }}
+                    disabled={queuedBoard.starting}
+                    onClick={() => { setRowMenu(null); setStartTarget({ queuedBoard, error: null }); }}
                   >
-                    {job.pendingBoard ? 'Start (retry)' : 'Start'}
+                    {queuedBoard.pendingBoard ? 'Start (retry)' : 'Start'}
                   </button>
-                  <button type="button" disabled={job.starting} onClick={() => openEdit(job)}>Edit</button>
-                  <button type="button" disabled={job.starting} onClick={() => void dropJob(job)}>Drop</button>
-                  {jobs.length > 1 && (
+                  <button type="button" disabled={queuedBoard.starting} onClick={() => openEdit(queuedBoard)}>Edit</button>
+                  <button type="button" disabled={queuedBoard.starting} onClick={() => void dropQueuedBoard(queuedBoard)}>Drop</button>
+                  {queuedBoards.length > 1 && (
                     <>
                       <button
                         type="button"
-                        aria-label={`Move ${job.title} up`}
+                        aria-label={`Move ${queuedBoard.title} up`}
                         disabled={index === 0}
-                        onClick={() => moveJob(job.id, index - 1)}
+                        onClick={() => moveQueuedBoard(queuedBoard.id, index - 1)}
                       >Move up</button>
                       <button
                         type="button"
-                        aria-label={`Move ${job.title} down`}
-                        disabled={index === jobs.length - 1}
-                        onClick={() => moveJob(job.id, index + 1)}
+                        aria-label={`Move ${queuedBoard.title} down`}
+                        disabled={index === queuedBoards.length - 1}
+                        onClick={() => moveQueuedBoard(queuedBoard.id, index + 1)}
                       >Move down</button>
                     </>
                   )}
@@ -447,11 +447,11 @@ export function BoardQueue({
     {form && (
       <dialog
         ref={formDialogRef}
-        aria-label={form.mode === 'add' ? 'Add queued job' : 'Edit queued job'}
+        aria-label={form.mode === 'add' ? 'Add queued board' : 'Edit queued board'}
         className="board-dialog queue-dialog"
         onCancel={(event) => { event.preventDefault(); if (!formBusy) setForm(null); }}
       >
-        <h3>{form.mode === 'add' ? 'Add queued job' : 'Edit queued job'}</h3>
+        <h3>{form.mode === 'add' ? 'Add queued board' : 'Edit queued board'}</h3>
         <form onSubmit={(e) => void submitForm(e)} className="queue-form">
           <label>
             <span>Board kind</span>
@@ -534,7 +534,7 @@ export function BoardQueue({
           {form.error && <p role="alert" className="queue-error">{form.error}</p>}
           <div className="queue-dialog-actions">
             <button type="button" disabled={formBusy} onClick={() => setForm(null)}>Cancel</button>
-            <button type="submit" disabled={formBusy}>{form.mode === 'add' ? 'Add job' : 'Save'}</button>
+            <button type="submit" disabled={formBusy}>{form.mode === 'add' ? 'Add queued board' : 'Save'}</button>
           </div>
         </form>
       </dialog>
@@ -543,47 +543,47 @@ export function BoardQueue({
     {startTarget && (
       <dialog
         ref={startDialogRef}
-        aria-label={`Start ${startTarget.job.title}`}
+        aria-label={`Start ${startTarget.queuedBoard.title}`}
         className="board-dialog queue-dialog"
         onCancel={(event) => { event.preventDefault(); if (!startBusy) setStartTarget(null); }}
       >
-        <h3>Start {KIND_ICON[startTarget.job.kind]} {startTarget.job.title}?</h3>
+        <h3>Start {KIND_ICON[startTarget.queuedBoard.kind]} {startTarget.queuedBoard.title}?</h3>
         <p className="local-label">
-          {KIND_NAME[startTarget.job.kind]}
-          {startTarget.job.kind === 'research' && (
-            <> · {[startTarget.job.researchKind?.deep && 'Deep', startTarget.job.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ') || 'Feasibility'}</>
+          {KIND_NAME[startTarget.queuedBoard.kind]}
+          {startTarget.queuedBoard.kind === 'research' && (
+            <> · {[startTarget.queuedBoard.researchKind?.deep && 'Deep', startTarget.queuedBoard.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ') || 'Feasibility'}</>
           )}
         </p>
-        {startTarget.job.pendingBoard && (startTarget.ambiguous || startTarget.job.pendingStatus === 'sending') ? (
+        {startTarget.queuedBoard.pendingBoard && (startTarget.ambiguous || startTarget.queuedBoard.pendingStatus === 'sending') ? (
           <p className="discard-warn" role="alert">
-            This may already have been sent. Check {renderBoardLink(startTarget.job.pendingBoard)} before sending again.
+            This may already have been sent. Check {renderBoardLink(startTarget.queuedBoard.pendingBoard)} before sending again.
           </p>
-        ) : startTarget.job.pendingBoard ? (
+        ) : startTarget.queuedBoard.pendingBoard ? (
           <p className="discard-warn">
-            Board <code>{startTarget.job.pendingBoard}</code> was already created on an earlier attempt.
+            Board <code>{startTarget.queuedBoard.pendingBoard}</code> was already created on an earlier attempt.
             Starting will send this text to that same board without creating a duplicate.
           </p>
         ) : null}
         {startTarget.changed && (
           <p className="discard-warn" role="alert">
-            {startTarget.error ?? 'This job changed since you opened Start. Review the updated text below and confirm again.'}
+            {startTarget.error ?? 'This queued board changed since you opened Start. Review the updated text below and confirm again.'}
           </p>
         )}
-        <p>{startTarget.job.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
-        <pre className="queue-confirm-text">{startTarget.job.body}</pre>
+        <p>{startTarget.queuedBoard.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
+        <pre className="queue-confirm-text">{startTarget.queuedBoard.body}</pre>
         {startTarget.error && !startTarget.changed && !startTarget.ambiguous && <p role="alert" className="queue-error">{startTarget.error}</p>}
         <div className="queue-dialog-actions">
           <button type="button" disabled={startBusy} onClick={() => setStartTarget(null)}>Cancel</button>
           <button
             type="button"
             disabled={startBusy}
-            onClick={() => void confirmStart(!!(startTarget.ambiguous || startTarget.job.pendingStatus === 'sending'))}
+            onClick={() => void confirmStart(!!(startTarget.ambiguous || startTarget.queuedBoard.pendingStatus === 'sending'))}
           >
             {startBusy
               ? 'Starting…'
-              : (startTarget.ambiguous || startTarget.job.pendingStatus === 'sending')
+              : (startTarget.ambiguous || startTarget.queuedBoard.pendingStatus === 'sending')
                 ? 'Send again'
-                : startTarget.job.pendingBoard
+                : startTarget.queuedBoard.pendingBoard
                   ? 'Retry send'
                   : 'Start and send'}
           </button>

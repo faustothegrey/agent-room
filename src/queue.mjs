@@ -1,6 +1,6 @@
-// Room-local job queue: reads Markdown job files from discussions/queue/, keeps order and
+// Room-local board queue: reads Markdown queued board files from discussions/queue/, keeps order and
 // pending launch state in a separate agent-room state file, watches discussions/queue/ for
-// agent-added files, and launches jobs through the Boards port.
+// agent-added files, and launches queued boards through the Boards port.
 import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
@@ -11,7 +11,7 @@ import { basename, dirname, join } from 'node:path';
 import * as defaultBoardKinds from './board-kinds.mjs';
 
 export const QUEUE_REL_DIR = join('discussions', 'queue');
-const SAFE_JOB_ID_RE = /^[^/\\.\0][^/\\\0]*\.md$/;
+const SAFE_QUEUED_BOARD_ID_RE = /^[^/\\.\0][^/\\\0]*\.md$/;
 const WATCH_DEBOUNCE_MS = 120;
 
 export const queueStateFilePath = (realRoot, home = homedir()) => join(
@@ -23,8 +23,8 @@ export const queueStateFilePath = (realRoot, home = homedir()) => join(
   createHash('sha256').update(realRoot).digest('hex') + '.json',
 );
 
-export function checkJobFile(dir, name) {
-  if (typeof name !== 'string' || !SAFE_JOB_ID_RE.test(name) || basename(name) !== name) {
+export function checkQueuedBoardFile(dir, name) {
+  if (typeof name !== 'string' || !SAFE_QUEUED_BOARD_ID_RE.test(name) || basename(name) !== name) {
     return { eligible: false, safe: false, path: null, stat: null };
   }
   if (!dir) return { eligible: false, safe: true, path: null, stat: null };
@@ -49,7 +49,7 @@ function slugify(text) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
-  return s || 'job';
+  return s || 'board';
 }
 
 function unquoteYaml(raw) {
@@ -81,10 +81,10 @@ function parseBool(value) {
 
 function fallbackTitle(id) {
   const stem = String(id ?? '').replace(/\.md$/i, '').replace(/^\d{4}-\d{2}-\d{2}-/, '');
-  return stem ? stem.replace(/[-_]+/g, ' ') : String(id ?? 'Untitled job');
+  return stem ? stem.replace(/[-_]+/g, ' ') : String(id ?? 'Untitled board');
 }
 
-export function parseJobMarkdown(raw, { id = '', mtimeMs = 0, boardKinds = defaultBoardKinds } = {}) {
+export function parseQueuedBoardMarkdown(raw, { id = '', mtimeMs = 0, boardKinds = defaultBoardKinds } = {}) {
   const text = String(raw ?? '').replace(/^\uFEFF/, '');
   const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   const fields = {};
@@ -122,7 +122,7 @@ export function parseJobMarkdown(raw, { id = '', mtimeMs = 0, boardKinds = defau
   };
 }
 
-export function serializeJobMarkdown({ kind, title, why = '', from = '', by = '', date = '', researchKind = null, body = '' }) {
+export function serializeQueuedBoardMarkdown({ kind, title, why = '', from = '', by = '', date = '', researchKind = null, body = '' }) {
   const lines = [
     '---',
     `kind: ${quoteYaml(kind)}`,
@@ -176,12 +176,12 @@ export function createQueue({
       const parsed = JSON.parse(readFileSync(file, 'utf8'));
       if (!parsed || typeof parsed !== 'object') return empty();
       const order = Array.isArray(parsed.order)
-        ? [...new Set(parsed.order.filter((id) => typeof id === 'string' && SAFE_JOB_ID_RE.test(id)))]
+        ? [...new Set(parsed.order.filter((id) => typeof id === 'string' && SAFE_QUEUED_BOARD_ID_RE.test(id)))]
         : [];
       const pending = {};
       if (parsed.pending && typeof parsed.pending === 'object') {
         for (const [id, entry] of Object.entries(parsed.pending)) {
-          if (!SAFE_JOB_ID_RE.test(id) || !entry || typeof entry !== 'object') continue;
+          if (!SAFE_QUEUED_BOARD_ID_RE.test(id) || !entry || typeof entry !== 'object') continue;
           if (typeof entry.boardRef === 'string' && entry.boardRef.trim()) {
             const status = entry.status === 'sending' || entry.status === 'accepted' ? entry.status : 'created';
             pending[id] = {
@@ -217,14 +217,14 @@ export function createQueue({
     }
   }
 
-  function jobPath(room, id) {
-    if (typeof id !== 'string' || !SAFE_JOB_ID_RE.test(id) || basename(id) !== id) {
-      throw new Error('Invalid job identifier.');
+  function queuedBoardPath(room, id) {
+    if (typeof id !== 'string' || !SAFE_QUEUED_BOARD_ID_RE.test(id) || basename(id) !== id) {
+      throw new Error('Invalid queued board identifier.');
     }
     return join(queueDir(room), id);
   }
 
-  function readJobFiles(room) {
+  function readQueuedBoardFiles(room) {
     const dir = queueDir(room);
     if (!existsSync(dir)) return new Map();
     let entries;
@@ -233,68 +233,68 @@ export function createQueue({
     } catch {
       return new Map();
     }
-    const jobs = new Map();
+    const queuedBoards = new Map();
     for (const entry of entries) {
-      const check = checkJobFile(dir, entry.name);
+      const check = checkQueuedBoardFile(dir, entry.name);
       if (!check.eligible) continue;
       try {
         const raw = readFileSync(check.path, 'utf8');
-        const parsed = parseJobMarkdown(raw, { id: entry.name, mtimeMs: check.stat.mtimeMs, boardKinds });
-        jobs.set(entry.name, parsed);
+        const parsed = parseQueuedBoardMarkdown(raw, { id: entry.name, mtimeMs: check.stat.mtimeMs, boardKinds });
+        queuedBoards.set(entry.name, parsed);
       } catch {
         // Ignore transiently unreadable or removed files.
       }
     }
-    return jobs;
+    return queuedBoards;
   }
 
-  function listJobs(room) {
-    const files = readJobFiles(room);
+  function listQueuedBoards(room) {
+    const files = readQueuedBoardFiles(room);
     const state = readState(room);
     const starting = startingSetFor(room);
     const ordered = [];
     const seen = new Set();
     for (const id of state.order) {
-      const job = files.get(id);
-      if (!job || seen.has(id)) continue;
+      const queuedBoard = files.get(id);
+      if (!queuedBoard || seen.has(id)) continue;
       seen.add(id);
-      ordered.push(job);
+      ordered.push(queuedBoard);
     }
-    const remaining = [...files.values()].filter((job) => !seen.has(job.id));
+    const remaining = [...files.values()].filter((queuedBoard) => !seen.has(queuedBoard.id));
     remaining.sort((a, b) => {
       const da = a.date || (a.mtimeMs ? new Date(a.mtimeMs).toISOString().slice(0, 10) : '');
       const db = b.date || (b.mtimeMs ? new Date(b.mtimeMs).toISOString().slice(0, 10) : '');
       return da.localeCompare(db) || (a.mtimeMs - b.mtimeMs) || a.id.localeCompare(b.id);
     });
     const combined = [...ordered, ...remaining];
-    return combined.map((job) => ({
-      id: job.id,
-      kind: job.kind,
-      title: job.title,
-      why: job.why,
-      from: job.from,
-      by: job.by,
-      date: job.date,
-      researchKind: job.kind === 'research' ? job.researchKind : { deep: false, theoretical: false },
-      body: job.body,
-      pendingBoard: state.pending[job.id]?.boardRef ?? null,
-      pendingStatus: state.pending[job.id]?.status ?? null,
-      starting: starting.has(job.id),
+    return combined.map((queuedBoard) => ({
+      id: queuedBoard.id,
+      kind: queuedBoard.kind,
+      title: queuedBoard.title,
+      why: queuedBoard.why,
+      from: queuedBoard.from,
+      by: queuedBoard.by,
+      date: queuedBoard.date,
+      researchKind: queuedBoard.kind === 'research' ? queuedBoard.researchKind : { deep: false, theoretical: false },
+      body: queuedBoard.body,
+      pendingBoard: state.pending[queuedBoard.id]?.boardRef ?? null,
+      pendingStatus: state.pending[queuedBoard.id]?.status ?? null,
+      starting: starting.has(queuedBoard.id),
     }));
   }
 
   function getQueue(room) {
-    return { jobs: listJobs(room) };
+    return { queuedBoards: listQueuedBoards(room) };
   }
 
-  function validateJobInput(room, body) {
+  function validateQueuedBoardInput(room, body) {
     const kind = String(body?.kind ?? '').trim().toLowerCase();
     const roomType = boards?.roomType ? boards.roomType(room) : 'app';
     if (!boardKinds.BOARD_KINDS.includes(kind) || !boardKinds.canCreateKind(kind, roomType)) {
       throw new Error(`Board kind "${kind || 'unknown'}" cannot be created in this room.`);
     }
     const title = String(body?.title ?? '').trim();
-    if (!title) throw new Error('Enter a title for the job.');
+    if (!title) throw new Error('Enter a title for the queued board.');
     const text = String(body?.body ?? '').trim();
     if (!text) throw new Error(kind === 'workbench' ? 'Enter a worker instruction.' : 'Enter an opening message.');
     if (kind !== 'workbench' && text.startsWith('/')) {
@@ -308,12 +308,12 @@ export function createQueue({
     return { kind, title, why, from, researchKind, body: text };
   }
 
-  function createUniqueJobFile(room, fields) {
+  function createUniqueQueuedBoardFile(room, fields) {
     const dir = queueDir(room);
     mkdirSync(dir, { recursive: true });
     const date = fields.date || today();
     const base = `${date}-${slugify(fields.title)}`;
-    const content = serializeJobMarkdown({ ...fields, date });
+    const content = serializeQueuedBoardMarkdown({ ...fields, date });
     for (let n = 1; ; n++) {
       const id = n === 1 ? `${base}.md` : `${base}-${n}.md`;
       try {
@@ -330,8 +330,8 @@ export function createQueue({
     if (!req || typeof req !== 'object') throw new Error('Invalid queue request.');
     const action = req.action;
     if (action === 'add') {
-      const fields = validateJobInput(room, req);
-      const id = createUniqueJobFile(room, {
+      const fields = validateQueuedBoardInput(room, req);
+      const id = createUniqueQueuedBoardFile(room, {
         ...fields,
         by: String(req.by ?? '').trim() || 'User',
         date: today(),
@@ -341,12 +341,12 @@ export function createQueue({
       return { id, ...getQueue(room) };
     }
     if (action === 'edit') {
-      const full = jobPath(room, req.id);
-      if (startingSetFor(room).has(req.id)) throw new Error('This job is starting and cannot be edited right now.');
-      if (!existsSync(full)) throw new Error('Job not found.');
-      const existing = parseJobMarkdown(readFileSync(full, 'utf8'), { id: req.id, boardKinds });
-      const fields = validateJobInput(room, req);
-      const content = serializeJobMarkdown({
+      const full = queuedBoardPath(room, req.id);
+      if (startingSetFor(room).has(req.id)) throw new Error('This queued board is starting and cannot be edited right now.');
+      if (!existsSync(full)) throw new Error('Queued board not found.');
+      const existing = parseQueuedBoardMarkdown(readFileSync(full, 'utf8'), { id: req.id, boardKinds });
+      const fields = validateQueuedBoardInput(room, req);
+      const content = serializeQueuedBoardMarkdown({
         ...fields,
         by: existing.by || 'User',
         date: existing.date || today(),
@@ -356,9 +356,9 @@ export function createQueue({
       return getQueue(room);
     }
     if (action === 'drop') {
-      const full = jobPath(room, req.id);
-      if (startingSetFor(room).has(req.id)) throw new Error('This job is starting and cannot be dropped right now.');
-      if (!existsSync(full)) throw new Error('Job not found.');
+      const full = queuedBoardPath(room, req.id);
+      if (startingSetFor(room).has(req.id)) throw new Error('This queued board is starting and cannot be dropped right now.');
+      if (!existsSync(full)) throw new Error('Queued board not found.');
       unlinkSync(full);
       const state = readState(room);
       state.order = state.order.filter((id) => id !== req.id);
@@ -368,12 +368,12 @@ export function createQueue({
       return getQueue(room);
     }
     if (action === 'reorder') {
-      if (!Array.isArray(req.order)) throw new Error('Order must be a list of job IDs.');
-      const files = readJobFiles(room);
+      if (!Array.isArray(req.order)) throw new Error('Order must be a list of queued board IDs.');
+      const files = readQueuedBoardFiles(room);
       const seen = new Set();
       const nextOrder = [];
       for (const id of req.order) {
-        if (typeof id !== 'string' || !SAFE_JOB_ID_RE.test(id) || seen.has(id) || !files.has(id)) continue;
+        if (typeof id !== 'string' || !SAFE_QUEUED_BOARD_ID_RE.test(id) || seen.has(id) || !files.has(id)) continue;
         seen.add(id);
         nextOrder.push(id);
       }
@@ -384,24 +384,24 @@ export function createQueue({
       return getQueue(room);
     }
     if (action === 'start') {
-      return startJob(room, req.id, req.expectedBody, { forceResend: req.forceResend === true });
+      return startQueuedBoard(room, req.id, req.expectedBody, { forceResend: req.forceResend === true });
     }
     throw new Error('Unknown queue action.');
   }
 
-  function jobView(job, state, starting = false) {
+  function queuedBoardView(queuedBoard, state, starting = false) {
     return {
-      id: job.id,
-      kind: job.kind,
-      title: job.title,
-      why: job.why,
-      from: job.from,
-      by: job.by,
-      date: job.date,
-      researchKind: job.kind === 'research' ? job.researchKind : { deep: false, theoretical: false },
-      body: job.body,
-      pendingBoard: state.pending[job.id]?.boardRef ?? null,
-      pendingStatus: state.pending[job.id]?.status ?? null,
+      id: queuedBoard.id,
+      kind: queuedBoard.kind,
+      title: queuedBoard.title,
+      why: queuedBoard.why,
+      from: queuedBoard.from,
+      by: queuedBoard.by,
+      date: queuedBoard.date,
+      researchKind: queuedBoard.kind === 'research' ? queuedBoard.researchKind : { deep: false, theoretical: false },
+      body: queuedBoard.body,
+      pendingBoard: state.pending[queuedBoard.id]?.boardRef ?? null,
+      pendingStatus: state.pending[queuedBoard.id]?.status ?? null,
       starting,
     };
   }
@@ -414,7 +414,7 @@ export function createQueue({
     onChange(room);
   }
 
-  function clearJobAfterAcceptance(room, full, id) {
+  function clearQueuedBoardAfterAcceptance(room, full, id) {
     try { unlinkSync(full); } catch (err) { if (err.code !== 'ENOENT') throw err; }
     const stateAfter = readState(room);
     stateAfter.order = stateAfter.order.filter((item) => item !== id);
@@ -422,29 +422,29 @@ export function createQueue({
     writeState(room, stateAfter);
   }
 
-  async function startJob(room, id, expectedBody, { forceResend = false } = {}) {
-    const full = jobPath(room, id);
-    if (!existsSync(full)) throw new Error('Job not found.');
+  async function startQueuedBoard(room, id, expectedBody, { forceResend = false } = {}) {
+    const full = queuedBoardPath(room, id);
+    if (!existsSync(full)) throw new Error('Queued board not found.');
     const starting = startingSetFor(room);
-    if (starting.has(id)) throw new Error('This job is already starting.');
-    const job = parseJobMarkdown(readFileSync(full, 'utf8'), { id, boardKinds });
+    if (starting.has(id)) throw new Error('This queued board is already starting.');
+    const queuedBoard = parseQueuedBoardMarkdown(readFileSync(full, 'utf8'), { id, boardKinds });
     if (typeof expectedBody !== 'string') {
-      throw new Error('Confirm the exact text to send before starting this job.');
+      throw new Error('Confirm the exact text to send before starting this queued board.');
     }
     const stateBefore = readState(room);
-    if (job.body !== expectedBody) {
-      const updated = jobView(job, stateBefore, false);
-      const message = 'This job changed since you opened Start. Review the updated text below and confirm again.';
+    if (queuedBoard.body !== expectedBody) {
+      const updated = queuedBoardView(queuedBoard, stateBefore, false);
+      const message = 'This queued board changed since you opened Start. Review the updated text below and confirm again.';
       const err = new Error(message);
       err.status = 409;
-      err.payload = { changed: true, job: updated, error: message, ...getQueue(room) };
+      err.payload = { changed: true, queuedBoard: updated, error: message, ...getQueue(room) };
       throw err;
     }
     const pending = stateBefore.pending[id] ?? null;
 
     // If the board already recorded acceptance before a restart, clear the queue entry without resending.
     if (pending?.status === 'accepted') {
-      clearJobAfterAcceptance(room, full, id);
+      clearQueuedBoardAfterAcceptance(room, full, id);
       onChange(room);
       const url = boards?.boardUrlFor ? boards.boardUrlFor(room, pending.boardRef) : null;
       return { ok: true, boardRef: pending.boardRef, url, alreadyAccepted: true, ...getQueue(room) };
@@ -458,48 +458,48 @@ export function createQueue({
       err.payload = {
         ambiguous: true,
         boardRef: pending.boardRef,
-        job: jobView(job, stateBefore, false),
+        queuedBoard: queuedBoardView(queuedBoard, stateBefore, false),
         error: message,
         ...getQueue(room),
       };
       throw err;
     }
 
-    if (!job.body) {
-      throw new Error(job.kind === 'workbench' ? 'Job has no worker instruction to send.' : 'Job has no opening message to send.');
+    if (!queuedBoard.body) {
+      throw new Error(queuedBoard.kind === 'workbench' ? 'Queued board has no worker instruction to send.' : 'Queued board has no opening message to send.');
     }
-    if (job.kind !== 'workbench' && job.body.startsWith('/')) {
+    if (queuedBoard.kind !== 'workbench' && queuedBoard.body.startsWith('/')) {
       throw new Error('Opening message for a discussion board cannot start with /.');
     }
     if (!pending) {
       const roomType = boards?.roomType ? boards.roomType(room) : 'app';
-      if (!boardKinds.BOARD_KINDS.includes(job.kind) || !boardKinds.canCreateKind(job.kind, roomType)) {
-        throw new Error(`Board kind "${job.kind}" cannot be created in this room.`);
+      if (!boardKinds.BOARD_KINDS.includes(queuedBoard.kind) || !boardKinds.canCreateKind(queuedBoard.kind, roomType)) {
+        throw new Error(`Board kind "${queuedBoard.kind}" cannot be created in this room.`);
       }
     }
-    if (!boards?.startQueueJob) throw new Error('Starting queued jobs is unavailable in this room.');
+    if (!boards?.startQueuedBoard) throw new Error('Starting queued boards is unavailable in this room.');
 
     starting.add(id);
     onChange(room);
     try {
-      const result = await boards.startQueueJob(room, {
-        job,
+      const result = await boards.startQueuedBoard(room, {
+        queuedBoard,
         pendingBoardRef: pending?.boardRef ?? null,
         onBoardCreated(boardRef) {
-          setPendingStatus(room, id, boardRef, job.kind, 'created');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created');
         },
         onBeforeSend(boardRef) {
-          setPendingStatus(room, id, boardRef, job.kind, 'sending');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'sending');
         },
         onAccepted(boardRef) {
-          setPendingStatus(room, id, boardRef, job.kind, 'accepted');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'accepted');
         },
         onRefused(boardRef) {
-          setPendingStatus(room, id, boardRef, job.kind, 'created');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created');
         },
       });
-      // Delete the job file only once the board accepted the text.
-      clearJobAfterAcceptance(room, full, id);
+      // Delete the queued board file only once the board accepted the text.
+      clearQueuedBoardAfterAcceptance(room, full, id);
       return { ok: true, boardRef: result.boardRef, url: result.url ?? null, alreadyAccepted: !!result.alreadyAccepted, ...getQueue(room) };
     } finally {
       starting.delete(id);
@@ -578,10 +578,10 @@ export function createQueue({
     queueStateFile,
     readState,
     writeState,
-    listJobs,
+    listQueuedBoards,
     getQueue,
     saveQueue,
-    startJob,
+    startQueuedBoard,
     ensureWatcher,
     stopWatcher,
   };
