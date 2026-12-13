@@ -1813,7 +1813,7 @@ const workshop = workshopModule.createWorkshop({
   appendTranscript: roomModule.appendToTranscript,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
-  openBoard, refreshQuota,
+  openBoard, refreshQuota, readSchedule: (...args) => readSchedule(...args),
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),

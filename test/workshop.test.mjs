@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import * as defaultInstructions from '../src/instructions.mjs';
 import { appendToTranscript } from '../src/room.mjs';
+import { checkQuotaFloor } from '../src/usage.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
 
 function makeWorkshopFixture(initialFacts) {
@@ -958,4 +959,284 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
   assert.equal(switched.mergeCalls.length, 0);
   assert.match(readFileSync(switched.alphaLog, 'utf8'), /Implemented\./);
   assert.doesNotMatch(readFileSync(switched.betaLog, 'utf8'), /Implemented\./);
+});
+
+function quotaReading({ claude = { used5h: 20, usedWeek: 10 }, codex = { used5h: 20, usedWeek: 10 }, ageMs = 0 } = {}) {
+  const at = new Date(Date.now() - ageMs).toISOString();
+  return {
+    claude: {
+      ok: true,
+      updated_at: at,
+      parsed: {
+        current_session: { used_percent: claude.used5h },
+        current_week_all_models: { used_percent: claude.usedWeek },
+      },
+    },
+    codex: {
+      ok: true,
+      updated_at: at,
+      parsed: {
+        five_hour_limit: { used_percent: codex.used5h },
+        weekly_limit: { used_percent: codex.usedWeek },
+      },
+    },
+    last_update: at,
+  };
+}
+
+function makeQuotaGuardHarness({
+  quota = () => quotaReading(),
+  quotaFloor = 50,
+  workerProvider = 'codex',
+  agents = [{ name: 'A', provider: 'claude' }, { name: 'B', provider: 'codex' }],
+  disabledAgents = [],
+  holdLanePlace = false,
+  mergeReadiness = async () => ({ show: true, canMerge: false, catchUp: true, targetBranch: 'main', branchHead: '1111111111111111111111111111111111111111', behind: 1 }),
+} = {}) {
+  const notes = [];
+  const catchUpCalls = [];
+  const refreshQuotaCalls = [];
+  const workQueues = new Map();
+  let testPromptCalls = 0;
+  let currentFloor = quotaFloor;
+  let currentQuota = quota;
+
+  const workshop = createWorkshop({
+    boards: {
+      boardFacts: () => ({
+        kind: 'sprint',
+        roomType: 'app',
+        isDataAnalysis: false,
+        hasWorker: true,
+        allowsAutoDev: true,
+        started: true,
+        name: '2026-12-13-guard',
+        owner: '2026-12-13-guard',
+        label: '2026-12-13-guard',
+        enabledAgents: agents.filter((a) => !disabledAgents.includes(a.name)).length,
+      }),
+      markStarted: () => {},
+      hasBoard: () => true,
+      isWorkbenchBoard: () => false,
+      leftBehind: async () => '',
+      rollbackReport: async () => {},
+      saveWorkerProgress: () => {},
+    },
+    appendTranscript: appendToTranscript,
+    siblings: () => [],
+    ownerOf: () => '2026-12-13-guard',
+    originLabel: () => '2026-12-13-guard',
+    toScreen: () => {},
+    out: () => {},
+    red: (s) => s,
+    bold: (s) => s,
+    dim: (s) => s,
+    note: (_h, text, error = false) => { notes.push({ text, error }); },
+    showHeader: () => {},
+    workOf: (_shop, name) => {
+      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+      return workQueues.get(name);
+    },
+    persistWork: () => {},
+    firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
+    clock: () => '00:00',
+    log: () => {},
+    runRound: async () => {},
+    saveSettings: () => {},
+    openBoard: async () => false,
+    refreshQuota: async (_h, q) => { refreshQuotaCalls.push(q); },
+    readSchedule: () => ({ quotaFloor: currentFloor, tasks: [] }),
+    defaultInstructions,
+    defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
+    real: (p) => p,
+    git: async (_d, ...a) => (a[0] === 'rev-parse' ? '1111111111111111111111111111111111111111' : ''),
+    gitOk: async () => true,
+    labelledCommits: async () => [],
+    lanePlace: (_h, lane) => (holdLanePlace
+      ? new Promise(() => {})
+      : Promise.resolve({ top: '/repo', path: `/repo.workers/${lane}`, branch: `worker/${lane}`, lane })),
+    existingLanes: async () => [],
+    worktreeStatus: async () => ({ exists: true, ahead: 1, treeDirty: false }),
+    workerGitFacts: async () => ({}),
+    checkWorkerReport: () => [],
+    NOTES: '.worker-notes',
+    WORKER_BRANCH: 'worker/main',
+    plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
+    laneOf: () => '2026-12-13-guard',
+    refreshWorker: async () => ({}),
+    worktreeFingerprint: async () => '',
+    recordTested: async () => {},
+    checkMergeTreeClean: async () => ({ clean: true, tree: 'tree-clean', files: [], error: null }),
+    mergeReadiness,
+    catchUpWithBranch: async (_h, name) => {
+      catchUpCalls.push(name);
+      return { ok: true, targetBranch: 'main' };
+    },
+    mergeLane: async () => ({ ok: true }),
+  });
+
+  const handle = {
+    state: { transcript: [], disabledAgents: [...disabledAgents] },
+    room: { agents },
+    worker: { name: 'W', provider: workerProvider },
+    say: () => {},
+    screen: {},
+    testPrompt: () => { testPromptCalls++; },
+    usage: {
+      fetchQuota: async () => (typeof currentQuota === 'function' ? currentQuota() : currentQuota),
+      checkQuotaFloor,
+    },
+  };
+
+  return {
+    workshop,
+    handle,
+    notes,
+    catchUpCalls,
+    refreshQuotaCalls,
+    getTestPromptCalls: () => testPromptCalls,
+    setQuota: (q) => { currentQuota = q; },
+    setFloor: (f) => { currentFloor = f; },
+  };
+}
+
+test('workshop quota guard: cycle 1 runs below floor, cycle 2 pauses unsent, Restart sends once and re-checks cycle 2', async () => {
+  const belowFloor = () => quotaReading({ claude: { used5h: 68, usedWeek: 10 }, codex: { used5h: 10, usedWeek: 10 } });
+  const aboveFloor = () => quotaReading({ claude: { used5h: 20, usedWeek: 10 }, codex: { used5h: 10, usedWeek: 10 } });
+  const h = makeQuotaGuardHarness({ quota: belowFloor, quotaFloor: 50, holdLanePlace: true });
+
+  // Cycle 1: Start auto dev is the User's approval, so it sends even when claude is at 32% remaining (< 50% floor).
+  h.handle.state.transcript.push({
+    speaker: 'Summary',
+    outcome: 'agreed',
+    text: '**Agreed**\n- step 1\n\n**Next step**\n- Send to the Worker: "Cycle 1 task"\n\nOutcome: SEND',
+  });
+  h.workshop.startAutoDev(h.handle);
+  assert.equal(h.handle.autoDev.status, 'running');
+  assert.equal(h.handle.autoDev.cycle, 1);
+  assert.deepEqual(h.handle.autoDevSent, [0]);
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length, 1);
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks[0].text, 'Cycle 1 task');
+  assert.equal(h.getTestPromptCalls(), 0);
+
+  // Cycle 2: agreed SEND summary while claude is at 32% remaining -> pauses with reason, stays unsent.
+  const summary2Idx = h.handle.state.transcript.push({
+    speaker: 'Summary',
+    outcome: 'agreed',
+    text: '**Agreed**\n- step 2\n\n**Next step**\n- Send to the Worker: "Cycle 2 task"\n\nOutcome: SEND',
+  }) - 1;
+  await h.workshop.decide(h.handle, h.handle.autoDev, 'agreed');
+
+  assert.equal(h.handle.autoDev.status, 'paused');
+  assert.equal(
+    h.handle.autoDev.reason,
+    'quota guard: claude 5h has 32% remaining (below 50% floor); Restart auto dev sends this instruction now at any quota, and the check applies again before the following cycle',
+  );
+  assert.ok(!h.handle.autoDevSent.includes(summary2Idx), 'held summary must stay out of autoDevSent');
+  assert.ok(
+    !h.handle.state.transcript.some((m) => m.speaker === 'Auto dev' && m.text.includes('Cycle 2 task')),
+    'must not post an Auto dev sent notice for held summary',
+  );
+  assert.deepEqual(h.workshop.autoDevOffer(h.handle), { text: 'Cycle 2 task' });
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length, 1);
+  assert.equal(h.getTestPromptCalls(), 0);
+
+  // Restart auto dev sends the held instruction once at any quota (still below floor).
+  h.workshop.startAutoDev(h.handle);
+  assert.equal(h.handle.autoDev.status, 'running');
+  assert.equal(h.handle.autoDev.cycle, 1);
+  assert.ok(h.handle.autoDevSent.includes(summary2Idx));
+  assert.equal(
+    h.handle.state.transcript.filter((m) => m.speaker === 'Auto dev' && m.text.includes('Cycle 2 task')).length,
+    1,
+  );
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length, 2);
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks[1].text, 'Cycle 2 task');
+  // Calling startAutoDev again while running does not double-send.
+  h.workshop.startAutoDev(h.handle);
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length, 2);
+
+  // Following cycle after Restart: still below floor -> pauses again and stays unsent.
+  const summary3Idx = h.handle.state.transcript.push({
+    speaker: 'Summary',
+    outcome: 'agreed',
+    text: '**Agreed**\n- step 3\n\n**Next step**\n- Send to the Worker: "Cycle 3 task"\n\nOutcome: SEND',
+  }) - 1;
+  await h.workshop.decide(h.handle, h.handle.autoDev, 'agreed');
+  assert.equal(h.handle.autoDev.status, 'paused');
+  assert.match(h.handle.autoDev.reason, /^quota guard: claude 5h has 32% remaining \(below 50% floor\); Restart auto dev sends this instruction now at any quota/);
+  assert.ok(!h.handle.autoDevSent.includes(summary3Idx));
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length, 2);
+
+  // Hand-sent instructions remain unchecked even below the floor.
+  h.workshop.queueWork(h.handle, 'Manual task');
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length, 3);
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks[2].text, 'Manual task');
+
+  // Once quota recovers above the floor, a running cycle 2 proceeds.
+  h.setQuota(aboveFloor);
+  h.handle.autoDev.status = 'running';
+  await h.workshop.decide(h.handle, h.handle.autoDev, 'agreed');
+  assert.equal(h.handle.autoDev.status, 'running');
+  assert.ok(h.handle.autoDevSent.includes(summary3Idx));
+  assert.equal(h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length, 4);
+  assert.equal(h.getTestPromptCalls(), 0);
+});
+
+test('workshop quota guard: held catch-up pauses with Worker tab recovery and does not start', async () => {
+  // Worker is codex (below floor), room agents are claude (above floor) -> worker provider is checked too.
+  const h = makeQuotaGuardHarness({
+    quota: () => quotaReading({ claude: { used5h: 10, usedWeek: 10 }, codex: { used5h: 65, usedWeek: 10 } }),
+    quotaFloor: 50,
+    workerProvider: 'codex',
+    agents: [{ name: 'A', provider: 'claude' }, { name: 'B', provider: 'claude' }],
+  });
+  const run = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false, autoMerge: null };
+  h.handle.autoDev = run;
+
+  await h.workshop.finishAutoDev(h.handle, run);
+
+  assert.equal(h.catchUpCalls.length, 0, 'catch-up must not start when held by quota guard');
+  assert.equal(run.status, 'paused');
+  assert.equal(
+    run.reason,
+    'quota guard: codex 5h has 35% remaining (below 50% floor); catch up and merge from the Worker tab',
+  );
+  assert.equal(h.notes.at(-1).error, true);
+  assert.match(h.notes.at(-1).text, /catch up and merge from the Worker tab/);
+  assert.equal(h.getTestPromptCalls(), 0);
+});
+
+test('workshop quota guard: stale reading pauses cycle 2 and catch-up with its stale reason', async () => {
+  const stale = () => quotaReading({
+    claude: { used5h: 10, usedWeek: 10 },
+    codex: { used5h: 10, usedWeek: 10 },
+    ageMs: 20 * 60_000,
+  });
+
+  // 1. Stale reading before cycle 2 relay().
+  const h1 = makeQuotaGuardHarness({ quota: stale, quotaFloor: 50 });
+  const run1 = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false };
+  h1.handle.autoDev = run1;
+  const idx = h1.handle.state.transcript.push({
+    speaker: 'Summary',
+    outcome: 'agreed',
+    text: '**Agreed**\n- next\n\n**Next step**\n- Send to the Worker: "Stale check task"\n\nOutcome: SEND',
+  }) - 1;
+  await h1.workshop.decide(h1.handle, run1, 'agreed');
+
+  assert.equal(run1.status, 'paused');
+  assert.match(run1.reason, /^quota guard: \w+ quota reading is stale \(\d+m old, updated .+\); Restart auto dev sends this instruction now at any quota/);
+  assert.ok(!(h1.handle.autoDevSent ?? []).includes(idx));
+  assert.equal(h1.workshop.workerLane(h1.handle, '2026-12-13-guard').tasks.length, 0);
+
+  // 2. Stale reading before automatic catch-up.
+  const h2 = makeQuotaGuardHarness({ quota: stale, quotaFloor: 50 });
+  const run2 = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false, autoMerge: null };
+  h2.handle.autoDev = run2;
+  await h2.workshop.finishAutoDev(h2.handle, run2);
+
+  assert.equal(h2.catchUpCalls.length, 0);
+  assert.equal(run2.status, 'paused');
+  assert.match(run2.reason, /^quota guard: \w+ quota reading is stale \(\d+m old, updated .+\); catch up and merge from the Worker tab$/);
 });
