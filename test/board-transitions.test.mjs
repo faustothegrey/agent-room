@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,9 +12,9 @@ import { appendToTranscript } from '../src/room.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
 import { clock, pad, plural } from '../src/lanes.mjs';
 
-function makeBoardsHarness(t, { dataAnalysis = false } = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), 'board-transitions-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+function makeBoardsHarness(t, { dataAnalysis = false, cwd: existingCwd = null } = {}) {
+  const cwd = existingCwd ?? mkdtempSync(join(tmpdir(), 'board-transitions-'));
+  if (!existingCwd) t.after(() => rmSync(cwd, { recursive: true, force: true }));
   if (dataAnalysis) {
     writeFileSync(join(cwd, 'room.md'), '---\ntype: data-analysis\n---\n\nData room.\n');
   }
@@ -624,4 +624,108 @@ test('deleteBrainstorm and deleteResearch refuse deletion while linked in discus
   rmSync(qSprint);
   await boards.deleteResearch(ctx, `archive/${sprintName}`);
   assert.equal(existsSync(sprintDir), false);
+});
+
+test('restart retry via pendingBoardRef on an unopened board: header-only transcript gets first-session source briefing; recorded opening message does not repeat it', async (t) => {
+  const h1 = makeBoardsHarness(t);
+  const { cwd } = h1;
+  const srcName = '2026-12-10-restart-src';
+  const srcDir = join(cwd, 'brainstorms', srcName);
+  mkdirSync(join(srcDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(srcDir, 'transcripts', 'session-2026-12-10-0900.md'), '# Source\n');
+
+  const queuedBoard = {
+    id: '2026-12-13-restart-follow.md',
+    kind: 'sprint',
+    title: 'Restart follow-up',
+    from: `brainstorms/${srcName}`,
+    body: 'Build the restarted feature.',
+  };
+
+  // Attempt 1: creates the board folder, .continued-from, and a header-only transcript, then fails before sending.
+  let createdRef = null;
+  await assert.rejects(
+    () => h1.boards.startQueueBoard(h1.ctx, {
+      queuedBoard,
+      onBoardCreated: (ref) => { createdRef = ref; },
+      sendToBoard: async () => { throw new Error('server restarted before send'); },
+    }),
+    /server restarted before send/,
+  );
+  assert.ok(createdRef);
+  const newDir = join(cwd, createdRef);
+  const transcriptFiles = readdirSync(join(newDir, 'transcripts')).filter((f) => f.endsWith('.md'));
+  assert.equal(transcriptFiles.length, 1);
+
+  // Case A: Server restarted (fresh harness, board is NOT open in any context), transcript is still header-only.
+  const h2 = makeBoardsHarness(t, { cwd });
+  let retriedCtx = null;
+  await h2.boards.startQueueBoard(h2.ctx, {
+    queuedBoard,
+    pendingBoardRef: createdRef,
+    sendToBoard: async (targetCtx, qb, { onAccepted }) => {
+      retriedCtx = targetCtx;
+      // Mirrors handleMessage -> openBoard when logPath is null after resumeBoard.
+      await h2.boards.openBoard(targetCtx, qb.body);
+      onAccepted?.();
+    },
+  });
+  assert.equal(retriedCtx.board.continued, false);
+  assert.ok(retriedCtx.state.briefing.includes(srcDir), 'header-only retry after restart still gets source briefing');
+  assert.match(retriedCtx.state.briefing, /approved opening message governs/i);
+
+  // Case B: Opening message was already recorded on disk in transcripts/ (no checkpoint yet), then restarted & forced-resent.
+  appendFileSync(join(newDir, 'transcripts', transcriptFiles[0]), `**User**\n\n${queuedBoard.body}\n\n`);
+  const h3 = makeBoardsHarness(t, { cwd });
+  let forcedCtx = null;
+  await h3.boards.startQueueBoard(h3.ctx, {
+    queuedBoard,
+    pendingBoardRef: createdRef,
+    sendToBoard: async (targetCtx, qb, { onAccepted }) => {
+      forcedCtx = targetCtx;
+      await h3.boards.openBoard(targetCtx, qb.body);
+      onAccepted?.();
+    },
+  });
+  assert.equal(forcedCtx.board.continued, true);
+  assert.ok(!forcedCtx.state.briefing.includes(srcDir), 'forced resend after recorded message does not repeat source briefing');
+  assert.ok(!forcedCtx.state.briefing.includes('approved opening message governs'));
+});
+
+test('resolveSourceBoard rejects symlinked board directories pointing outside the room for resolution, briefing, and delete guard', (t) => {
+  const { cwd, ctx, notes, boards } = makeBoardsHarness(t);
+  const outside = mkdtempSync(join(tmpdir(), 'outside-room-source-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  mkdirSync(join(outside, 'transcripts'), { recursive: true });
+  writeFileSync(join(outside, 'transcripts', 'session-2026-12-10-0900.md'), '# Secret outside\n');
+  writeFileSync(join(outside, '.from-brainstorm'), 'brainstorm\n');
+
+  const name = '2026-12-10-symlink-escape';
+  mkdirSync(join(cwd, 'brainstorms'), { recursive: true });
+  mkdirSync(join(cwd, 'discussions'), { recursive: true });
+  symlinkSync(outside, join(cwd, 'brainstorms', name), 'dir');
+  symlinkSync(outside, join(cwd, 'discussions', name), 'dir');
+
+  assert.deepEqual(boards.resolveSourceBoard(cwd, `brainstorms/${name}`), { status: 'missing' });
+  assert.deepEqual(boards.resolveSourceBoard(cwd, `discussions/${name}`), { status: 'missing' });
+
+  // Briefing must not use the symlinked directory.
+  const destName = '2026-12-13-symlink-follow';
+  const destDir = join(cwd, 'discussions', destName);
+  mkdirSync(destDir, { recursive: true });
+  writeFileSync(join(destDir, '.continued-from'), `from: brainstorms/${name}\nstatus: verified\ntranscript: session-2026-12-10-0900.md\n`);
+  ctx.board = { name: destName, dir: destDir, title: 'Symlink follow', continued: false };
+  const text = boards.briefing(ctx);
+  assert.ok(!text.includes(outside));
+  assert.ok(!text.includes(name));
+
+  // Delete guard must not match the symlinked directory either.
+  writeQueued(cwd, '2026-12-13-symlink-q.md', {
+    kind: 'sprint',
+    title: 'Queued symlink ref',
+    from: `brainstorms/${name}`,
+    body: 'Do not match outside symlink.',
+  });
+  boards.deleteBrainstorm(ctx, `brainstorms/${name}`);
+  assert.ok(!notes.some((n) => /Queued symlink ref/.test(n.text)));
 });

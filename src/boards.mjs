@@ -2,9 +2,9 @@
 import * as defaultInstructions from './instructions.mjs';
 import * as defaultQueue from './queue.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 export function createBoards({
   boardKinds, checkpointsStore, workerFacts, queueModule = defaultQueue,
@@ -32,13 +32,25 @@ const {
   normalizeRoomType, boardKindFromState, hasWorker, canCreateKind, canConvert,
   isDefaultEmptyBoard, canCancelSingle, canMoveBoard,
 } = boardKinds;
-const isFromBrainstormDir = (dir) => !!dir && existsSync(join(dir, FROM_BRAINSTORM_MARKER));
 const isDirectoryPath = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
-const isFilePath = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
+const isRealDirectory = (p) => { try { const st = lstatSync(p); return !st.isSymbolicLink() && st.isDirectory(); } catch { return false; } };
+const isRealFile = (p) => { try { const st = lstatSync(p); return !st.isSymbolicLink() && st.isFile(); } catch { return false; } };
+const isWithinDir = (childReal, parentReal) => {
+  const rel = relative(parentReal, childReal);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+};
+const isFromBrainstormDir = (dir, realDir = null) => {
+  if (!dir) return false;
+  const marker = join(dir, FROM_BRAINSTORM_MARKER);
+  if (!isRealFile(marker)) return false;
+  if (!realDir) return true;
+  try { return isWithinDir(realpathSync(marker), realDir); } catch { return false; }
+};
 
 // Resolves a board reference (brainstorms/<name>, discussions/<name>, with or without archive/ or
 // deferred/) across active, archive/, and deferred/ within the same board kind. A brainstorms/...
 // ref also matches discussions/{,archive/,deferred/}<name> only when .from-brainstorm is present.
+// Rejects symlinks and verifies resolved paths stay inside the room's board folders.
 function resolveSourceBoard(root, ref, { transcript = null } = {}) {
   if (!root || typeof root !== 'string' || typeof ref !== 'string') return { status: 'missing' };
   const trimmed = ref.trim().replace(/\/+$/, '');
@@ -62,16 +74,34 @@ function resolveSourceBoard(root, ref, { transcript = null } = {}) {
       return { status: 'missing' };
     }
   }
+  let realRoomRoot;
+  try { realRoomRoot = realpathSync(root); } catch { return { status: 'missing' }; }
   const candidates = [];
   const collect = (parentKind, requireFromBrainstorm = false) => {
+    const parentPath = join(root, parentKind);
+    if (!isRealDirectory(parentPath)) return;
+    let realParent;
+    try { realParent = realpathSync(parentPath); } catch { return; }
+    if (!isWithinDir(realParent, realRoomRoot)) return;
     for (const sec of [null, ...SECTIONS]) {
-      const dir = join(root, parentKind, sec ?? '', name);
-      if (!isDirectoryPath(dir)) continue;
-      if (requireFromBrainstorm && !isFromBrainstormDir(dir)) continue;
+      if (sec) {
+        const secPath = join(parentPath, sec);
+        if (!isRealDirectory(secPath)) continue;
+        let realSec;
+        try { realSec = realpathSync(secPath); } catch { continue; }
+        if (!isWithinDir(realSec, realParent)) continue;
+      }
+      const dir = join(parentPath, sec ?? '', name);
+      if (!isRealDirectory(dir)) continue;
+      let realDir;
+      try { realDir = realpathSync(dir); } catch { continue; }
+      if (!isWithinDir(realDir, realParent)) continue;
+      if (requireFromBrainstorm && !isFromBrainstormDir(dir, realDir)) continue;
       const candidateRef = sec ? `${parentKind}/${sec}/${name}` : `${parentKind}/${name}`;
       candidates.push({
         ref: candidateRef,
         dir,
+        realDir,
         name,
         section: sec,
         rootDir: parentKind,
@@ -87,9 +117,14 @@ function resolveSourceBoard(root, ref, { transcript = null } = {}) {
   } else {
     collect('discussions', false);
   }
-  const filtered = transcript
-    ? candidates.filter((c) => isFilePath(join(c.dir, 'transcripts', transcript)))
-    : candidates;
+  const hasConfinedTranscript = (c) => {
+    const tDir = join(c.dir, 'transcripts');
+    const tFile = join(tDir, transcript);
+    if (!isRealDirectory(tDir) || !isRealFile(tFile)) return false;
+    try { return isWithinDir(realpathSync(tFile), c.realDir); } catch { return false; }
+  };
+  const filtered = (transcript ? candidates.filter(hasConfinedTranscript) : candidates)
+    .map(({ realDir: _realDir, ...rest }) => rest);
   if (filtered.length === 0) return { status: 'missing' };
   if (filtered.length === 1) return { status: 'found', ...filtered[0] };
   return { status: 'ambiguous', candidates: filtered };
@@ -97,7 +132,7 @@ function resolveSourceBoard(root, ref, { transcript = null } = {}) {
 
 function earliestTranscriptName(boardDir) {
   const tDir = join(boardDir, 'transcripts');
-  if (!isDirectoryPath(tDir)) return null;
+  if (!isRealDirectory(tDir)) return null;
   let entries;
   try { entries = readdirSync(tDir, { withFileTypes: true }); } catch { return null; }
   const files = entries
@@ -105,6 +140,27 @@ function earliestTranscriptName(boardDir) {
     .map((e) => e.name)
     .sort();
   return files[0] ?? null;
+}
+
+// Whether any transcript file in boardDir/transcripts/ contains a recorded message or turn
+// (beyond the session header and system italic lines written when openBoard creates the file).
+function hasRecordedTranscriptTurn(boardDir) {
+  const tDir = join(boardDir, 'transcripts');
+  if (!isRealDirectory(tDir)) return false;
+  let entries;
+  try { entries = readdirSync(tDir, { withFileTypes: true }); } catch { return true; }
+  const headerOrNotice = /^(?:#\s|Room:\s|Root:\s|_\(.+\)_$)/;
+  for (const e of entries) {
+    if (!e.isFile() || !e.name.endsWith('.md')) continue;
+    let text;
+    try { text = readFileSync(join(tDir, e.name), 'utf8'); } catch { return true; }
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (!headerOrNotice.test(line)) return true;
+    }
+  }
+  return false;
 }
 
 function formatContinuedFrom({ from, status, transcript = null }) {
@@ -150,7 +206,7 @@ function formatSourceContinuation(root, dir, { forWorker = false } = {}) {
   const resolved = resolveContinuedFrom(root, dir);
   if (!resolved || resolved.status !== 'found') return '';
   const extras = ['drawings', 'files']
-    .filter((sub) => isDirectoryPath(join(resolved.dir, sub)))
+    .filter((sub) => isRealDirectory(join(resolved.dir, sub)))
     .map((sub) => `${join(resolved.dir, sub)}/`);
   const pointers = [`${join(resolved.dir, 'transcripts')}/`, ...extras].join(', ');
   const subject = forWorker ? 'This workbench' : 'This board';
@@ -2303,8 +2359,13 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, onBoa
     } else {
       const { ctx: opened } = await openBoardInNewContext(ctx, pendingBoardRef);
       targetCtx = opened;
-      if (targetCtx.board && !targetCtx.logPath && !existsSync(join(targetCtx.board.dir, 'closing-statement.md')) && !readCheckpoint(targetCtx, keyOf(targetCtx))) {
-        targetCtx.board.continued = false;
+      if (targetCtx.board) {
+        const alreadyStarted = hasRecordedTranscriptTurn(targetCtx.board.dir);
+        if (alreadyStarted) {
+          targetCtx.board.continued = true;
+        } else if (!targetCtx.logPath && !existsSync(join(targetCtx.board.dir, 'closing-statement.md')) && !readCheckpoint(targetCtx, keyOf(targetCtx))) {
+          targetCtx.board.continued = false;
+        }
       }
     }
   } else {
