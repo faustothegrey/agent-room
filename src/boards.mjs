@@ -1,12 +1,13 @@
 // Board lifecycle and checkpoint persistence, bound to the current room code on Reload.
 import * as defaultInstructions from './instructions.mjs';
+import * as defaultQueue from './queue.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
 export function createBoards({
-  boardKinds, checkpointsStore, workerFacts,
+  boardKinds, checkpointsStore, workerFacts, queueModule = defaultQueue,
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule, siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker, laneOf, workerHold,
@@ -24,11 +25,179 @@ const DATED = /^\d{4}-\d{2}-\d{2}-/;
 // "brainstorms/<name>" in every section (a discussion's is its name). Turn into a discussion moves
 // an active brainstorm to discussions/.
 const BRAINSTORMS = 'brainstorms';
+const FROM_BRAINSTORM_MARKER = '.from-brainstorm';
+const CONTINUED_FROM_MARKER = '.continued-from';
 const {
   WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER,
   normalizeRoomType, boardKindFromState, hasWorker, canCreateKind, canConvert,
   isDefaultEmptyBoard, canCancelSingle, canMoveBoard,
 } = boardKinds;
+const isFromBrainstormDir = (dir) => !!dir && existsSync(join(dir, FROM_BRAINSTORM_MARKER));
+const isDirectoryPath = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+const isFilePath = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
+
+// Resolves a board reference (brainstorms/<name>, discussions/<name>, with or without archive/ or
+// deferred/) across active, archive/, and deferred/ within the same board kind. A brainstorms/...
+// ref also matches discussions/{,archive/,deferred/}<name> only when .from-brainstorm is present.
+function resolveSourceBoard(root, ref, { transcript = null } = {}) {
+  if (!root || typeof root !== 'string' || typeof ref !== 'string') return { status: 'missing' };
+  const trimmed = ref.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.includes('\\') || trimmed.includes('\0')) return { status: 'missing' };
+  const parts = trimmed.split('/');
+  let rootDir, section = null, name;
+  if (parts.length === 2) {
+    [rootDir, name] = parts;
+  } else if (parts.length === 3) {
+    [rootDir, section, name] = parts;
+    if (!SECTIONS.includes(section)) return { status: 'missing' };
+  } else {
+    return { status: 'missing' };
+  }
+  if (rootDir !== BRAINSTORMS && rootDir !== 'discussions') return { status: 'missing' };
+  if (!name || !DATED.test(name) || name === '.' || name === '..' || name.includes('..') || basename(name) !== name) {
+    return { status: 'missing' };
+  }
+  if (transcript !== null && transcript !== undefined) {
+    if (typeof transcript !== 'string' || !transcript || /[\\/\0]/.test(transcript) || transcript === '.' || transcript === '..' || basename(transcript) !== transcript) {
+      return { status: 'missing' };
+    }
+  }
+  const candidates = [];
+  const collect = (parentKind, requireFromBrainstorm = false) => {
+    for (const sec of [null, ...SECTIONS]) {
+      const dir = join(root, parentKind, sec ?? '', name);
+      if (!isDirectoryPath(dir)) continue;
+      if (requireFromBrainstorm && !isFromBrainstormDir(dir)) continue;
+      const candidateRef = sec ? `${parentKind}/${sec}/${name}` : `${parentKind}/${name}`;
+      candidates.push({
+        ref: candidateRef,
+        dir,
+        name,
+        section: sec,
+        rootDir: parentKind,
+        kind: boardKindAt(dir, parentKind),
+        key: parentKind === BRAINSTORMS ? `${BRAINSTORMS}/${name}` : name,
+        ...(requireFromBrainstorm && { fromBrainstorm: true }),
+      });
+    }
+  };
+  if (rootDir === BRAINSTORMS) {
+    collect(BRAINSTORMS, false);
+    collect('discussions', true);
+  } else {
+    collect('discussions', false);
+  }
+  const filtered = transcript
+    ? candidates.filter((c) => isFilePath(join(c.dir, 'transcripts', transcript)))
+    : candidates;
+  if (filtered.length === 0) return { status: 'missing' };
+  if (filtered.length === 1) return { status: 'found', ...filtered[0] };
+  return { status: 'ambiguous', candidates: filtered };
+}
+
+function earliestTranscriptName(boardDir) {
+  const tDir = join(boardDir, 'transcripts');
+  if (!isDirectoryPath(tDir)) return null;
+  let entries;
+  try { entries = readdirSync(tDir, { withFileTypes: true }); } catch { return null; }
+  const files = entries
+    .filter((e) => e.isFile() && e.name.endsWith('.md'))
+    .map((e) => e.name)
+    .sort();
+  return files[0] ?? null;
+}
+
+function formatContinuedFrom({ from, status, transcript = null }) {
+  const cleanFrom = String(from ?? '').replace(/[\r\n]+/g, ' ').trim();
+  const lines = [`from: ${cleanFrom}`, `status: ${status}`];
+  if (status === 'verified' && transcript) lines.push(`transcript: ${transcript}`);
+  return lines.join('\n') + '\n';
+}
+
+function readContinuedFrom(dir) {
+  if (!dir) return null;
+  const file = join(dir, CONTINUED_FROM_MARKER);
+  if (!existsSync(file)) return null;
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return null; }
+  const fields = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+    if (m) fields[m[1].toLowerCase()] = m[2].trim();
+  }
+  const from = fields.from ?? '';
+  if (!from) return null;
+  const rawStatus = (fields.status ?? 'verified').toLowerCase();
+  const status = rawStatus === 'verified' ? 'verified'
+    : rawStatus === 'ambiguous' ? 'ambiguous'
+    : rawStatus === 'missing' ? 'missing'
+    : 'unverified';
+  const transcript = fields.transcript || null;
+  return { from, status, transcript };
+}
+
+function resolveContinuedFrom(root, dir) {
+  const link = readContinuedFrom(dir);
+  if (!link) return null;
+  if (link.status !== 'verified') {
+    return { status: 'missing', from: link.from, unverified: true, reason: link.status };
+  }
+  const resolved = resolveSourceBoard(root, link.from, { transcript: link.transcript });
+  return { ...resolved, from: link.from, transcript: link.transcript };
+}
+
+function formatSourceContinuation(root, dir, { forWorker = false } = {}) {
+  const resolved = resolveContinuedFrom(root, dir);
+  if (!resolved || resolved.status !== 'found') return '';
+  const extras = ['drawings', 'files']
+    .filter((sub) => isDirectoryPath(join(resolved.dir, sub)))
+    .map((sub) => `${join(resolved.dir, sub)}/`);
+  const pointers = [`${join(resolved.dir, 'transcripts')}/`, ...extras].join(', ');
+  const subject = forWorker ? 'This workbench' : 'This board';
+  const authority = forWorker
+    ? "The User's approved worker instruction governs this workbench; if later discussion in the source board conflicts with it, surface the conflict before acting."
+    : "The User's approved opening message governs this board; if later discussion in the source board conflicts with it, surface the conflict before acting.";
+  const saved = checkpointsStore?.readCheckpoint ? checkpointsStore.readCheckpoint(root, resolved.key) : null;
+  const summary = checkpointSummary(saved);
+  const summaryBlock = !summary ? '' : `\n\nThe latest summary from the source board (${summary.outcome === 'agreed' ? `agreed, by ${summary.by}` : `**not agreed**: the last version, by ${summary.by}; treat its points as proposals`}):\n\n${summary.text}`;
+  return `${subject} continues from ${resolved.dir}. Read its transcripts${extras.length ? ' and attachments/drawings' : ''} in ${pointers} for prior context. ${authority}${summaryBlock}`;
+}
+
+function queueDeleteRefusal(root, targetDir, name) {
+  const queueDir = join(root, queueModule.QUEUE_REL_DIR);
+  if (!isDirectoryPath(queueDir)) return null;
+  let entries;
+  try { entries = readdirSync(queueDir, { withFileTypes: true }); } catch { return null; }
+  const blockers = [];
+  for (const entry of entries) {
+    const check = queueModule.checkQueuedBoardFile(queueDir, entry.name);
+    if (!check.eligible) continue;
+    let parsed;
+    try {
+      parsed = queueModule.parseQueuedBoardMarkdown(readFileSync(check.path, 'utf8'), { id: entry.name, boardKinds });
+    } catch { continue; }
+    if (!parsed.from) continue;
+    const res = resolveSourceBoard(root, parsed.from);
+    if (res.status === 'found' && res.dir === targetDir) {
+      blockers.push({ title: parsed.title, ambiguous: false });
+    } else if (res.status === 'ambiguous' && res.candidates.some((c) => c.dir === targetDir)) {
+      blockers.push({ title: parsed.title, ambiguous: true });
+    }
+  }
+  if (!blockers.length) return null;
+  const names = blockers.map((b) => `"${b.title}"`).join(', ');
+  const pluralBoard = blockers.length === 1 ? 'queued board' : 'queued boards';
+  const pluralThem = blockers.length === 1 ? 'it' : 'them';
+  const anyAmbiguous = blockers.some((b) => b.ambiguous);
+  const allAmbiguous = blockers.every((b) => b.ambiguous);
+  if (allAmbiguous) {
+    return `✗ ${name} matches an ambiguous source reference in ${pluralBoard} (${names}; multiple boards match the queued \`from:\` path): start or drop ${pluralThem} first, or archive ${name} instead. Nothing was deleted.`;
+  }
+  if (anyAmbiguous) {
+    return `✗ ${name} is linked by ${pluralBoard} in the queue (${names}, including an ambiguous \`from:\` reference matching multiple boards): start or drop ${pluralThem} first, or archive ${name} instead. Nothing was deleted.`;
+  }
+  return `✗ ${name} is linked by ${pluralBoard} in the queue (${names}): start or drop ${pluralThem} first, or archive ${name} instead. Nothing was deleted.`;
+}
 const isWorkbenchDir = (dir) => !!dir && existsSync(join(dir, WORKBENCH_MARKER));
 function isWorkbenchName(ctx, name) {
   if (!name || !DATED.test(name)) return false;
@@ -416,7 +585,7 @@ function createSessionFile(dir, text, now = new Date()) {
 // The first message of the session, before the agents see it: for a new discussion, a title from
 // Claude (no tools) and the folder named after it; then the transcript, holding everything said
 // so far. Returns false (the message is not sent) if the folder or transcript can't be created.
-async function openBoard(ctx, line, stagedFolder) {
+async function openBoard(ctx, line, stagedFolder, { continuedFrom = null } = {}) {
   const researchKind = ctx.state.researchKind;
   let movedFiles;
   const now = new Date();
@@ -456,6 +625,7 @@ async function openBoard(ctx, line, stagedFolder) {
         if (workbench) writeFileSync(join(dir, WORKBENCH_MARKER), 'workbench\n');
         if (research) writeFileSync(join(dir, RESEARCH_MARKER), researchMarker(researchKind));
         if (analysis) writeFileSync(join(dir, ANALYSIS_MARKER), 'analysis\n');
+        if (continuedFrom) writeFileSync(join(dir, CONTINUED_FROM_MARKER), formatContinuedFrom(continuedFrom));
         ctx.board = { name, dir, title: title ?? `${kindCap} — ${when(now)}`, continued: false };
         log(ctx, how);
       }
@@ -489,10 +659,12 @@ function briefing(ctx) {
   const s = continued ? ctx.freshSummary : null;
   const summary = !s ? '' : `\n\nThe latest summary from the previous session (${s.outcome === 'agreed' ? `agreed, by ${s.by}` : `**not agreed**: the last version, by ${s.by}; treat its points as proposals`}):\n\n${s.text}`;
   const roomContext = hasRoomFile(ctx.cwd) ? ` Read ${join(ctx.cwd, ROOM_FILE)} as context about this room.` : '';
+  const sourceContinuation = !continued ? formatSourceContinuation(ctx.cwd, dir, { forWorker: false }) : '';
+  const contBlock = sourceContinuation ? `\n\n${sourceContinuation}` : '';
   if (ctx.state.brainstorm) {
     const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/ (and queued boards for the room queue, per citizenship.md). `
       + `You may read the project in the room's root, ${ctx.cwd}.${roomContext}`;
-    if (!continued) return rules;
+    if (!continued) return rules + contBlock;
     // A fresh start with no summary: its saved transcripts are the record to read first.
     const transcripts = `${join(dir, 'transcripts')}/`;
     return `${rules} This session continues the brainstorm from an earlier one. ` + (s
@@ -515,7 +687,7 @@ function briefing(ctx) {
       return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there.${roomContext} Read its quest.md, learnings.md and transcripts/ folder.${summary}`;
     }
     const instr = ctx.instructions ?? defaultInstructions;
-    return instr.fill(instr.RESEARCH_BRIEFING, { dir, root: ctx.cwd }) + roomContext;
+    return instr.fill(instr.RESEARCH_BRIEFING, { dir, root: ctx.cwd }) + roomContext + contBlock;
   }
   if (ctx.state.analysis) {
     if (continued) {
@@ -537,7 +709,7 @@ function briefing(ctx) {
       return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext} Read its notes, drawings and transcripts/ folder.${summary}`;
     }
     const instr = ctx.instructions ?? defaultInstructions;
-    return instr.fill(instr.ANALYSIS_BRIEFING, { dir, root: ctx.cwd }) + roomContext;
+    return instr.fill(instr.ANALYSIS_BRIEFING, { dir, root: ctx.cwd }) + roomContext + contBlock;
   }
   if (continued) {
     if (ctx.board.fromResearch) {
@@ -552,7 +724,7 @@ function briefing(ctx) {
       + '(see "Where to start reading" in your rulebook); you can also read its notes and its transcripts/ folder.' + summary;
   }
   const instr = ctx.instructions ?? defaultInstructions;
-  return instr.fill(instr.BRIEFING, { dir, root: ctx.cwd }) + roomContext;
+  return instr.fill(instr.BRIEFING, { dir, root: ctx.cwd }) + roomContext + contBlock;
 }
 
 // ── Checkpoints ───────────────────────────────────────────────────────
@@ -1182,10 +1354,14 @@ async function convertBrainstormToNoWorker(ctx, ref, target) {
     return note(ctx, `✗ Couldn't move ${name} to discussions/: ${err.message}. Nothing was moved; the brainstorm's files and checkpoint are untouched.`, true);
   }
   const markerPath = join(dest, markerName);
+  const fromBrainstormPath = join(dest, FROM_BRAINSTORM_MARKER);
   try {
     writeFileSync(markerPath, markerContent);
+    writeFileSync(fromBrainstormPath, 'brainstorm\n');
   } catch (err) {
     try {
+      try { unlinkSync(markerPath); } catch {}
+      try { unlinkSync(fromBrainstormPath); } catch {}
       renameSync(dest, from);
       return note(ctx, `✗ Couldn't write ${markerName} in discussions/${name}: ${err.message}. Moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
     } catch (rbErr) {
@@ -1210,6 +1386,7 @@ async function convertBrainstormToNoWorker(ctx, ref, target) {
   } catch (err) {
     try {
       try { unlinkSync(markerPath); } catch {}
+      try { unlinkSync(fromBrainstormPath); } catch {}
       renameSync(dest, from);
       return note(ctx, `✗ Couldn't save the ${kindLabel} checkpoint for ${name}: ${err.message}. Removed ${markerName} and moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
     } catch (rbErr) {
@@ -1360,6 +1537,16 @@ async function convertBrainstorm(ctx, ref) {
   // mkdir claims the name (it fails if the folder exists by now); the rename then replaces that empty folder.
   try { mkdirSync(dest); } catch (err) { return note(ctx, `✗ ${name} can't become a sprint: ${err.code === 'EEXIST' ? `discussions/${name} already exists` : err.message}. Nothing was moved.`, true); }
   try { renameSync(from, dest); } catch (err) { try { rmdirSync(dest); } catch {} return note(ctx, `✗ Couldn't move ${name} to discussions/: ${err.message}`, true); }
+  try {
+    writeFileSync(join(dest, FROM_BRAINSTORM_MARKER), 'brainstorm\n');
+  } catch (err) {
+    try {
+      renameSync(dest, from);
+      return note(ctx, `✗ Couldn't write ${FROM_BRAINSTORM_MARKER} in discussions/${name}: ${err.message}. Moved the folder back to brainstorms/${name}; nothing was changed.`, true);
+    } catch (rbErr) {
+      return note(ctx, `✗ Couldn't write ${FROM_BRAINSTORM_MARKER} in discussions/${name}: ${err.message}. The folder was moved to discussions/${name} and moving it back failed (${rbErr.message}).`, true);
+    }
+  }
   const notice = `agent-room turned this brainstorm into a sprint. Its folder is now ${dest}: from now on the sprint rules of your rulebook apply (create, read and write this sprint's documents there), and the User can send work to the worker.`;
   const moveFile = (p) => (typeof p === 'string' && p.startsWith(from + sep) ? dest + p.slice(from.length) : p);
   const saved = readCheckpoint(ctx, ref);
@@ -1409,6 +1596,8 @@ function deleteBrainstorm(ctx, ref) {
   const dir = join(ctx.cwd, BRAINSTORMS, section ?? '', name);
   const fromRel = section ? `${BRAINSTORMS}/${section}/${name}` : `${BRAINSTORMS}/${name}`;
   if (siblings(ctx).some((c) => !c.stopped && isBrainstorm(c, name))) return note(ctx, `✗ ${name} is open: close it before deleting it. Nothing was deleted.`, true);
+  const queueBlock = queueDeleteRefusal(ctx.cwd, dir, name);
+  if (queueBlock) return note(ctx, queueBlock, true);
   try { rmSync(dir, { recursive: true }); } catch (err) { return note(ctx, `✗ Couldn't delete ${name}: ${err.message}`, true); }
   try { unlinkSync(checkpointFile(ctx, key)); } catch (err) { if (err.code !== 'ENOENT') note(ctx, `✗ Couldn't remove ${name}'s checkpoint: ${err.message}`, true); }
   checkpointsStore.clearCheckpointListCache();
@@ -1447,6 +1636,8 @@ async function deleteResearch(ctx, ref) {
     if (!closedBoards(ctx).includes(d.name) || siblings(ctx).some((c) => !c.stopped && isBoard(c, d.name))) {
       return `✗ ${d.name} is open: close it before deleting it. Nothing was deleted.`;
     }
+    const queueBlock = queueDeleteRefusal(ctx.cwd, dir, d.name);
+    if (queueBlock) return queueBlock;
     if (!noWorker) {
       const rollback = shop.rollbacks?.get(d.name);
       if (rollback && ['queued', 'running'].includes(rollback.status)) {
@@ -2112,6 +2303,9 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, onBoa
     } else {
       const { ctx: opened } = await openBoardInNewContext(ctx, pendingBoardRef);
       targetCtx = opened;
+      if (targetCtx.board && !targetCtx.logPath && !existsSync(join(targetCtx.board.dir, 'closing-statement.md')) && !readCheckpoint(targetCtx, keyOf(targetCtx))) {
+        targetCtx.board.continued = false;
+      }
     }
   } else {
     if (!ctx.hub?.addRoom) throw new Error('Starting queued boards requires multi-board room support.');
@@ -2126,11 +2320,19 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, onBoa
       } else if (queuedBoard.kind === 'analysis') {
         if (!targetCtx.state.analysis) await newAnalysis(targetCtx);
       }
+      const fromRef = typeof queuedBoard.from === 'string' ? queuedBoard.from.trim() : '';
+      let continuedFrom = null;
+      if (fromRef) {
+        const resolved = resolveSourceBoard(ctx.cwd, fromRef);
+        continuedFrom = resolved.status === 'found'
+          ? { from: fromRef, status: 'verified', transcript: earliestTranscriptName(resolved.dir) }
+          : { from: fromRef, status: resolved.status, transcript: null };
+      }
       const prevSuggest = targetCtx.suggestTitle;
       if (queuedBoard.title) targetCtx.suggestTitle = async () => ({ title: queuedBoard.title });
       let opened;
       try {
-        opened = await openBoard(targetCtx, queuedBoard.body);
+        opened = await openBoard(targetCtx, queuedBoard.body, undefined, { continuedFrom });
       } finally {
         targetCtx.suggestTitle = prevSuggest;
       }
@@ -2204,6 +2406,7 @@ const workshopBoards = {
       hasWorker: hasWorker(kind),
       allowsAutoDev: boardKinds.allowsAutoDev(kind),
       started: !!ctx.logPath,
+      continued: !!ctx.board?.continued,
       name,
       dir: ctx.board?.dir ?? null,
       logPath: ctx.logPath ?? null,
@@ -2225,6 +2428,9 @@ const workshopBoards = {
   isWorkbenchBoard(dir) {
     return !!dir && boardKindAt(dir) === 'workbench';
   },
+  workerSourceContext(root, dir) {
+    return formatSourceContinuation(root, dir, { forWorker: true });
+  },
   leftBehind: (ctx, label, record, opts) => leftBehind(ctx, label, record, opts),
   rollbackReport: (ctx, rollback, entry, seat) => rollbackReport(ctx, rollback, entry, seat),
   saveWorkerProgress(ctx, { worker, detached, leftUsages }) {
@@ -2233,5 +2439,5 @@ const workshopBoards = {
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
 }
