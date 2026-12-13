@@ -61,7 +61,7 @@ function makeFixture(t, overrides = {}) {
 test('scheduler: stores tasks, lists boards from Boards interface, and rejects unschedulable workbench refs via board-kinds', (t) => {
   const { room, scheduler, getChanges } = makeFixture(t);
   const initial = scheduler.getSchedule(room);
-  assert.equal(initial.quotaFloor, 50);
+  assert.equal(initial.quotaFloor, 20);
   assert.deepEqual(initial.boards, [{ ref: '2026-11-20-study', name: '2026-11-20-study', title: 'Study', section: null }]);
   assert.deepEqual(initial.tasks, []);
 

@@ -8,7 +8,7 @@ import * as defaultBoardKinds from './board-kinds.mjs';
 
 export const SCHEDULE_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEDULE_EVERY_MS = 15_000;
-const DEFAULT_QUOTA_FLOOR = 50;
+const DEFAULT_QUOTA_FLOOR = 20;
 
 const pad = (n) => String(n).padStart(2, '0');
 const day = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
