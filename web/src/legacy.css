@@ -425,6 +425,10 @@ button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 
 .sched-disc { font-weight: 600; font-size: .86rem; }
 .sched-actions { margin-left: auto; display: flex; gap: .35rem; }
 .sched-prompt { font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: .3rem 0; padding: .35rem .5rem; border-left: 2px solid var(--line); }
+.sched-last-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .3rem; }
+.sched-last-row .sched-last { margin-top: 0; }
+.sched-board-link { font-size: .76rem; padding: .15rem .5rem; }
+.sched-board-ref { font-size: .76rem; color: var(--dim); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .sched-last { font-size: .76rem; color: var(--dim); margin-top: .3rem; }
 .sched-last.ok { color: light-dark(#15803d, #86efac); }
 .sched-last.warn { color: light-dark(#b45309, #fcd34d); }

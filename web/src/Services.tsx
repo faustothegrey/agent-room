@@ -24,10 +24,10 @@ export function formatQueuedScheduleState(item: ScheduledQueuedBoard): { text: s
   const r = item.lastRun;
   if (r) {
     const at = r.at ? longDate(r.at) : '';
-    if (r.status === 'ran') return { text: 'Finished: ' + at + (r.board ? ' · ' + r.board : ''), cls: 'ok' };
-    if (r.status === 'stopped') return { text: 'Stopped by the quota guard: ' + at + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'warn' };
-    if (r.status === 'skipped') return { text: 'Skipped: ' + at + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'warn' };
-    return { text: 'Failed: ' + at + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'err' };
+    if (r.status === 'ran') return { text: 'Scheduled run completed' + (at ? ' · ' + at : ''), cls: 'ok' };
+    if (r.status === 'stopped') return { text: 'Scheduled run stopped by the quota guard' + (r.reason ? ': ' + r.reason : '') + (at ? ' · ' + at : ''), cls: 'warn' };
+    if (r.status === 'skipped') return { text: 'Scheduled run skipped' + (r.reason ? ': ' + r.reason : '') + (at ? ' · ' + at : ''), cls: 'warn' };
+    return { text: 'Scheduled run failed' + (r.reason ? ': ' + r.reason : '') + (at ? ' · ' + at : ''), cls: 'err' };
   }
   return { text: 'Scheduled · starts at or after ' + longDate(item.startAt), cls: '' };
 }
@@ -43,9 +43,10 @@ export function formatScheduleRun(task: ScheduleTask): { text: string; cls: stri
   return { text: 'Last run: ' + at + ' · failed' + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'err' };
 }
 type SchedulePost = (path: '__schedule', body: ScheduleRequest) => Promise<Response>;
+type ScheduleBoardTarget = { path: string; open: () => void };
 // The Schedule page: quota floor, research tasks, and last-run results. reload changes when the
 // room sends a schedule event while it is shown.
-export function SchedulePanel({ open, reload, post }: { open: boolean; reload: number; post: SchedulePost }) {
+export function SchedulePanel({ open, reload, post, resolveBoard }: { open: boolean; reload: number; post: SchedulePost; resolveBoard?: (boardRef: string) => ScheduleBoardTarget | null }) {
   const [data, setData] = useState<ScheduleData | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ text: string; error: boolean }>({ text: '', error: false });
@@ -105,10 +106,12 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
           item.state === 'done' || item.state === 'stopped' || item.state === 'failed'
           || ['ran', 'stopped', 'failed', 'skipped'].includes(item.lastRun?.status ?? '')
         );
+        const boardRef = item.lastRun?.board?.trim() || null;
+        const resolvedBoard = boardRef ? resolveBoard?.(boardRef) ?? null : null;
         return <div className="sched-card sched-queued-card" key={item.id}>
           <div className="sched-head">
             <span className="sched-time">from {longDate(item.startAt)}</span>
-            <span className="sched-disc">{QUEUED_KIND_ICON[item.approved.kind] ?? '🏃'} {item.title}{item.lastRun?.board ? ' · ' + item.lastRun.board : ''}</span>
+            <span className="sched-disc">{QUEUED_KIND_ICON[item.approved.kind] ?? '🏃'} {item.title}</span>
             {rKind && <span className="research-kind-badge">{rKind}</span>}
             <span className="sched-actions">
               <button
@@ -123,7 +126,12 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
           {item.delegated && <div className="settings-hint">Scheduled by agreement on {item.delegated.boardTitle || item.delegated.board}</div>}
           {item.approved.from && <div className="settings-hint">From: {item.approved.from}</div>}
           <div className="sched-prompt">{item.approved.body}</div>
-          <div className={'sched-last' + (st.cls ? ' ' + st.cls : '')}>{st.text}</div>
+          <div className="sched-last-row">
+            <div className={'sched-last' + (st.cls ? ' ' + st.cls : '')}>{st.text}</div>
+            {boardRef && (resolvedBoard
+              ? <button type="button" className="sched-board-link" title={resolvedBoard.path} onClick={resolvedBoard.open}>See board's current state</button>
+              : <span className="sched-board-ref">{boardRef}</span>)}
+          </div>
         </div>;
       })}
     </section>}
