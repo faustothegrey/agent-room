@@ -361,3 +361,37 @@ it('ignores a superseded start-of-run health response that resolves after a fini
   expect(btn.disabled).toBe(false);
   expect(report.textContent).toContain('CLAUDE · Browser use: passed · ');
 });
+
+it('shows scheduled queued boards in Schedule with state, reason, and Cancel', async () => {
+  let queued = [
+    {
+      id: '2026-12-13-wb.md',
+      title: 'Fix typo',
+      startAt: '2026-12-13T21:00:00Z',
+      approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-alpha', body: 'Fix the README typo.' },
+      state: 'waiting',
+      reason: 'codex 5h has 10% remaining (below 20% floor)',
+      running: false,
+      lastRun: null,
+    },
+  ];
+  answer = (url, body) => {
+    if (url === '__schedule') {
+      if (body?.action === 'cancelQueued') queued = queued.filter((q) => q.id !== body.queueId);
+      return ok({ quotaFloor: 20, tasks: [], queued });
+    }
+    return ok([]);
+  };
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+  expect(await within(panel()).findByText('Scheduled queued boards (1)')).toBeTruthy();
+  const card = panel().querySelector('.sched-queued-card') as HTMLElement;
+  expect(card.textContent).toContain('Fix typo');
+  expect(card.textContent).toContain('From: discussions/2026-12-12-alpha');
+  expect(card.textContent).toContain('Fix the README typo.');
+  expect(card.textContent).toContain('Waiting · codex 5h has 10% remaining (below 20% floor)');
+
+  await user.click(within(card).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(bodies('__schedule')).toEqual([{ action: 'cancelQueued', queueId: '2026-12-13-wb.md' }]));
+  await waitFor(() => expect(panel().querySelector('.sched-queued-card')).toBeNull());
+});

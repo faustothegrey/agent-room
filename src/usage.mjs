@@ -31,19 +31,19 @@ export function parseMeterTime(text) {
 export function checkQuotaFloor(quota, providers, floor = 20, { now = Date.now(), maxAgeMs = QUOTA_STALE_MS } = {}) {
   const unique = [...new Set(providers)].filter(Boolean);
   if (!unique.length) return { ok: true };
-  if (!quota || typeof quota !== 'object') return { ok: false, reason: 'quota meter reading is missing' };
+  if (!quota || typeof quota !== 'object') return { ok: false, needsRefresh: true, reason: 'quota meter reading is missing' };
   for (const p of unique) {
     const measured = quota?.[p === 'agy' ? 'antigravity' : p]?.updated_at;
     const measuredMs = parseMeterTime(measured);
-    if (measuredMs === null) return { ok: false, reason: `${p} quota timestamp is missing or unreadable` };
+    if (measuredMs === null) return { ok: false, needsRefresh: true, reason: `${p} quota timestamp is missing or unreadable` };
     const ageMs = now - measuredMs;
-    if (ageMs > maxAgeMs) return { ok: false, reason: `${p} quota reading is stale (${Math.round(ageMs / 60_000)}m old, updated ${measured})` };
+    if (ageMs > maxAgeMs) return { ok: false, needsRefresh: true, reason: `${p} quota reading is stale (${Math.round(ageMs / 60_000)}m old, updated ${measured})` };
     const gauges = quotaGauges(quota, [p]);
     const has5h = gauges.some((g) => g.label === '5h');
     const hasWeek = gauges.some((g) => g.label === 'week');
     if (!has5h || !hasWeek) {
       const missing = [!has5h && '5h', !hasWeek && 'weekly'].filter(Boolean).join(' and ');
-      return { ok: false, reason: `${p} ${missing} quota reading is missing` };
+      return { ok: false, needsRefresh: true, reason: `${p} ${missing} quota reading is missing` };
     }
     const block = quota[p === 'agy' ? 'antigravity' : p];
     const readings = p === 'agy' && block?.parsed?.groups
@@ -55,7 +55,7 @@ export function checkQuotaFloor(quota, providers, floor = 20, { now = Date.now()
     for (const { label, window } of readings) {
       if (!window) continue;
       const reset = quotaResetTime(window, measuredMs);
-      if (reset !== null && reset > measuredMs && reset <= now) return { ok: false, reason: `${label} quota reset since its reading; a new reading is required` };
+      if (reset !== null && reset > measuredMs && reset <= now) return { ok: false, needsRefresh: true, reason: `${label} quota reset since its reading; a new reading is required` };
     }
     for (const g of gauges) {
       const remaining = 100 - g.used;

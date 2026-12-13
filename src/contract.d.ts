@@ -152,10 +152,24 @@ export interface NoteSaved { id: string; title?: string; savedAt: string }
 // { action, … } (floor, toggle, delete, add, edit) answers with the new schedule.
 export interface ScheduleRun { at?: string | null; status: 'ran' | 'skipped' | 'stopped' | 'failed' | string; reason?: string | null; board?: string }
 export interface ScheduleTask { id: string; kind: 'research' | 'recurring'; title?: string | null; board?: string | null; date?: string; time: string; prompt: string; enabled: boolean; researchKind?: ResearchKind; running?: boolean; lastRun?: ScheduleRun | null }
-export interface ScheduleData { quotaFloor?: number; tasks: ScheduleTask[] }
+export type QueuedScheduleState = 'scheduled' | 'waiting' | 'running' | 'needs-reapproval' | 'needs-review' | 'done' | 'stopped' | 'failed';
+export interface ScheduledQueuedApproved { kind: BoardKind; researchKind: ResearchKind; from: string; body: string }
+export interface ScheduledQueuedBoard {
+  id: string;
+  title: string;
+  startAt: string;
+  approved: ScheduledQueuedApproved;
+  state: QueuedScheduleState;
+  reason: string | null;
+  running: boolean;
+  lastRun: ScheduleRun | null;
+}
+export interface ScheduleData { quotaFloor?: number; tasks: ScheduleTask[]; queued?: ScheduledQueuedBoard[] }
 export type ScheduleRequest = { action: 'floor'; quotaFloor: number } | { action: 'toggle'; id: string; enabled: boolean } | { action: 'delete'; id: string }
   // researchKind: the kind the task's board is created with (missing: Feasibility); kept as it was once the task has a board.
-  | ({ action: 'add' } | { action: 'edit'; id: string }) & { researchKind?: ResearchKind } & ({ kind: 'research'; title: string; date: string; time: string; prompt: string } | { kind: 'recurring'; title: string; time: string; prompt: string; enabled: boolean });
+  | ({ action: 'add' } | { action: 'edit'; id: string }) & { researchKind?: ResearchKind } & ({ kind: 'research'; title: string; date: string; time: string; prompt: string } | { kind: 'recurring'; title: string; time: string; prompt: string; enabled: boolean })
+  | { action: 'scheduleQueue'; queueId: string; title?: string; date?: string; time?: string; startAt?: string; approved: ScheduledQueuedApproved }
+  | { action: 'cancelQueued'; queueId: string };
 // GET/POST __queue (Boards board queue): room-local Markdown queued boards in discussions/queue/ with order and pending launch state.
 export type QueuePendingStatus = 'created' | 'sending' | 'accepted';
 export interface QueuedBoard {
@@ -172,6 +186,7 @@ export interface QueuedBoard {
   pendingBoard: string | null;
   pendingStatus: QueuePendingStatus | null;
   starting: boolean;
+  schedule?: ScheduledQueuedBoard | null;
 }
 export interface QueueData { queuedBoards: QueuedBoard[] }
 export type QueueRequest =

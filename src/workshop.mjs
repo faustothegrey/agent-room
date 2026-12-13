@@ -825,7 +825,7 @@ async function retryWork(ctx, id, settings = null) {
 }
 
 const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
-async function sendWorkbenchInstruction(ctx, text, staged, { strict = false } = {}) {
+async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onDone = null } = {}) {
   const blocked = () => ctx.stopped ? 'This room is ending'
     : ctx.board && shopOf(ctx).closing?.has(ctx.board.name) ? 'This workbench is closing'
     : ctx.screen.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0] : null;
@@ -850,7 +850,7 @@ async function sendWorkbenchInstruction(ctx, text, staged, { strict = false } = 
     try { text = staged.placeIn(join(ctx.board.dir, 'files')); }
     catch (err) { return refuse(`Couldn't save the attachments: ${err.message}`); }
   }
-  queueWork(ctx, text);
+  queueWork(ctx, text, null, null, null, { onDone });
 }
 function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, onDone = null } = {}) {
   const f = boards.boardFacts(ctx);

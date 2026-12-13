@@ -457,3 +457,67 @@ it('renders unavailable queue source boards as muted non-clickable text without 
   expect(fetchSpy.mock.calls.some(([url]) => url === '__say')).toBe(false);
   expect(screen.queryByText('Missing body')).toBeNull();
 });
+
+it('opens Schedule start… with full preview and default now date/time, saves the appointment, and shows time and state on the row', async () => {
+  const schedulePosts: Record<string, unknown>[] = [];
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '__schedule' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+      schedulePosts.push(body);
+      const saved = {
+        id: String(body.queueId),
+        title: String(body.title ?? ''),
+        startAt: new Date(`${body.date}T${body.time}:00`).toISOString(),
+        approved: body.approved,
+        state: 'scheduled',
+        reason: null,
+        running: false,
+        lastRun: null,
+      };
+      return { ok: true, status: 200, json: async () => ({ quotaFloor: 20, tasks: [], queued: [saved] }), text: async () => '' } as Response;
+    }
+    return baseFetch(url, init);
+  });
+
+  setup();
+  const user = userEvent.setup();
+  await screen.findByText('Second research');
+
+  const menu = screen.getByLabelText('Queue actions for Second research').closest('details')!;
+  await user.click(within(menu).getByText('⋯'));
+  await user.click(within(menu).getByRole('button', { name: 'Schedule start…' }));
+
+  const dialog = screen.getByRole('dialog', { name: 'Schedule start for Second research' });
+  expect(dialog.textContent).toContain('Research board');
+  expect(dialog.textContent).toContain('Deep');
+  expect(dialog.textContent).toContain('From: discussions/2026-12-12-alpha');
+  expect(dialog.textContent).toContain('Second exact prompt');
+  const dateInput = within(dialog).getByLabelText('Date (local)') as HTMLInputElement;
+  const timeInput = within(dialog).getByLabelText('Time (local)') as HTMLInputElement;
+  expect(dateInput.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(timeInput.value).toMatch(/^\d{2}:\d{2}$/);
+
+  await user.clear(dateInput);
+  await user.type(dateInput, '2026-12-20');
+  await user.clear(timeInput);
+  await user.type(timeInput, '04:30');
+  await user.click(within(dialog).getByRole('button', { name: 'Schedule start' }));
+
+  await waitFor(() => expect(schedulePosts.length).toBe(1));
+  expect(schedulePosts[0]).toEqual({
+    action: 'scheduleQueue',
+    queueId: 'b.md',
+    title: 'Second research',
+    date: '2026-12-20',
+    time: '04:30',
+    approved: {
+      kind: 'research',
+      researchKind: { deep: true, theoretical: false },
+      from: 'discussions/2026-12-12-alpha',
+      body: 'Second exact prompt',
+    },
+  });
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Schedule start for Second research' })).toBeNull());
+  expect(await screen.findByText(/⏰ .* · Scheduled/)).toBeTruthy();
+});

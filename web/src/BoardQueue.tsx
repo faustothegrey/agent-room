@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { BoardKind, ContinuedFromInfo, QueueData, QueuedBoard, QueueRequest, QueueStartReply, ResearchKind } from '../../src/contract.d.ts';
+import type { BoardKind, ContinuedFromInfo, QueueData, QueuedBoard, QueueRequest, QueueStartReply, ResearchKind, ScheduleData, ScheduledQueuedBoard, ScheduleRequest } from '../../src/contract.d.ts';
 
 const KIND_ICON: Record<BoardKind, string> = {
   sprint: '🏃',
@@ -33,6 +33,29 @@ function tooltipFor(queuedBoard: QueuedBoard): string {
   return parts.join('\n\n') || queuedBoard.title;
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0');
+function localDateInput(d = new Date()): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function localTimeInput(d = new Date()): string {
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function formatScheduleStart(iso: string): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return iso;
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+function scheduleStateLabel(sched: ScheduledQueuedBoard): { label: string; cls: string } {
+  if (sched.running || sched.state === 'running') return { label: 'Running', cls: 'warn' };
+  if (sched.state === 'waiting') return { label: 'Waiting', cls: 'warn' };
+  if (sched.state === 'needs-reapproval') return { label: 'Needs re-approval', cls: 'warn' };
+  if (sched.state === 'needs-review') return { label: 'Needs review', cls: 'warn' };
+  if (sched.state === 'failed') return { label: 'Failed', cls: 'err' };
+  if (sched.state === 'stopped') return { label: 'Stopped', cls: 'warn' };
+  if (sched.state === 'done') return { label: 'Finished', cls: 'ok' };
+  return { label: 'Scheduled', cls: '' };
+}
+
 type FormState = {
   mode: 'add' | 'edit';
   id?: string;
@@ -55,7 +78,7 @@ export interface BoardQueueProps {
   rowMenu: string | null;
   setRowMenu: (key: string | null) => void;
   onOpenRowMenu: (key: string) => void;
-  post: (path: '__queue', body: QueueRequest) => Promise<Response>;
+  post: (path: '__queue' | '__schedule', body: QueueRequest | ScheduleRequest) => Promise<Response>;
   onQueueChange: (queuedBoards: QueuedBoard[]) => void;
   onStarted?: (url: string | null) => void;
   boardUrlFor?: (boardRef: string) => string | null;
@@ -88,8 +111,11 @@ export function BoardQueue({
   const [formBusy, setFormBusy] = useState(false);
   const [startTarget, setStartTarget] = useState<{ queuedBoard: QueuedBoard; changed?: boolean; ambiguous?: boolean; error: string | null } | null>(null);
   const [startBusy, setStartBusy] = useState(false);
+  const [scheduleTarget, setScheduleTarget] = useState<{ queuedBoard: QueuedBoard; date: string; time: string; error: string | null } | null>(null);
+  const [scheduleBusy, setScheduleBusy] = useState(false);
   const formDialogRef = useRef<HTMLDialogElement>(null);
   const startDialogRef = useRef<HTMLDialogElement>(null);
+  const scheduleDialogRef = useRef<HTMLDialogElement>(null);
 
   useLayoutEffect(() => {
     const el = formDialogRef.current;
@@ -106,6 +132,14 @@ export function BoardQueue({
       else el.setAttribute('open', '');
     }
   }, [!!startTarget]);
+
+  useLayoutEffect(() => {
+    const el = scheduleDialogRef.current;
+    if (scheduleTarget && el && !el.open) {
+      if (typeof el.showModal === 'function') el.showModal();
+      else el.setAttribute('open', '');
+    }
+  }, [!!scheduleTarget]);
 
   const toggleExpand = (id: string) => {
     setExpanded((prev) => {
@@ -224,6 +258,59 @@ export function BoardQueue({
       if (Array.isArray(data?.queuedBoards)) onQueueChange(data.queuedBoards);
     } catch (err) {
       status(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const openScheduleStart = (queuedBoard: QueuedBoard) => {
+    setRowMenu(null);
+    const now = new Date();
+    setScheduleTarget({
+      queuedBoard,
+      date: localDateInput(now),
+      time: localTimeInput(now),
+      error: null,
+    });
+  };
+
+  const confirmScheduleStart = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!scheduleTarget || scheduleBusy) return;
+    setScheduleBusy(true);
+    setScheduleTarget((cur) => (cur ? { ...cur, error: null } : null));
+    const qb = scheduleTarget.queuedBoard;
+    try {
+      const response = await post('__schedule', {
+        action: 'scheduleQueue',
+        queueId: qb.id,
+        title: qb.title,
+        date: scheduleTarget.date,
+        time: scheduleTarget.time,
+        approved: {
+          kind: qb.kind,
+          researchKind: qb.kind === 'research'
+            ? { deep: !!qb.researchKind?.deep, theoretical: !!qb.researchKind?.theoretical }
+            : { deep: false, theoretical: false },
+          from: qb.from,
+          body: qb.body,
+        },
+      });
+      if (!response.ok) {
+        const msg = (await response.text()) || `HTTP ${response.status}`;
+        setScheduleTarget((cur) => (cur ? { ...cur, error: msg } : null));
+        return;
+      }
+      const data = (await response.json()) as ScheduleData;
+      const saved = data?.queued?.find((item) => item.id === qb.id) ?? null;
+      if (saved) {
+        onQueueChange(queuedBoards.map((item) => (item.id === qb.id ? { ...item, schedule: saved } : item)));
+      }
+      setScheduleTarget(null);
+      status(`Scheduled start for ${qb.title}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setScheduleTarget((cur) => (cur ? { ...cur, error: msg } : null));
+    } finally {
+      setScheduleBusy(false);
     }
   };
 
@@ -439,6 +526,19 @@ export function BoardQueue({
                   This may already have been sent · {renderBoardLink(queuedBoard.pendingBoard)}
                 </div>
               )}
+              {queuedBoard.schedule && (() => {
+                const st = scheduleStateLabel(queuedBoard.schedule);
+                const tipText = [
+                  `Scheduled from ${formatScheduleStart(queuedBoard.schedule.startAt)}`,
+                  st.label,
+                  queuedBoard.schedule.reason,
+                ].filter(Boolean).join(' · ');
+                return (
+                  <div className={`local-label queue-schedule-badge${st.cls ? ' ' + st.cls : ''}`} title={tipText}>
+                    ⏰ {formatScheduleStart(queuedBoard.schedule.startAt)} · {st.label}
+                  </div>
+                );
+              })()}
               {isExpanded && (
                 <div className="queue-details">
                   {queuedBoard.why && <div className="queue-why"><strong>Why:</strong> {queuedBoard.why}</div>}
@@ -467,6 +567,13 @@ export function BoardQueue({
                     onClick={() => { setRowMenu(null); setStartTarget({ queuedBoard, error: null }); }}
                   >
                     {queuedBoard.pendingBoard ? 'Start (retry)' : 'Start'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={queuedBoard.starting || !!queuedBoard.schedule?.running}
+                    onClick={() => openScheduleStart(queuedBoard)}
+                  >
+                    Schedule start…
                   </button>
                   <button type="button" disabled={queuedBoard.starting} onClick={() => openEdit(queuedBoard)}>Edit</button>
                   <button type="button" disabled={queuedBoard.starting} onClick={() => void dropQueuedBoard(queuedBoard)}>Drop</button>
@@ -603,6 +710,7 @@ export function BoardQueue({
           {startTarget.queuedBoard.kind === 'research' && (
             <> · {[startTarget.queuedBoard.researchKind?.deep && 'Deep', startTarget.queuedBoard.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ') || 'Feasibility'}</>
           )}
+          {startTarget.queuedBoard.from && <> · From: {startTarget.queuedBoard.from}</>}
         </p>
         {startTarget.queuedBoard.pendingBoard && (startTarget.ambiguous || startTarget.queuedBoard.pendingStatus === 'sending') ? (
           <p className="discard-warn" role="alert">
@@ -638,6 +746,70 @@ export function BoardQueue({
                   : 'Start and send'}
           </button>
         </div>
+      </dialog>
+    )}
+
+    {scheduleTarget && (
+      <dialog
+        ref={scheduleDialogRef}
+        aria-label={`Schedule start for ${scheduleTarget.queuedBoard.title}`}
+        className="board-dialog queue-dialog"
+        onCancel={(event) => { event.preventDefault(); if (!scheduleBusy) setScheduleTarget(null); }}
+      >
+        <h3>Schedule {KIND_ICON[scheduleTarget.queuedBoard.kind]} {scheduleTarget.queuedBoard.title}</h3>
+        <p className="local-label">
+          {KIND_NAME[scheduleTarget.queuedBoard.kind]}
+          {scheduleTarget.queuedBoard.kind === 'research' && (
+            <> · {[scheduleTarget.queuedBoard.researchKind?.deep && 'Deep', scheduleTarget.queuedBoard.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ') || 'Feasibility'}</>
+          )}
+          {scheduleTarget.queuedBoard.from && <> · From: {scheduleTarget.queuedBoard.from}</>}
+        </p>
+        {scheduleTarget.queuedBoard.pendingBoard && scheduleTarget.queuedBoard.pendingStatus === 'sending' ? (
+          <p className="discard-warn" role="alert">
+            This may already have been sent. Check {renderBoardLink(scheduleTarget.queuedBoard.pendingBoard)} before sending again.
+          </p>
+        ) : scheduleTarget.queuedBoard.pendingBoard ? (
+          <p className="discard-warn">
+            Board <code>{scheduleTarget.queuedBoard.pendingBoard}</code> was already created on an earlier attempt.
+            The scheduled run will send this text to that same board without creating a duplicate.
+          </p>
+        ) : null}
+        <form onSubmit={(e) => void confirmScheduleStart(e)} className="queue-form">
+          <div className="sched-form-row">
+            <label>
+              <span>Date (local)</span>
+              <input
+                type="date"
+                aria-label="Date (local)"
+                required
+                disabled={scheduleBusy}
+                value={scheduleTarget.date}
+                onChange={(e) => setScheduleTarget((cur) => (cur ? { ...cur, date: e.target.value } : null))}
+              />
+            </label>
+            <label>
+              <span>Time (local)</span>
+              <input
+                type="time"
+                aria-label="Time (local)"
+                required
+                disabled={scheduleBusy}
+                value={scheduleTarget.time}
+                onChange={(e) => setScheduleTarget((cur) => (cur ? { ...cur, time: e.target.value } : null))}
+              />
+            </label>
+          </div>
+          <p className="settings-hint">Starts at or after this time, once no other scheduled board is running, quota is above the floor, and Test prompts pass.</p>
+          <p>{scheduleTarget.queuedBoard.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
+          <pre className="queue-confirm-text">{scheduleTarget.queuedBoard.body}</pre>
+          {scheduleTarget.error && <p role="alert" className="queue-error">{scheduleTarget.error}</p>}
+          <div className="queue-dialog-actions">
+            <button type="button" disabled={scheduleBusy} onClick={() => setScheduleTarget(null)}>Cancel</button>
+            <button type="submit" disabled={scheduleBusy || scheduleTarget.queuedBoard.pendingStatus === 'sending'}>
+              {scheduleBusy ? 'Scheduling…' : 'Schedule start'}
+            </button>
+          </div>
+        </form>
       </dialog>
     )}
   </>;

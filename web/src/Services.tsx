@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import type { DiagnosticCheck, InstructionSet, PromptTestRequest, ProviderHealthReply, ScheduleData, ScheduleRequest, ScheduleTask, SettingsReply, SettingsSaveRequest, SettingsSaveReply } from '../../src/contract';
+import type { BoardKind, DiagnosticCheck, InstructionSet, PromptTestRequest, ProviderHealthReply, ScheduleData, ScheduledQueuedBoard, ScheduleRequest, ScheduleTask, SettingsReply, SettingsSaveRequest, SettingsSaveReply } from '../../src/contract';
 import { AgentRow, choice, incomplete, memberPlan, selectedSettings, toRow, type Row } from './Settings';
 
 // The Schedule, Instructions and Providers services, as on /__room (renderSchedule,
@@ -7,6 +7,30 @@ import { AgentRow, choice, incomplete, memberPlan, selectedSettings, toRow, type
 const hhmm = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const longDate = (iso: string) => { const d = new Date(iso); return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + hhmm(d); };
 const message = (err: unknown) => err instanceof Error ? err.message : String(err);
+
+const QUEUED_KIND_ICON: Record<BoardKind, string> = {
+  sprint: '🏃',
+  workbench: '🔧',
+  analysis: '📊',
+  research: '🔬',
+  brainstorm: '💡',
+};
+
+export function formatQueuedScheduleState(item: ScheduledQueuedBoard): { text: string; cls: string } {
+  if (item.running || item.state === 'running') return { text: 'Running now…', cls: 'warn' };
+  if (item.state === 'waiting') return { text: 'Waiting' + (item.reason ? ' · ' + item.reason : ''), cls: 'warn' };
+  if (item.state === 'needs-reapproval') return { text: 'Needs re-approval' + (item.reason ? ' · ' + item.reason : ''), cls: 'warn' };
+  if (item.state === 'needs-review') return { text: 'Needs review' + (item.reason ? ' · ' + item.reason : ''), cls: 'warn' };
+  const r = item.lastRun;
+  if (r) {
+    const at = r.at ? longDate(r.at) : '';
+    if (r.status === 'ran') return { text: 'Finished: ' + at + (r.board ? ' · ' + r.board : ''), cls: 'ok' };
+    if (r.status === 'stopped') return { text: 'Stopped by the quota guard: ' + at + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'warn' };
+    if (r.status === 'skipped') return { text: 'Skipped: ' + at + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'warn' };
+    return { text: 'Failed: ' + at + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'err' };
+  }
+  return { text: 'Scheduled · starts at or after ' + longDate(item.startAt), cls: '' };
+}
 
 export function formatScheduleRun(task: ScheduleTask): { text: string; cls: string } {
   if (task.running) return { text: 'Running now…', cls: 'warn' };
@@ -54,7 +78,7 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
     <section className="sched-section"><h3>Quota guard</h3>
       <div className="sched-floor-row"><label>Minimum quota remaining (% for all providers): <input type="number" min="0" max="100" step="1" value={floor} onChange={(e) => setFloor(e.target.value)} /></label>
         <button type="button" onClick={() => void mutate({ action: 'floor', quotaFloor: Number(floor) }, 'Quota floor saved (' + floor + '%).')}>Save floor</button></div>
-      <p className="settings-hint">Checked before each scheduled run and before each lap across every agent’s 5-hour and weekly windows, and before auto dev cycle 2+ and automatic catch-up merges. Missing or stale meter readings skip, stop, or pause the run. Runs happen only while agent-room is open (no catch-up).</p>
+      <p className="settings-hint">Checked before each scheduled run and before each lap across every agent’s 5-hour and weekly windows, and before auto dev cycle 2+ and automatic catch-up merges. Missing or stale meter readings skip, stop, or pause the run. Scheduled research runs happen only at their exact time while agent-room is open (no catch-up); scheduled queued boards wait and start at or after their time.</p>
     </section>
     <section className="sched-section"><h3>Scheduled tasks ({data.tasks.length})</h3>
       {!data.tasks.length && <p className="settings-hint">No scheduled tasks for this room yet.</p>}
@@ -71,6 +95,27 @@ export function SchedulePanel({ open, reload, post }: { open: boolean; reload: n
         <div className={'sched-last' + (run.cls ? ' ' + run.cls : '')}>{run.text}</div>
       </div>; })}
     </section>
+    {!!data.queued?.length && <section className="sched-section"><h3>Scheduled queued boards ({data.queued.length})</h3>
+      {data.queued.map((item) => {
+        const st = formatQueuedScheduleState(item);
+        const rKind = item.approved.kind === 'research'
+          ? [item.approved.researchKind?.deep && 'Deep', item.approved.researchKind?.theoretical && 'Theoretical'].filter(Boolean).join(' · ')
+          : '';
+        return <div className="sched-card sched-queued-card" key={item.id}>
+          <div className="sched-head">
+            <span className="sched-time">from {longDate(item.startAt)}</span>
+            <span className="sched-disc">{QUEUED_KIND_ICON[item.approved.kind] ?? '🏃'} {item.title}{item.lastRun?.board ? ' · ' + item.lastRun.board : ''}</span>
+            {rKind && <span className="research-kind-badge">{rKind}</span>}
+            <span className="sched-actions">
+              <button type="button" disabled={item.running} onClick={() => void mutate({ action: 'cancelQueued', queueId: item.id }, 'Scheduled start cancelled.')}>Cancel</button>
+            </span>
+          </div>
+          {item.approved.from && <div className="settings-hint">From: {item.approved.from}</div>}
+          <div className="sched-prompt">{item.approved.body}</div>
+          <div className={'sched-last' + (st.cls ? ' ' + st.cls : '')}>{st.text}</div>
+        </div>;
+      })}
+    </section>}
     <section className="sched-section"><h3>{editing ? 'Edit scheduled task' : 'Add scheduled task'}</h3>
       <form className="sched-form" aria-label={editing ? 'Edit scheduled task' : 'Add scheduled task'} onSubmit={(e) => {
         e.preventDefault();
