@@ -809,16 +809,7 @@ test('header() exposes continuedFrom across open, paused, closed/archived/deferr
   srcCtx.state.brainstorm = true;
   srcCtx.board = { name: srcName, dir: srcDir, title: 'Live Brainstorm Title', continued: false };
 
-  // Trigger header refresh via a harmless command or move; use /new check? Actually handleLine('/summary') won't run, so let's call /move on a closed board or trigger via a helper:
-  // A closed unrelated board move or calling handleLine('/peek') refreshes headers? Let's check: we can create a closed dummy or trigger via moveBrainstorm below!
-  // First, check open source by triggering header on followCtx via /peek (no-op when not peeking, or let's call /move on src after closing).
-  // Actually, handleLine('/move ...') calls showHeader(ctx) on every sibling! Let's first trigger showHeader by closing a scratch or using /autodev (no) — even simpler: open a third ctx or run /peek!
-  // Let's check: handleLine('/move', followCtx) returns error without showHeader, while handleLine('/move brainstorms/2026-12-10-source-idea active', followCtx) is a no-op.
-  // Better: call handleLine('/close', ...) or create a tiny closed board to test live move!
-  // Even cleaner: import header? header isn't exported, showHeader runs on /convert, /move, /delete, /close, /resume!
-  // Let's open srcCtx, then run a real /move on an unrelated closed brainstorm? No, let's test the real lifecycle transitions in sequence!
-
-  // Trigger initial header refresh by starting a dummy round-free /close? No, let's call reloaded(followCtx) from ui.mjs!
+  // Refresh followCtx's header via reloaded() to populate screen.room.continuedFrom.
   const { reloaded } = await import('../src/ui.mjs');
   await reloaded(followCtx);
   assert.deepEqual(followCtx.screen.room.continuedFrom, {
