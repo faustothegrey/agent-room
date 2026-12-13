@@ -2198,9 +2198,15 @@ test('removed commands answer with a hint and reach no agent', async () => {
 // A discussion in a Git room on scripted agents: a summary draft takes the next of `summaries`, a
 // review answers `review(prompt)` (PASS by default), anything else is PASS. The worker answers
 // `worker(prompt)`. Lines auto dev queues (its reports) are run by settle(), as the room's input would.
+const freshQuota = (used5h = 20, usedWeek = 10, at = new Date().toISOString()) => ({
+  claude: { ok: true, updated_at: at, parsed: { current_session: { used_percent: used5h }, current_week_all_models: { used_percent: usedWeek } } },
+  codex: { ok: true, updated_at: at, parsed: { five_hour_limit: { used_percent: used5h }, weekly_limit: { used_percent: usedWeek } } },
+  last_update: at,
+});
 const summaryWith = (instruction, outcome) => `**Agreed**\n- ok\n\n**Next step**\n- Send to the Worker: "${instruction}"\n\n**Later**\n- review it${outcome ? `\n\nOutcome: ${outcome}` : ''}`;
-async function autoDevRoom({ summaries, review = () => 'PASS', worker = async () => 'done' }) {
+async function autoDevRoom({ summaries, review = () => 'PASS', worker = async () => 'done', quota = () => freshQuota() }) {
   const ctx = await freshSession([], async () => ({ title: 'Relay' }));
+  ctx.usage = { ...ctx.usage, fetchQuota: async () => (typeof quota === 'function' ? quota() : quota) };
   await gitRoom(ctx.cwd);
   const prompts = [];
   for (const a of ctx.room.agents) a.turn = async (p) => {
@@ -2372,6 +2378,45 @@ test('auto dev: at most 5 worker cycles per start; the 5th report is still revie
   assert.match(ctx.notes.at(-1), /can't start: it is already running/);
   await settle();
   assert.deepEqual(sentTo(got).slice(5), ['Step 6', 'Step 7']);
+});
+
+test('auto dev: quota guard uses the Schedule floor from cycle 2 on, and Restart sends the held instruction once', async () => {
+  const { join } = await import('node:path');
+  const { saveSchedule } = await import('../src/ui.mjs');
+  let used5h = 68; // 32% remaining (below 60% floor)
+  const { ctx, got, settle } = await autoDevRoom({
+    summaries: [summaryWith('Step 1'), summaryWith('Step 2', 'SEND'), summaryWith('Step 3', 'SEND'), '**Agreed**\n- done\n\nOutcome: FINISH'],
+    quota: () => freshQuota(used5h, 10),
+  });
+  ctx.scheduleFile = join(ctx.cwd, 'schedule.json');
+  saveSchedule(ctx, { action: 'floor', quotaFloor: 60 });
+
+  // Cycle 1 runs even below the 60% floor; cycle 2 pauses and stays unsent.
+  await handleLine('/autodev', ctx);
+  await settle();
+  assert.deepEqual(sentTo(got), ['Step 1']);
+  assert.equal(ctx.autoDev.status, 'paused');
+  assert.equal(
+    ctx.autoDev.reason,
+    'quota guard: claude 5h has 32% remaining (below 60% floor); Restart auto dev sends this instruction now at any quota, and the check applies again before the following cycle',
+  );
+  assert.deepEqual(ctx.screen.room.autoDev.offer, { text: 'Step 2' });
+  assert.deepEqual(ctx.state.transcript.filter((m) => m.speaker === 'Auto dev').map((m) => m.text.match(/"(.*)"/)[1]), ['Step 1']);
+
+  // Restart sends Step 2 once even still below floor, then pauses again before Step 3.
+  await handleLine('/autodev', ctx);
+  await settle();
+  assert.deepEqual(sentTo(got), ['Step 1', 'Step 2']);
+  assert.equal(ctx.autoDev.status, 'paused');
+  assert.match(ctx.autoDev.reason, /^quota guard: claude 5h has 32% remaining \(below 60% floor\); Restart auto dev sends this instruction now at any quota/);
+  assert.deepEqual(ctx.screen.room.autoDev.offer, { text: 'Step 3' });
+
+  // Once quota recovers above the floor, Restart runs Step 3 and finishes cleanly.
+  used5h = 20;
+  await handleLine('/autodev', ctx);
+  await settle();
+  assert.deepEqual(sentTo(got), ['Step 1', 'Step 2', 'Step 3']);
+  assert.equal(ctx.autoDev.status, 'finished');
 });
 
 test('auto dev pauses on WAIT FOR USER, an unagreed summary, a failed turn, or a User message; a failed worker counts as a cycle', async () => {
@@ -8856,12 +8901,13 @@ test('attention reports scheduled outcomes once and links to the room after the 
 });
 
 // ── Auto-merge on agreed FINISH ──
-async function autoMergeRoom(t, { summaries, worker, agents = null, withBareRemote = true, disableSecondAgent = false } = {}) {
+async function autoMergeRoom(t, { summaries, worker, agents = null, withBareRemote = true, disableSecondAgent = false, quota = () => freshQuota() } = {}) {
   const { execFileSync } = await import('node:child_process');
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const ctx = await freshSession([], async () => ({ title: 'AutoMerge' }));
+  ctx.usage = { ...ctx.usage, fetchQuota: async () => (typeof quota === 'function' ? quota() : quota) };
   ctx.id = 'r1';
   ctx.key = ctx.cwd;
   ctx.hub = { rooms: new Map([[ctx.key, ctx]]) };

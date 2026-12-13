@@ -8,7 +8,7 @@ export function createWorkshop({
   appendTranscript,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
   workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
-  openBoard, refreshQuota,
+  openBoard, refreshQuota, readSchedule = null,
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
@@ -606,9 +606,28 @@ function finishAutoDevManual(ctx, run) {
   note(ctx, `Auto dev finished. Review and merge ${laneOf(ctx) ? `worker/${laneOf(ctx)}` : WORKER_BRANCH} yourself.`);
   showHeader(ctx);
 }
+async function checkAutoDevQuota(ctx) {
+  if (!ctx.usage?.checkQuotaFloor) return { ok: true };
+  const disabled = ctx.state?.disabledAgents ?? [];
+  const providers = [
+    ctx.worker?.provider,
+    ...(ctx.room?.agents ?? []).filter((a) => !disabled.includes(a.name)).map((a) => a.provider),
+  ].filter(Boolean);
+  if (!providers.length) return { ok: true };
+  const quota = ctx.usage.fetchQuota ? await Promise.resolve(ctx.usage.fetchQuota()).catch(() => null) : null;
+  refreshQuota(ctx, quota).catch(() => {});
+  const floor = readSchedule ? readSchedule(ctx)?.quotaFloor : undefined;
+  return ctx.usage.checkQuotaFloor(quota, providers, floor);
+}
 async function startAutoCatchUp(ctx, run, name, place, state, attempts) {
   if (attempts >= MAX_AUTO_CATCHUP) {
     return pauseAutoDevForMerge(ctx, run, `auto-merge stopped: ${state.targetBranch} moved again after ${MAX_AUTO_CATCHUP} automatic catch-up attempts`);
+  }
+  const wasRunning = run.status === 'running';
+  const quotaCheck = await checkAutoDevQuota(ctx);
+  if (ctx.stopped || ctx.autoDev !== run || (wasRunning && run.status !== 'running')) return;
+  if (!quotaCheck.ok) {
+    return pauseAutoDevForMerge(ctx, run, `quota guard: ${quotaCheck.reason}; catch up and merge from the Worker tab`);
   }
   const nextAttempt = attempts + 1;
   const pre = checkMergeTreeClean
@@ -773,6 +792,11 @@ async function decide(ctx, run, status) {
     run.lastSteps = steps;
   }
   if (run.cycle >= (run.limit ?? AUTO_DEV_CYCLES)) return pauseAutoDev(ctx, `${run.limit ?? AUTO_DEV_CYCLES} cycles used`);
+  const quotaCheck = await checkAutoDevQuota(ctx);
+  if (ctx.stopped || ctx.autoDev !== run || run.status !== 'running') return;
+  if (!quotaCheck.ok) {
+    return pauseAutoDev(ctx, `quota guard: ${quotaCheck.reason}; Restart auto dev sends this instruction now at any quota, and the check applies again before the following cycle`);
+  }
   relay(ctx, s);
 }
 
