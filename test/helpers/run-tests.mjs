@@ -31,9 +31,14 @@ export function updateTimings(events, slow, timings, report = console.log) {
   }
 }
 
+export function writeTestGitConfig(homeDir) {
+  writeFileSync(join(homeDir, '.gitconfig'), '[user]\n\tname = agent-room test\n\temail = test@agent-room.local\n');
+}
+
 async function main() {
   const suite = process.argv[2];
   const directory = mkdtempSync(join(tmpdir(), 'agent-room-test-'));
+  writeTestGitConfig(directory);
   const report = join(directory, 'report.jsonl');
   const testDir = fileURLToPath(new URL('..', import.meta.url));
   const slowPath = join(testDir, 'slow.txt');
