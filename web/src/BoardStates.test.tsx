@@ -44,6 +44,10 @@ it('shows readiness, merge suffix, no changes, merged and closing phase', async 
   expect(within(alpha()).getByText('work ready · needs catch-up · merged')).toBeTruthy();
   Source.current.send({ type: 'workerinfo', info: { lines: [], mergeable: { [name]: { canMerge: true, catchUp: false } } } });
   expect(within(alpha()).getByText('work ready · mergeable')).toBeTruthy();
+  Source.current.send({ type: 'room', room: { ...room, open: [{ ...entry, finished: true }] } });
+  Source.current.send({ type: 'workerinfo', info: { lines: [], pending: [], merged: [name] } });
+  expect(within(alpha()).getByText('finished · merged')).toBeTruthy();
+  Source.current.send({ type: 'workerinfo', info: { lines: [] } });
   Source.current.send({ type: 'room', room: { ...room, open: [{ ...entry, started: false }] } }); expect(within(alpha()).getByText('not started')).toBeTruthy();
   Source.current.send({ type: 'room', room: { ...room, closingBoards: { [name]: 'waiting' } } }); expect(within(alpha()).getByText('ongoing · closing · waiting for worker')).toBeTruthy();
 });

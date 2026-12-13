@@ -1401,6 +1401,8 @@ async function mergeLane(ctx, name, snapshot, { _beforeMerge = null, _serverSour
     skipSnapshot,
     expectedBranchHead,
     async afterMerge({ d, targetBranch, mergeCommit, restart, recordError }) {
+      const opened = boards.openBoardHandle(ctx, d.name);
+      if (opened) workshop.clearWorkReady?.(opened);
       await refreshWorker(ctx).catch(() => {});
       if (!recordError) {
         workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit}. The board, worktree and branch stay open; nothing was pushed.`);
@@ -1557,20 +1559,23 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
       const o = await of(other);
       if (o.review) { lines.push(...o.lines); lanes.push(o); }
     }
-    if (!seen.has('discardable')) {
-      seen.set('discardable', (async () => {
+    if (!seen.has('laneStates')) {
+      seen.set('laneStates', (async () => {
         const branchRefs = await git(own.top, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/worker/').catch(() => '');
         const fromBranches = branchRefs.split('\n').filter(Boolean).map((r) => r.slice('worker/'.length)).filter((n) => n && n !== 'main');
         const fromWorktrees = existing.map((l) => l.lane).filter(Boolean);
         const candidates = [...new Set([...fromWorktrees, ...fromBranches])].sort();
-        const out = [];
+        const discardable = [];
+        const cleanLanes = [];
         for (const n of candidates) {
           const p = await workerPlace(own.root, n);
           if (p.disabled) continue;
           const st = await checkLaneCleanMerged(p).catch(() => null);
-          if (st?.exists && (st.ahead > 0 || st.dirty)) out.push(n);
+          if (!st?.exists) continue;
+          if (st.ahead > 0 || st.dirty) discardable.push(n);
+          else if (st.branchExists && !st.hasLoss) cleanLanes.push(n);
         }
-        return out;
+        return { discardable, cleanLanes };
       })());
     }
     if (!seen.has('merged')) {
@@ -1596,9 +1601,11 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
         };
       }
     }
+    const { discardable, cleanLanes } = await seen.get('laneStates');
     return { lines, lanes: lanes.map(({ lines, summary, own, diagram }) => ({ lines, summary, own: !!own, ...(diagram && { diagram }) })),
       pending: lanes.filter((l) => l.review).map((l) => l.pending),
-      discardable: await seen.get('discardable'),
+      discardable,
+      cleanLanes,
       mergeable,
       merged: await seen.get('merged') };
   } catch (err) { return { lines: [`✗ ${err.message}`], error: true }; }

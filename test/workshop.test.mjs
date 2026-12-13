@@ -8,7 +8,7 @@ import { appendToTranscript } from '../src/room.mjs';
 import { checkQuotaFloor } from '../src/usage.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
 
-function makeWorkshopFixture(initialFacts) {
+function makeWorkshopFixture(initialFacts, { readMerged = () => null } = {}) {
   let facts = { ...initialFacts };
   const notes = [];
   const logs = [];
@@ -26,6 +26,7 @@ function makeWorkshopFixture(initialFacts) {
     isWorkbenchBoard: () => false,
     leftBehind: async () => '',
     rollbackReport: async () => {},
+    readMerged,
     saveWorkerProgress: () => {},
   };
 
@@ -130,6 +131,7 @@ test('workshop: valid agreed-summary handoff captures originating board via Boar
     waitingReason: null,
     readyForAutoDev: true,
     workReady: false,
+    finished: false,
   });
 
   // Start auto dev -> queues once on originating board '2026-12-04-alpha'.
@@ -191,6 +193,7 @@ test('workshop: unavailable, empty, and non-worker instructions queue nothing an
     waitingReason: offer.error,
     readyForAutoDev: false,
     workReady: false,
+    finished: false,
   });
   const attn = sprint.workshop.waitingAttention(sprint.handle, waiting);
   assert.equal(attn.kind, 'summary-waiting');
@@ -1239,4 +1242,74 @@ test('workshop quota guard: stale reading pauses cycle 2 and catch-up with its s
   assert.equal(h2.catchUpCalls.length, 0);
   assert.equal(run2.status, 'paused');
   assert.match(run2.reason, /^quota guard: \w+ quota reading is stale \(\d+m old, updated .+\); catch up and merge from the Worker tab$/);
+});
+
+test('waitingState: finished is derived from agreed FINISH summary and durable merge facts, and cleared by new activity', () => {
+  let mergedRecord = null;
+  const f = makeWorkshopFixture({
+    kind: 'sprint',
+    roomType: 'app',
+    isDataAnalysis: false,
+    hasWorker: true,
+    allowsAutoDev: true,
+    started: true,
+    name: '2026-12-13-done',
+    owner: '2026-12-13-done',
+    label: '2026-12-13-done',
+  }, { readMerged: () => mergedRecord });
+
+  const finishSummary = {
+    speaker: 'Summary',
+    outcome: 'agreed',
+    text: '**Agreed**\n- All done\n\n**Next step**\n- Do: check on screen\n\nOutcome: FINISH',
+  };
+  f.handle.state.transcript.push(finishSummary);
+
+  // 1. Clean worker branch (no commits outside room branch) -> finished, not waitingForInput, no attention item.
+  f.handle.screen.workerInfo = { lines: [], pending: [], discardable: [], cleanLanes: ['2026-12-13-done'], merged: [] };
+  const cleanState = f.workshop.waitingState(f.handle);
+  assert.deepEqual(cleanState, { waitingForInput: false, waitingReason: null, readyForAutoDev: false, workReady: false, finished: true });
+  assert.equal(f.workshop.waitingAttention(f.handle, cleanState), null);
+
+  // 2. Branch missing (cleaned up) + merge record confirms merge -> finished.
+  mergedRecord = { name: '2026-12-13-done', merges: [{ commit: 'abc1234', targetBranch: 'main' }] };
+  f.handle.screen.workerInfo = { lines: [], pending: [], discardable: [], cleanLanes: [], merged: [] };
+  assert.equal(f.workshop.waitingState(f.handle).finished, true);
+  assert.equal(f.workshop.waitingState(f.handle).waitingForInput, false);
+
+  // 3. Branch missing + no merge record (discarded) -> not finished, waitingForInput.
+  mergedRecord = null;
+  f.handle.screen.workerInfo = { lines: [], pending: [], discardable: [], cleanLanes: [], merged: [] };
+  assert.equal(f.workshop.waitingState(f.handle).finished, false);
+  assert.equal(f.workshop.waitingState(f.handle).waitingForInput, true);
+
+  // 4. Branch has unmerged commits -> not finished even if an earlier merge record exists.
+  mergedRecord = { name: '2026-12-13-done', merges: [{ commit: 'abc1234', targetBranch: 'main' }] };
+  f.handle.screen.workerInfo = {
+    lines: [],
+    pending: [{ lane: '2026-12-13-done', branch: 'worker/2026-12-13-done', ahead: 1, dirty: false, conflicts: [] }],
+    discardable: ['2026-12-13-done'],
+    cleanLanes: [],
+    merged: ['2026-12-13-done'],
+  };
+  assert.equal(f.workshop.waitingState(f.handle).finished, false);
+
+  // 5. workReady (live manual finish) keeps workReady and is not finished.
+  f.handle.workReady = true;
+  f.handle.screen.workerInfo = { lines: [], pending: [], discardable: [], cleanLanes: ['2026-12-13-done'], merged: [] };
+  const wr = f.workshop.waitingState(f.handle);
+  assert.equal(wr.workReady, true);
+  assert.equal(wr.finished, false);
+  assert.equal(wr.waitingForInput, false);
+  f.handle.workReady = false;
+
+  // 6. New worker task (workDispatchedLen) ends finished.
+  f.handle.workDispatchedLen = f.handle.state.transcript.length;
+  assert.equal(f.workshop.waitingState(f.handle).finished, false);
+  f.handle.workDispatchedLen = 0;
+  assert.equal(f.workshop.waitingState(f.handle).finished, true);
+
+  // 7. New discussion message ends finished.
+  f.handle.state.transcript.push({ speaker: 'User', text: 'One more thing' });
+  assert.equal(f.workshop.waitingState(f.handle).finished, false);
 });

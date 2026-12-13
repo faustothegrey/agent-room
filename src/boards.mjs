@@ -2534,6 +2534,7 @@ const workshopBoards = {
   },
   leftBehind: (ctx, label, record, opts) => leftBehind(ctx, label, record, opts),
   rollbackReport: (ctx, rollback, entry, seat) => rollbackReport(ctx, rollback, entry, seat),
+  readMerged: (ctx, name) => readMerged(ctx, name),
   saveWorkerProgress(ctx, { worker, detached, leftUsages }) {
     if (!detached) saveCheckpoint(ctx);
     else if (worker?.seat) saveLeftWorker(ctx, worker, leftUsages);
