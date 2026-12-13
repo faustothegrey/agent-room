@@ -13,7 +13,7 @@ import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
 import { boardRowStatus } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
-import type { BoardKind, FinderRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
+import type { BoardKind, ContinuedFromInfo, FinderRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
@@ -1543,6 +1543,19 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     else if (!archived && input && !viewing.current) void boardCommand('/resume ' + ref);
     else { setFilePeek({ path, name, title: label, readonly: archived }); setExplorerMode('board'); setSubtab('explorer'); }
   };
+  const describeSourceBoard = (src: Extract<ContinuedFromInfo, { status: 'available' }>) => {
+    const parts = src.ref.split('/');
+    const name = parts.at(-1) ?? src.ref;
+    const brainstorm = src.kind === 'brainstorm';
+    const archived = parts.length === 3 && (parts[1] === 'archive' || parts[1] === 'deferred');
+    const isCurrent = room?.active === src.ref;
+    const openEntry = room?.open?.find((entry) => entry.active === src.ref && !entry.current);
+    const openUrl = isCurrent ? null : (openEntry?.url ?? (room?.closedBoards?.includes(name) ? null : src.url ?? null));
+    const closed = brainstorm ? !openUrl : !!room?.closedBoards?.includes(name);
+    const tip = isCurrent ? `Current board (${src.ref})` : openUrl ? `Open ${src.ref}` : closed || brainstorm ? `Peek at ${src.ref} (read-only)` : `Continue ${src.ref}`;
+    const open = () => activateBoard({ path: src.ref, name, label: src.title, brainstorm, archived, ref: src.peekRef, openUrl });
+    return { openUrl, tip, open };
+  };
   const boardRow = (name: string, path: string, brainstorm: boolean, archived = false, ordering?: { kind: OrderKind; names: string[] }) => {
     const current = room?.active === path, open = room?.open?.find((entry) => entry.active === path && !entry.current);
     const entry = room?.open?.find((item) => item.active === path);
@@ -1816,6 +1829,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           onQueueChange={setQueuedBoards}
           onStarted={(url) => { if (url) notesGuard(() => navigate(url)); }}
           boardUrlFor={(boardRef) => room?.open?.find((entry) => entry.active === boardRef)?.url ?? null}
+          sourceAction={describeSourceBoard}
           onOpenBoard={(boardRef) => {
             const openEntry = room?.open?.find((entry) => entry.active === boardRef);
             if (openEntry) notesGuard(() => navigate(openEntry.url));
@@ -1871,22 +1885,15 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       if (cf.status === 'unavailable') {
         return <span id="disc-continued-from" className="continued-from unavailable" title={`Source unavailable (${cf.from})`}>Source unavailable</span>;
       }
-      const parts = cf.ref.split('/');
-      const name = parts.at(-1) ?? cf.ref;
-      const brainstorm = cf.kind === 'brainstorm';
-      const archived = parts.length === 3 && (parts[1] === 'archive' || parts[1] === 'deferred');
-      const openEntry = room?.open?.find((entry) => entry.active === cf.ref && !entry.current);
-      const openUrl = openEntry?.url ?? cf.url ?? null;
-      const closed = brainstorm ? !openUrl : !!room?.closedBoards?.includes(name);
-      const tip = openUrl ? `Open ${cf.ref}` : closed || brainstorm ? `Peek at ${cf.ref} (read-only)` : `Continue ${cf.ref}`;
+      const { openUrl, tip, open } = describeSourceBoard(cf);
       if (openUrl) {
         return <a id="disc-continued-from" className="continued-from" href={openUrl} title={tip} onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
           event.preventDefault();
-          activateBoard({ path: cf.ref, name, label: cf.title, brainstorm, archived, ref: cf.peekRef, openUrl });
+          open();
         }}>Continued from {cf.title}</a>;
       }
-      return <button type="button" id="disc-continued-from" className="continued-from" title={tip} onClick={() => activateBoard({ path: cf.ref, name, label: cf.title, brainstorm, archived, ref: cf.peekRef, openUrl: null })}>Continued from {cf.title}</button>;
+      return <button type="button" id="disc-continued-from" className="continued-from" title={tip} onClick={open}>Continued from {cf.title}</button>;
     })()}
     </div>
     {canCancel && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}

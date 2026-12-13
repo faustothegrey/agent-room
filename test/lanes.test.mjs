@@ -15,6 +15,8 @@ function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   });
   const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]).toString().trim();
   git(root, 'init', '-q', '-b', 'main');
+  git(root, 'config', 'user.name', 't');
+  git(root, 'config', 'user.email', 't@t');
   writeFileSync(join(root, 'base.txt'), 'base\n');
   git(root, 'add', 'base.txt');
   git(root, 'commit', '-q', '-m', 'init');

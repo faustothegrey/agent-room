@@ -436,11 +436,8 @@ const NEW_BOARD_TITLES = {
   research: 'New research board',
   analysis: 'New analysis board',
 };
-function continuedFromView(ctx, open) {
-  if (!ctx.board?.dir) return null;
-  const resolved = resolveContinuedFrom(ctx.cwd, ctx.board.dir);
-  if (!resolved) return null;
-  if (resolved.status !== 'found') return { status: 'unavailable', from: resolved.from };
+function sourceBoardView(ctx, from, resolved, open) {
+  if (!resolved || resolved.status !== 'found') return { status: 'unavailable', from };
   const openEntry = open.find((entry) => entry.active === resolved.ref);
   const saved = openEntry ? null : readCheckpoint(ctx, resolved.key);
   const savedTitle = typeof saved?.discussion?.title === 'string' && saved.discussion.title.trim() ? saved.discussion.title : null;
@@ -450,13 +447,19 @@ function continuedFromView(ctx, open) {
     : (resolved.section ? `${resolved.section}/${resolved.name}` : resolved.name);
   return {
     status: 'available',
-    from: resolved.from,
+    from,
     ref: resolved.ref,
     title,
     kind: resolved.kind,
     url: openEntry?.url ?? null,
     peekRef,
   };
+}
+function continuedFromView(ctx, open) {
+  if (!ctx.board?.dir) return null;
+  const resolved = resolveContinuedFrom(ctx.cwd, ctx.board.dir);
+  if (!resolved) return null;
+  return sourceBoardView(ctx, resolved.from, resolved, open);
 }
 function header(ctx) {
   const d = ctx.board;
@@ -1963,6 +1966,12 @@ const boardQueue = queueModule.createQueue({
   boards: {
     roomType: (room) => readRoomType(ctxForQueueRoom(room).cwd),
     boardUrlFor: (room, ref) => boardUrlForRef(ctxForQueueRoom(room), ref),
+    resolveSource: (room, from) => {
+      const ref = typeof from === 'string' ? from.trim() : '';
+      if (!ref) return null;
+      const ctx = ctxForQueueRoom(room);
+      return sourceBoardView(ctx, ref, resolveSourceBoard(ctx.cwd, ref), openList(ctx));
+    },
     startQueuedBoard: (room, req) => startQueueBoard(ctxForQueueRoom(room), { ...req, sendToBoard: sendQueuedText }),
   },
   notify: {

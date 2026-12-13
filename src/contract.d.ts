@@ -164,6 +164,7 @@ export interface QueuedBoard {
   title: string;
   why: string;
   from: string;
+  source?: ContinuedFromInfo | null;
   by: string;
   date: string;
   researchKind: ResearchKind;

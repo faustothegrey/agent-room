@@ -267,20 +267,7 @@ export function createQueue({
       return da.localeCompare(db) || (a.mtimeMs - b.mtimeMs) || a.id.localeCompare(b.id);
     });
     const combined = [...ordered, ...remaining];
-    return combined.map((queuedBoard) => ({
-      id: queuedBoard.id,
-      kind: queuedBoard.kind,
-      title: queuedBoard.title,
-      why: queuedBoard.why,
-      from: queuedBoard.from,
-      by: queuedBoard.by,
-      date: queuedBoard.date,
-      researchKind: queuedBoard.kind === 'research' ? queuedBoard.researchKind : { deep: false, theoretical: false },
-      body: queuedBoard.body,
-      pendingBoard: state.pending[queuedBoard.id]?.boardRef ?? null,
-      pendingStatus: state.pending[queuedBoard.id]?.status ?? null,
-      starting: starting.has(queuedBoard.id),
-    }));
+    return combined.map((queuedBoard) => queuedBoardView(room, queuedBoard, state, starting.has(queuedBoard.id)));
   }
 
   function getQueue(room) {
@@ -389,13 +376,14 @@ export function createQueue({
     throw new Error('Unknown queue action.');
   }
 
-  function queuedBoardView(queuedBoard, state, starting = false) {
+  function queuedBoardView(room, queuedBoard, state, starting = false) {
     return {
       id: queuedBoard.id,
       kind: queuedBoard.kind,
       title: queuedBoard.title,
       why: queuedBoard.why,
       from: queuedBoard.from,
+      source: boards?.resolveSource ? boards.resolveSource(room, queuedBoard.from) : null,
       by: queuedBoard.by,
       date: queuedBoard.date,
       researchKind: queuedBoard.kind === 'research' ? queuedBoard.researchKind : { deep: false, theoretical: false },
@@ -433,7 +421,7 @@ export function createQueue({
     }
     const stateBefore = readState(room);
     if (queuedBoard.body !== expectedBody) {
-      const updated = queuedBoardView(queuedBoard, stateBefore, false);
+      const updated = queuedBoardView(room, queuedBoard, stateBefore, false);
       const message = 'This queued board changed since you opened Start. Review the updated text below and confirm again.';
       const err = new Error(message);
       err.status = 409;
@@ -458,7 +446,7 @@ export function createQueue({
       err.payload = {
         ambiguous: true,
         boardRef: pending.boardRef,
-        queuedBoard: queuedBoardView(queuedBoard, stateBefore, false),
+        queuedBoard: queuedBoardView(room, queuedBoard, stateBefore, false),
         error: message,
         ...getQueue(room),
       };
