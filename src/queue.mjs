@@ -143,6 +143,7 @@ export function serializeQueuedBoardMarkdown({ kind, title, why = '', from = '',
 export function createQueue({
   boardKinds = defaultBoardKinds,
   boards,
+  schedule = null,
   notify = {},
   startingFor = null,
 } = {}) {
@@ -339,6 +340,7 @@ export function createQueue({
         date: existing.date || today(),
       });
       writeFileSync(full, content);
+      schedule?.onEdit?.(room, req.id);
       onChange(room);
       return getQueue(room);
     }
@@ -351,6 +353,7 @@ export function createQueue({
       state.order = state.order.filter((id) => id !== req.id);
       delete state.pending[req.id];
       writeState(room, state);
+      schedule?.onDrop?.(room, req.id);
       onChange(room);
       return getQueue(room);
     }
@@ -371,13 +374,15 @@ export function createQueue({
       return getQueue(room);
     }
     if (action === 'start') {
-      return startQueuedBoard(room, req.id, req.expectedBody, { forceResend: req.forceResend === true });
+      const res = await startQueuedBoard(room, req.id, req.expectedBody, { forceResend: req.forceResend === true });
+      schedule?.onManualStart?.(room, req.id);
+      return res;
     }
     throw new Error('Unknown queue action.');
   }
 
   function queuedBoardView(room, queuedBoard, state, starting = false) {
-    return {
+    const view = {
       id: queuedBoard.id,
       kind: queuedBoard.kind,
       title: queuedBoard.title,
@@ -392,6 +397,22 @@ export function createQueue({
       pendingStatus: state.pending[queuedBoard.id]?.status ?? null,
       starting,
     };
+    const sched = schedule?.getFor ? schedule.getFor(room, view) : null;
+    if (sched) view.schedule = sched;
+    return view;
+  }
+
+  function inspectQueuedBoard(room, id) {
+    const check = checkQueuedBoardFile(queueDir(room), id);
+    if (!check.eligible) return null;
+    try {
+      const raw = readFileSync(check.path, 'utf8');
+      const parsed = parseQueuedBoardMarkdown(raw, { id, mtimeMs: check.stat.mtimeMs, boardKinds });
+      const state = readState(room);
+      return queuedBoardView(room, parsed, state, startingSetFor(room).has(id));
+    } catch {
+      return null;
+    }
   }
 
   function setPendingStatus(room, id, boardRef, kind, status) {
@@ -410,7 +431,7 @@ export function createQueue({
     writeState(room, stateAfter);
   }
 
-  async function startQueuedBoard(room, id, expectedBody, { forceResend = false } = {}) {
+  async function startQueuedBoard(room, id, expectedBody, { forceResend = false, scheduled = false, expectedApproved = null, beforeLap = null, onFirstTurn = null } = {}) {
     const full = queuedBoardPath(room, id);
     if (!existsSync(full)) throw new Error('Queued board not found.');
     const starting = startingSetFor(room);
@@ -420,9 +441,20 @@ export function createQueue({
       throw new Error('Confirm the exact text to send before starting this queued board.');
     }
     const stateBefore = readState(room);
-    if (queuedBoard.body !== expectedBody) {
+    const approvedMismatch = expectedApproved && (
+      queuedBoard.kind !== String(expectedApproved.kind ?? '').trim().toLowerCase()
+      || (queuedBoard.kind === 'research' && (
+        !!queuedBoard.researchKind?.deep !== !!expectedApproved.researchKind?.deep
+        || !!queuedBoard.researchKind?.theoretical !== !!expectedApproved.researchKind?.theoretical
+      ))
+      || queuedBoard.from !== String(expectedApproved.from ?? '').trim()
+      || queuedBoard.body !== String(expectedApproved.body ?? '').trim()
+    );
+    if (queuedBoard.body !== expectedBody || approvedMismatch) {
       const updated = queuedBoardView(room, queuedBoard, stateBefore, false);
-      const message = 'This queued board changed since you opened Start. Review the updated text below and confirm again.';
+      const message = scheduled
+        ? 'Queued board changed since it was scheduled. Review and schedule again.'
+        : 'This queued board changed since you opened Start. Review the updated text below and confirm again.';
       const err = new Error(message);
       err.status = 409;
       err.payload = { changed: true, queuedBoard: updated, error: message, ...getQueue(room) };
@@ -473,6 +505,9 @@ export function createQueue({
       const result = await boards.startQueuedBoard(room, {
         queuedBoard,
         pendingBoardRef: pending?.boardRef ?? null,
+        scheduled,
+        beforeLap,
+        onFirstTurn,
         onBoardCreated(boardRef) {
           setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created');
         },
@@ -488,7 +523,14 @@ export function createQueue({
       });
       // Delete the queued board file only once the board accepted the text.
       clearQueuedBoardAfterAcceptance(room, full, id);
-      return { ok: true, boardRef: result.boardRef, url: result.url ?? null, alreadyAccepted: !!result.alreadyAccepted, ...getQueue(room) };
+      return {
+        ok: true,
+        boardRef: result.boardRef,
+        url: result.url ?? null,
+        alreadyAccepted: !!result.alreadyAccepted,
+        ...(result.completion ? { completion: result.completion } : {}),
+        ...getQueue(room),
+      };
     } finally {
       starting.delete(id);
       onChange(room);
@@ -567,6 +609,7 @@ export function createQueue({
     readState,
     writeState,
     listQueuedBoards,
+    inspectQueuedBoard,
     getQueue,
     saveQueue,
     startQueuedBoard,

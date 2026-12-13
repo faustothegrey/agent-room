@@ -421,6 +421,7 @@ function wire(ctx) {
   ctx.screen.closeAndMerge = (name, snapshot) => closeAndMerge(ctx, name, snapshot);
   ctx.screen.catchUpMerge = (name) => catchUpWithBranch(ctx, name);
   ctx.screen.setAgentEnabled = (name, enabled, member) => setAgentEnabled(ctx, name, enabled, { member });
+  ctx.screen.setFollowUpPermission = (allow) => setFollowUpPermission(ctx, allow);
   ctx.screen.getSchedule = () => getSchedule(ctx);
   ctx.screen.saveSchedule = (body) => saveSchedule(ctx, body);
   ctx.screen.getQueue = () => getQueue(ctx);
@@ -492,6 +493,7 @@ function header(ctx) {
     research: !!ctx.state.research, // a research board, in discussions/<name>/ with .research marker
     analysis: !!ctx.state.analysis, // an analysis board, in discussions/<name>/ with .analysis marker
     continuedFrom: continuedFromView(ctx, open),
+    allowScheduledFollowUp: isFollowUpAllowed(ctx),
     workbenches: workbenchNames(ctx),
     researches: researchNames(ctx), analyses: analysisNames(ctx), researchStats: researchStats(ctx),
     // The agents this discussion started with, for the members panel once it has started.
@@ -690,6 +692,142 @@ export function setAgentEnabled(ctx, name, enabled, { member = false } = {}) {
   ctx.state.disabledAgents = [...disabled];
   if (!ctx.busy) captureRound(ctx);
   showHeader(ctx);
+}
+
+function activeFollowUpGrant(ctx) {
+  if (!ctx?.state || !boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) return null;
+  const boardRef = folderOf(ctx);
+  if (boardRef) {
+    return scheduler.getFollowUpGrant(scheduleRoom(ctx), boardRef);
+  }
+  const pendingGrant = ctx.state.allowScheduledFollowUp || null;
+  if (!pendingGrant || scheduler.isGrantSpent(scheduleRoom(ctx), pendingGrant)) return null;
+  return pendingGrant;
+}
+
+export function isFollowUpAllowed(ctx) {
+  return !!activeFollowUpGrant(ctx);
+}
+
+export function setFollowUpPermission(ctx, allow) {
+  if (!boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) {
+    throw new Error('Workbenches cannot schedule a follow-up.');
+  }
+  if (ctx.stopped) throw new Error('This room is ending.');
+  const boardRef = folderOf(ctx);
+  if (boardRef) {
+    ctx.state.allowScheduledFollowUp = null;
+    scheduler.setFollowUpGrant(scheduleRoom(ctx), boardRef, !!allow);
+  } else {
+    ctx.state.allowScheduledFollowUp = allow ? (ctx.state.allowScheduledFollowUp || randomBytes(8).toString('hex')) : null;
+  }
+  showHeader(ctx);
+  return isFollowUpAllowed(ctx);
+}
+
+export function parseSummarySchedule(summary) {
+  const lines = String(summary ?? '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('>')) continue;
+    const clean = trimmed.replace(/^[-*•]\s*/, '').replace(/[*_`]/g, '').trim();
+    if (!/^Schedule:/i.test(clean)) continue;
+    const m = /^Schedule:\s*discussions\/queue\/([^/\s\\]+\.md)\s+at\s+(now|\d{4}-\d{2}-\d{2}\s+(?:[01]\d|2[0-3]):[0-5]\d)\.?$/i.exec(clean);
+    if (!m) return { raw: clean, invalid: true };
+    const queueId = m[1];
+    const whenRaw = m[2].trim();
+    if (whenRaw.toLowerCase() === 'now') {
+      return { raw: clean, invalid: false, queueId, when: 'now', date: null, time: null };
+    }
+    const [date, time] = whenRaw.split(/\s+/);
+    return { raw: clean, invalid: false, queueId, when: `${date} ${time}`, date, time };
+  }
+  return null;
+}
+
+function sameLaunchDetails(a, b) {
+  if (!a || !b) return false;
+  const kindA = String(a.kind ?? '').trim().toLowerCase();
+  const kindB = String(b.kind ?? '').trim().toLowerCase();
+  if (kindA !== kindB) return false;
+  if (kindA === 'research') {
+    if (!!a.researchKind?.deep !== !!b.researchKind?.deep) return false;
+    if (!!a.researchKind?.theoretical !== !!b.researchKind?.theoretical) return false;
+  }
+  return String(a.from ?? '').trim() === String(b.from ?? '').trim()
+    && String(a.body ?? '').trim() === String(b.body ?? '').trim();
+}
+
+export function applyDelegatedSchedule(ctx, { result, snapshot = null, grantId = undefined, now = null } = {}) {
+  if (!result || result.outcome !== 'agreed') return { scheduled: false, reason: 'not agreed' };
+  const parsed = parseSummarySchedule(result.text);
+  if (!parsed) return { scheduled: false, reason: 'no schedule line' };
+  const boardRef = folderOf(ctx);
+  const summaryId = createHash('sha256').update(`${boardRef ?? ''}\n${result.text}`).digest('hex').slice(0, 16);
+  const currentGrantId = activeFollowUpGrant(ctx);
+  const targetGrantId = grantId !== undefined ? grantId : currentGrantId;
+  if (targetGrantId && scheduler.isSummarySpent(scheduleRoom(ctx), targetGrantId, summaryId)) {
+    return { scheduled: false, duplicate: true };
+  }
+  if (!targetGrantId) {
+    note(ctx, 'Ignored Schedule line in summary: Allow one scheduled follow-up is not enabled for this board.');
+    return { scheduled: false, ignored: true, reason: 'permission off' };
+  }
+  if (currentGrantId !== targetGrantId) {
+    note(ctx, 'Ignored Schedule line in summary: follow-up permission changed during the summary.');
+    return { scheduled: false, ignored: true, reason: 'grant changed' };
+  }
+  if (parsed.invalid) {
+    note(ctx, `Ignored Schedule line in summary: invalid format (${parsed.raw}). Expected "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".`);
+    return { scheduled: false, ignored: true, reason: 'invalid format' };
+  }
+  const current = boardQueue.inspectQueuedBoard(queueRoom(ctx), parsed.queueId);
+  if (!current) {
+    note(ctx, `Ignored Schedule line in summary: discussions/queue/${parsed.queueId} was not found or is not an eligible queued board.`);
+    return { scheduled: false, ignored: true, reason: 'missing file' };
+  }
+  const fromRef = String(current.from ?? '').trim();
+  const resolved = fromRef ? resolveSourceBoard(ctx.cwd, fromRef) : null;
+  const matchesThisBoard = !!(ctx.board?.dir && fromRef && (
+    fromRef === boardRef || (resolved?.status === 'found' && real(resolved.dir) === real(ctx.board.dir))
+  ));
+  if (!matchesThisBoard) {
+    note(ctx, `Ignored Schedule line in summary: ${parsed.queueId} does not name this board in from:.`);
+    return { scheduled: false, ignored: true, reason: 'from mismatch' };
+  }
+  const snap = snapshot && snapshot.queueId === parsed.queueId ? snapshot.approved : null;
+  if (!snap || !sameLaunchDetails(snap, current)) {
+    note(ctx, `Ignored Schedule line in summary: ${parsed.queueId} changed between the summary draft and agreement.`);
+    return { scheduled: false, ignored: true, reason: 'changed since draft' };
+  }
+  const startPayload = parsed.when === 'now'
+    ? { startAt: (now ?? new Date()).toISOString() }
+    : { date: parsed.date, time: parsed.time };
+  let outcome;
+  try {
+    outcome = scheduler.scheduleDelegatedQueue(scheduleRoom(ctx), {
+      queueId: parsed.queueId,
+      title: current.title,
+      ...startPayload,
+      approved: snap,
+      delegated: {
+        board: boardRef,
+        boardTitle: ctx.board?.title || boardRef,
+        grantId: targetGrantId,
+        summaryId,
+      },
+    });
+  } catch (err) {
+    note(ctx, `Ignored Schedule line in summary: ${err?.message || String(err)}`, true);
+    return { scheduled: false, ignored: true, reason: err?.message || String(err) };
+  }
+  if (outcome?.duplicate) {
+    return { scheduled: false, duplicate: true };
+  }
+  ctx.state.allowScheduledFollowUp = null;
+  showHeader(ctx);
+  note(ctx, `Scheduled follow-up queued board by agreement: ${current.title} (${parsed.when === 'now' ? 'now' : parsed.when}).`);
+  return { scheduled: true, queueId: parsed.queueId, grantId: targetGrantId, summaryId };
 }
 
 // ── Discussions ───────────────────────────────────────────────────────
@@ -1132,6 +1270,13 @@ async function handleMessage(line, ctx, staged) {
   // then refuses it, and nothing is created).
   const to = /^@(\w[\w-]*)/.exec(line)?.[1].toLowerCase();
   const known = !to || ctx.room.agents.some((a) => a.name.toLowerCase() === to);
+  const roundOpts = ctx.queueAcceptWaiter?.text === line ? ctx.queueAcceptWaiter.roundOpts : null;
+  let completed = false;
+  const finishRound = (result) => {
+    if (completed || !roundOpts?.onDone) return;
+    completed = true;
+    roundOpts.onDone(result);
+  };
   try {
     if (known) {
       ctx.agentsStarted = true;
@@ -1149,14 +1294,22 @@ async function handleMessage(line, ctx, staged) {
         }
       }
     }
-    return await runRound(line, ctx);
+    const result = await runRound(line, ctx, roundOpts ? {
+      beforeLap: roundOpts.beforeLap ?? null,
+      onFirstTurn: roundOpts.onFirstTurn ?? null,
+      suppressRoundAttention: !!roundOpts.suppressRoundAttention,
+    } : undefined);
+    finishRound(result);
+    return result;
   } catch (err) {
     rejectQueueWaiter(ctx, err, { refused: true });
+    finishRound({ ending: 'failed', stoppedReason: null, failedError: err?.message || String(err) });
     throw err;
   } finally {
     if (ctx.queueAcceptWaiter?.text === line) {
       rejectQueueWaiter(ctx, new Error('The board did not record the opening message.'), { refused: true });
     }
+    finishRound({ ending: 'failed', stoppedReason: null, failedError: 'The board did not finish the opening round.' });
   }
 }
 
@@ -1192,13 +1345,18 @@ async function runSummary(ctx, auto = false, extra) {
   const paused = !extra && ctx.autoDev?.status === 'paused' ? ctx.autoDev : null;
   if (paused) extra = pausedTask(paused);
   const autoDevMode = paused ? 'paused' : (extra && ctx.autoDev?.status === 'running' ? 'running' : null);
+  const summaryGrantId = activeFollowUpGrant(ctx);
+  const summaryExtra = summaryGrantId
+    ? [extra, instr.SUMMARY_SCHEDULE_FOLLOW_UP].filter(Boolean).join('\n')
+    : extra;
+  let draftScheduleSnapshot = null;
   let started = 0;
   let turns = 0;
   let used;
   log(ctx, auto ? '_(auto-summary)_\n\n' : '_(summary requested)_\n\n');
   ctx.busy = true;
   showHeader(ctx);
-  const { status, result } = await ctx.room.summary({ extra,
+  const { status, result } = await ctx.room.summary({ extra: summaryExtra,
     check: (text) => checkSummary(text, { autoDev: autoDevMode, noWorker: ctx.state.research ? 'research board' : ctx.state.analysis ? 'analysis board' : false }),
     onFormatNote(text, err) {
       log(ctx, `_(${text})_\n\n`);
@@ -1223,6 +1381,24 @@ async function runSummary(ctx, auto = false, extra) {
       if (m.error) {
         note(ctx, `✗ ${m.speaker} failed: ${m.text}`, true);
         toScreen(ctx, { type: 'agent-failure', agent: m.speaker, error: m.text });
+      } else if (!m.pass) {
+        const parsed = parseSummarySchedule(m.text);
+        const lineKey = parsed && !parsed.invalid ? `${parsed.queueId}@${parsed.when}` : null;
+        if (!lineKey) {
+          draftScheduleSnapshot = null;
+        } else if (!draftScheduleSnapshot || draftScheduleSnapshot.lineKey !== lineKey) {
+          const cur = boardQueue.inspectQueuedBoard(queueRoom(ctx), parsed.queueId);
+          draftScheduleSnapshot = {
+            lineKey,
+            queueId: parsed.queueId,
+            approved: cur ? {
+              kind: cur.kind,
+              researchKind: { deep: !!cur.researchKind?.deep, theoretical: !!cur.researchKind?.theoretical },
+              from: cur.from,
+              body: cur.body,
+            } : null,
+          };
+        }
       }
     },
   }).finally(() => { ctx.busy = false; showHeader(ctx); });
@@ -1231,6 +1407,7 @@ async function runSummary(ctx, auto = false, extra) {
     log(ctx, `**Summary** — ${label}\n\n${result.text}\n\n`);
     out(ctx, `\n${bold('Summary')} ${dim(`(${label})`)} ›\n${result.text}\n`);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(result) });
+    if (status === 'agreed') applyDelegatedSchedule(ctx, { result, snapshot: draftScheduleSnapshot, grantId: summaryGrantId });
     showHeader(ctx); // auto dev's offer follows the latest agreed summary
   }
   if (status === 'empty' && !auto) note(ctx, 'Nothing to summarize yet.');
@@ -1251,7 +1428,7 @@ async function runSummary(ctx, auto = false, extra) {
 // `speaker`: who the opening message is from (the User, auto dev's "Worker report", or "Scheduler").
 // `run`: the auto dev run this round belongs to: it is always summarized, and the summary decides what's next.
 // `beforeLap`: optional async hook checked before each lap after the first; returning a reason stops the round early.
-async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = null, onFirstTurn = null } = {}) {
+async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = null, onFirstTurn = null, suppressRoundAttention = false } = {}) {
   let started = 0;
   const roundStart = Date.now();
   let turns = 0;
@@ -1314,7 +1491,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     }
     // Scheduler rounds are represented by the task's lastRun, even if the task later runs again.
     const opening = ctx.state.transcript[openingIndex];
-    if (speaker !== 'Scheduler' && opening && !stoppedReason && !failedError) {
+    if (speaker !== 'Scheduler' && !suppressRoundAttention && opening && !stoppedReason && !failedError) {
       ctx.roundAttention = { index: openingIndex, opening, at: new Date().toISOString(),
         text: ending === 'all passed' ? 'Discussion round ended: everyone passed' : 'Discussion round ended: lap cap reached' };
     }
@@ -1504,6 +1681,21 @@ function attentionItems(rooms) {
         name, url: pageOf(root),
       };
       add([task.id], board, kind, `Scheduled research ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
+    }
+    for (const [queueId, appt] of Object.entries(readSchedule(root).queued ?? {})) {
+      const run = appt.lastRun;
+      if (!run?.at) continue;
+      const kind = run.status === 'ran' ? 'scheduled-done' : run.status === 'skipped' ? 'scheduled-skipped'
+        : ['failed', 'stopped'].includes(run.status) ? 'scheduled-failed' : null;
+      if (!kind) continue;
+      const name = run.board || null;
+      const boardName = name && name.startsWith('discussions/') ? name.slice('discussions/'.length) : name;
+      const open = name && contexts.find((ctx) => folderOf(ctx) === name || isBoard(ctx, boardName));
+      const board = open ? liveBoard(open) : {
+        title: (boardName && readCheckpoint(root, boardName)?.discussion?.title) || appt.title || name || firstLine(appt.approved?.body || 'Scheduled board'),
+        name: boardName, url: pageOf(root),
+      };
+      add(['queued', queueId], board, kind, `Scheduled board ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
     }
   }
   return items;
@@ -1801,11 +1993,15 @@ const boards = boardsModule.createBoards({
   pushMergedOnClose: (...args) => pushMergedOnClose(...args),
   refreshQuota, pushReplica, recoverWorkerOwner: (...args) => recoverWorkerOwner(...args),
   startThinking, stopThinking, setScreenThinking, when, describe,
-  writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args), pageOf,
+  writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args),
+  persistFollowUpGrant: (c, boardRef, grantId) => {
+    c.state.allowScheduledFollowUp = null;
+    scheduler.setFollowUpGrant(scheduleRoom(c), boardRef, !!grantId, grantId || null);
+  }, pageOf,
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
@@ -1853,7 +2049,12 @@ const scheduler = schedulerModule.createScheduler({
     listSchedulableBoards: (room) => listSchedulableBoards(ctxForRoom(room)),
     boardKindOfRef: (room, ref) => boardKindOfRef(ctxForRoom(room), ref),
     inspectResearchBoard: (room, boardName) => inspectResearchBoard(ctxForRoom(room), boardName),
+    inspectQueuedBoard: (room, req) => inspectQueuedTarget(ctxForRoom(room), req),
     runResearchBoard: (room, req) => runScheduledResearchBoard(ctxForRoom(room), req),
+  },
+  queue: {
+    inspectQueuedBoard: (room, id) => boardQueue.inspectQueuedBoard(queueRoom(ctxForRoom(room)), id),
+    startQueuedBoard: (room, id, expectedBody, opts) => boardQueue.startQueuedBoard(queueRoom(ctxForRoom(room)), id, expectedBody, opts),
   },
   providers: {
     testPrompt: (room, provider, model) => {
@@ -1871,7 +2072,10 @@ const scheduler = schedulerModule.createScheduler({
   notify: {
     onChange(room) {
       const ctx = ctxForRoom(room);
-      for (const c of siblings(ctx)) if (!c.stopped && c.screen) toScreen(c, { type: 'schedule' });
+      for (const c of siblings(ctx)) if (!c.stopped && c.screen) {
+        toScreen(c, { type: 'schedule' });
+        toScreen(c, { type: 'queue' });
+      }
       showHeader(ctx);
     },
     onNotice(room, text, error = false) {
@@ -1923,15 +2127,31 @@ function rejectQueueWaiter(ctx, err, { refused = false } = {}) {
   }
   waiter.reject(err instanceof Error ? err : new Error(String(err)));
 }
-async function sendQueuedText(targetCtx, queuedBoard, { onAccepted, onRefused } = {}) {
+export function scheduledRoundOutcome(res) {
+  const failedEnding = typeof res?.ending === 'string' && res.ending.endsWith('failed');
+  const status = res?.stoppedReason ? 'stopped' : (res?.failedError || failedEnding) ? 'failed' : 'ran';
+  const reason = res?.stoppedReason ?? res?.failedError ?? (failedEnding ? res.ending : null);
+  return { status, reason };
+}
+async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, beforeLap = null, onFirstTurn = null, onAccepted, onRefused } = {}) {
   if (queuedBoard.kind === 'workbench') {
-    const err = await sendWorkbenchInstruction(targetCtx, queuedBoard.body, undefined, { strict: true });
+    let resolveCompletion;
+    const completion = scheduled ? new Promise((r) => { resolveCompletion = r; }) : null;
+    const err = await sendWorkbenchInstruction(targetCtx, queuedBoard.body, undefined, {
+      strict: true,
+      onDone: resolveCompletion ? (res) => {
+        const status = res?.stopped ? 'stopped' : res?.error ? 'failed' : 'ran';
+        const reason = res?.error ?? (res?.stopped ? 'Stopped' : null);
+        resolveCompletion({ status, reason, boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null });
+      } : null,
+    });
     if (typeof err === 'string') {
       onRefused?.();
       throw new Error(err);
     }
     onAccepted?.();
-    return;
+    if (scheduled) onFirstTurn?.({ boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null });
+    return { completion };
   }
   if (targetCtx.stopped || targetCtx.input?.closed) {
     onRefused?.();
@@ -1951,8 +2171,36 @@ async function sendQueuedText(targetCtx, queuedBoard, { onAccepted, onRefused } 
     onRefused?.();
     throw new Error('This board cannot accept messages.');
   }
+  let resolveCompletion;
+  const completion = scheduled ? new Promise((r) => { resolveCompletion = r; }) : null;
+  const roundOpts = scheduled ? {
+    suppressRoundAttention: true,
+    onFirstTurn: () => onFirstTurn?.({
+      boardName: targetCtx.board?.name ?? null,
+      boardTitle: targetCtx.board?.title || targetCtx.board?.name || null,
+    }),
+    beforeLap: beforeLap ? async (lap) => {
+      const activeProviders = [...new Set((targetCtx.room?.agents ?? [])
+        .filter((a) => !(targetCtx.state?.disabledAgents ?? []).includes(a.name))
+        .map((a) => a.provider))];
+      return beforeLap({
+        lap,
+        activeProviders,
+        fetchQuota: async () => {
+          const q = await targetCtx.usage.fetchQuota();
+          refreshQuota(targetCtx, q).catch(() => {});
+          return q;
+        },
+        checkQuotaFloor: (q, providers, floor, opts) => targetCtx.usage.checkQuotaFloor(q, providers, floor, opts),
+      });
+    } : null,
+    onDone: (res) => {
+      const { status, reason } = scheduledRoundOutcome(res);
+      resolveCompletion?.({ status, reason, boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null });
+    },
+  } : null;
   await new Promise((resolve, reject) => {
-    targetCtx.queueAcceptWaiter = { text: queuedBoard.body, resolve, reject, onAccepted, onRefused };
+    targetCtx.queueAcceptWaiter = { text: queuedBoard.body, resolve, reject, onAccepted, onRefused, roundOpts };
     Promise.resolve().then(() => sayFn(queuedBoard.body, false, queuedBoard.kind === 'research' ? queuedBoard.researchKind : undefined)).then(
       (warning) => {
         if (typeof warning === 'string') rejectQueueWaiter(targetCtx, new Error(warning), { refused: true });
@@ -1960,6 +2208,7 @@ async function sendQueuedText(targetCtx, queuedBoard, { onAccepted, onRefused } 
       (err) => rejectQueueWaiter(targetCtx, err, { refused: true }),
     );
   });
+  return { completion };
 }
 const boardQueue = queueModule.createQueue({
   boardKinds,
@@ -1973,6 +2222,12 @@ const boardQueue = queueModule.createQueue({
       return sourceBoardView(ctx, ref, resolveSourceBoard(ctx.cwd, ref), openList(ctx));
     },
     startQueuedBoard: (room, req) => startQueueBoard(ctxForQueueRoom(room), { ...req, sendToBoard: sendQueuedText }),
+  },
+  schedule: {
+    getFor: (room, qb) => scheduler.getQueuedSchedule(scheduleRoom(ctxForQueueRoom(room)), qb.id, qb),
+    onManualStart: (room, id) => scheduler.clearQueuedSchedule(scheduleRoom(ctxForQueueRoom(room)), id),
+    onDrop: (room, id) => scheduler.clearQueuedSchedule(scheduleRoom(ctxForQueueRoom(room)), id),
+    onEdit: (room, id) => scheduler.markQueuedNeedsReapproval(scheduleRoom(ctxForQueueRoom(room)), id),
   },
   notify: {
     onChange(room) {

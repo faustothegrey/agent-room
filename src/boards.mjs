@@ -14,7 +14,7 @@ export function createBoards({
   plural, shopOf, laneState, lanesOf, runningTasks, queuedTasks,
   workNote, queueWork, pump, autoDevInput, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
   recoverWorkerOwner, startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
-  broadcastSchedule, pageOf, modelLabel, currentSettings, saveClosed,
+  broadcastSchedule, persistFollowUpGrant = null, pageOf, modelLabel, currentSettings, saveClosed,
 }) {
 const SECTIONS = ['archive', 'deferred'];
 const DATED = /^\d{4}-\d{2}-\d{2}-/;
@@ -693,6 +693,7 @@ async function openBoard(ctx, line, stagedFolder, { continuedFrom = null } = {})
         if (analysis) writeFileSync(join(dir, ANALYSIS_MARKER), 'analysis\n');
         if (continuedFrom) writeFileSync(join(dir, CONTINUED_FROM_MARKER), formatContinuedFrom(continuedFrom));
         ctx.board = { name, dir, title: title ?? `${kindCap} — ${when(now)}`, continued: false };
+        persistFollowUpGrant?.(ctx, folderOf(ctx), workbench ? null : (ctx.state.allowScheduledFollowUp || null));
         log(ctx, how);
       }
       const { title, dir } = ctx.board;
@@ -2359,7 +2360,33 @@ function boardUrlForRef(ctx, boardRef) {
   return existing ? pageOf(existing) : null;
 }
 
-async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, onBoardCreated, onBeforeSend, onAccepted, onRefused, sendToBoard }) {
+function inspectQueuedTarget(ctx, { kind, pendingBoardRef = null } = {}) {
+  const open = pendingBoardRef
+    ? siblings(ctx).find((c) => !c.stopped && (folderOf(c) === pendingBoardRef || refOf(c) === pendingBoardRef))
+    : null;
+  const cpKey = pendingBoardRef
+    ? (pendingBoardRef.startsWith('discussions/') ? pendingBoardRef.slice('discussions/'.length) : pendingBoardRef)
+    : null;
+  const saved = pendingBoardRef && !open ? readCheckpoint(ctx, cpKey) : null;
+  if (kind === 'workbench') {
+    const spec = open?.workerSpec ?? saved?.workerSpec ?? roomDefaults(ctx).worker ?? ctx.workerSpec ?? 'claude';
+    const parsed = parseSpec(spec, true);
+    return { agents: [{ name: parsed.name, provider: parsed.provider, model: parsed.model ?? '' }] };
+  }
+  const specs = open?.agentSpecs ?? saved?.agentSpecs ?? roomDefaults(ctx).agents ?? ctx.agentSpecs ?? '';
+  const configured = specs.split(',').filter(Boolean).map((s) => parseSpec(s));
+  const disabled = (open ? open.state : saved?.state)?.disabledAgents ?? [];
+  const agents = (open?.room?.agents ?? configured)
+    .filter(({ name }) => !disabled.includes(name))
+    .map(({ name, provider, model }) => ({
+      name,
+      provider,
+      model: model ?? configured.find((a) => a.name === name && a.provider === provider)?.model ?? '',
+    }));
+  return { agents };
+}
+
+async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, scheduled = false, beforeLap = null, onFirstTurn = null, onBoardCreated, onBeforeSend, onAccepted, onRefused, sendToBoard }) {
   let targetCtx = null;
   let createdBeside = false;
   if (pendingBoardRef) {
@@ -2420,13 +2447,16 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, onBoa
   }
   const boardRefValue = folderOf(targetCtx);
   onBeforeSend?.(boardRefValue);
-  await sendToBoard(targetCtx, queuedBoard, {
+  const sendResult = await sendToBoard(targetCtx, queuedBoard, {
+    scheduled,
+    beforeLap,
+    onFirstTurn,
     onAccepted: () => onAccepted?.(boardRefValue),
     onRefused: () => onRefused?.(boardRefValue),
   });
   const url = pageOf(targetCtx);
-  if (targetCtx !== ctx && ctx.screen) goto(ctx, targetCtx);
-  return { boardRef: boardRefValue, url, alreadyAccepted: false };
+  if (!scheduled && targetCtx !== ctx && ctx.screen) goto(ctx, targetCtx);
+  return { boardRef: boardRefValue, url, alreadyAccepted: false, ...(sendResult?.completion ? { completion: sendResult.completion } : {}) };
 }
 
 // Narrow LaneActions-facing port owned by Boards: resolves sprints, checks closed state,
@@ -2510,5 +2540,5 @@ const workshopBoards = {
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
 }

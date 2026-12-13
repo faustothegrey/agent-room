@@ -457,3 +457,127 @@ it('renders unavailable queue source boards as muted non-clickable text without 
   expect(fetchSpy.mock.calls.some(([url]) => url === '__say')).toBe(false);
   expect(screen.queryByText('Missing body')).toBeNull();
 });
+
+it('opens Schedule start… with full preview and default now date/time, saves the appointment, and shows time and state on the row', async () => {
+  const schedulePosts: Record<string, unknown>[] = [];
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '__schedule' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+      schedulePosts.push(body);
+      const saved = {
+        id: String(body.queueId),
+        title: String(body.title ?? ''),
+        startAt: new Date(`${body.date}T${body.time}:00`).toISOString(),
+        approved: body.approved,
+        state: 'scheduled',
+        reason: null,
+        running: false,
+        lastRun: null,
+      };
+      return { ok: true, status: 200, json: async () => ({ quotaFloor: 20, tasks: [], queued: [saved] }), text: async () => '' } as Response;
+    }
+    return baseFetch(url, init);
+  });
+
+  setup();
+  const user = userEvent.setup();
+  await screen.findByText('Second research');
+
+  const menu = screen.getByLabelText('Queue actions for Second research').closest('details')!;
+  await user.click(within(menu).getByText('⋯'));
+  await user.click(within(menu).getByRole('button', { name: 'Schedule start…' }));
+
+  const dialog = screen.getByRole('dialog', { name: 'Schedule start for Second research' });
+  expect(dialog.textContent).toContain('Research board');
+  expect(dialog.textContent).toContain('Deep');
+  expect(dialog.textContent).toContain('From: discussions/2026-12-12-alpha');
+  expect(dialog.textContent).toContain('Second exact prompt');
+  const dateInput = within(dialog).getByLabelText('Date (local)') as HTMLInputElement;
+  const timeInput = within(dialog).getByLabelText('Time (local)') as HTMLInputElement;
+  expect(dateInput.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(timeInput.value).toMatch(/^\d{2}:\d{2}$/);
+
+  await user.clear(dateInput);
+  await user.type(dateInput, '2026-12-20');
+  await user.clear(timeInput);
+  await user.type(timeInput, '04:30');
+  await user.click(within(dialog).getByRole('button', { name: 'Schedule start' }));
+
+  await waitFor(() => expect(schedulePosts.length).toBe(1));
+  expect(schedulePosts[0]).toEqual({
+    action: 'scheduleQueue',
+    queueId: 'b.md',
+    title: 'Second research',
+    date: '2026-12-20',
+    time: '04:30',
+    approved: {
+      kind: 'research',
+      researchKind: { deep: true, theoretical: false },
+      from: 'discussions/2026-12-12-alpha',
+      body: 'Second exact prompt',
+    },
+  });
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Schedule start for Second research' })).toBeNull());
+  expect(await screen.findByText(/⏰ .* · Scheduled/)).toBeTruthy();
+});
+
+it('shows Allow one scheduled follow-up in Actions ▾ and header indicator on discussion boards (hidden on workbenches), and shows delegated agreement on Queue rows', async () => {
+  const permPosts: Record<string, unknown>[] = [];
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'delegated.md',
+      kind: 'workbench',
+      title: 'Delegated fix',
+      body: 'Apply fix.',
+      schedule: {
+        id: 'delegated.md',
+        title: 'Delegated fix',
+        startAt: '2026-12-20T09:30:00Z',
+        approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-alpha', body: 'Apply fix.' },
+        state: 'scheduled',
+        reason: null,
+        running: false,
+        lastRun: null,
+        delegated: { board: 'discussions/2026-12-12-alpha', boardTitle: 'Alpha' },
+      },
+    }),
+  ];
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '__follow-up-permission' && init?.method === 'POST') {
+      permPosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+      return { ok: true, status: 204, json: async () => ({}), text: async () => '' } as Response;
+    }
+    return baseFetch(url, init);
+  });
+
+  setup({ allowScheduledFollowUp: false });
+  const user = userEvent.setup();
+
+  // Queue row shows delegated agreement provenance.
+  expect(await screen.findByText(/by agreement on Alpha/)).toBeTruthy();
+
+  // Header indicator is hidden while off.
+  expect(document.getElementById('disc-followup')).toBeNull();
+
+  // Open Actions ▾ and toggle Allow one scheduled follow-up on.
+  const actions = document.getElementById('actions-menu')!;
+  await user.click(within(actions).getByText('Actions'));
+  const checkbox = within(actions).getByRole('checkbox', { name: /Allow one scheduled follow-up/i }) as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+  expect(actions.textContent).toContain('workbench included');
+
+  await user.click(checkbox);
+  await waitFor(() => expect(permPosts).toEqual([{ allow: true }]));
+  await waitFor(() => expect(document.getElementById('disc-followup')?.textContent).toContain('1 scheduled follow-up allowed'));
+
+  // On a workbench, the checkbox and header indicator are not shown.
+  cleanup();
+  setup({ workbench: true, allowScheduledFollowUp: false });
+  const wbActions = document.getElementById('actions-menu');
+  if (wbActions) {
+    expect(within(wbActions).queryByRole('checkbox', { name: /Allow one scheduled follow-up/i })).toBeNull();
+  }
+  expect(document.getElementById('disc-followup')).toBeNull();
+});

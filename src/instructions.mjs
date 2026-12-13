@@ -90,6 +90,10 @@ If you accept it as it is, reply exactly PASS. Otherwise reply with a complete r
 (not a list of changes); your revision counts as your acceptance of it.
 ${SUMMARY_FORMAT}{extra}`;
 
+export const SUMMARY_SCHEDULE_FOLLOW_UP = `The User has allowed this board to schedule one queued follow-up (including a workbench).
+If you agree to schedule a queued board whose from: names this board, add one line at the end (before any Outcome line):
+Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>`;
+
 // The per-turn framing that carries the messages an agent has not seen yet (room.mjs promptFor).
 export const NEW_MESSAGES = `New messages since your last turn:
 
@@ -214,6 +218,7 @@ export const instructionSets = [
       { id: 'summary-format', intent: 'The agreed summary structure by points: Agreed, Disputed, Open, Next step, Later.', when: 'during /summary and auto-summaries', content: SUMMARY_FORMAT },
       { id: 'summary-draft', intent: 'Asks one agent to draft the summary.', when: 'during /summary (the drafter)', content: SUMMARY_DRAFT },
       { id: 'summary-review', intent: 'Asks each other agent to accept (PASS) or revise the current summary.', when: 'during /summary (the reviewers)', content: SUMMARY_REVIEW },
+      { id: 'summary-schedule-follow-up', intent: 'Tells discussion agents they may add a Schedule: line when the User has allowed one scheduled follow-up for the board.', when: 'during /summary when Allow one scheduled follow-up is on', content: SUMMARY_SCHEDULE_FOLLOW_UP },
     ],
   },
   {

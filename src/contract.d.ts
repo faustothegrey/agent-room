@@ -115,6 +115,7 @@ export interface Room {
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   continuedFrom?: ContinuedFromInfo | null;
+  allowScheduledFollowUp?: boolean;
   workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
   failedAgents: { name: string; disabled: boolean }[]; autoDev: AutoDev | null; workerStop: WorkerStop | null;
   retryId: string | null; transcript: string | null; checkpoints: BoardCheckpoint[]; closedBoards: string[];
@@ -152,10 +153,25 @@ export interface NoteSaved { id: string; title?: string; savedAt: string }
 // { action, … } (floor, toggle, delete, add, edit) answers with the new schedule.
 export interface ScheduleRun { at?: string | null; status: 'ran' | 'skipped' | 'stopped' | 'failed' | string; reason?: string | null; board?: string }
 export interface ScheduleTask { id: string; kind: 'research' | 'recurring'; title?: string | null; board?: string | null; date?: string; time: string; prompt: string; enabled: boolean; researchKind?: ResearchKind; running?: boolean; lastRun?: ScheduleRun | null }
-export interface ScheduleData { quotaFloor?: number; tasks: ScheduleTask[] }
+export type QueuedScheduleState = 'scheduled' | 'waiting' | 'running' | 'needs-reapproval' | 'needs-review' | 'done' | 'stopped' | 'failed';
+export interface ScheduledQueuedApproved { kind: BoardKind; researchKind: ResearchKind; from: string; body: string }
+export interface ScheduledQueuedBoard {
+  id: string;
+  title: string;
+  startAt: string;
+  approved: ScheduledQueuedApproved;
+  state: QueuedScheduleState;
+  reason: string | null;
+  running: boolean;
+  lastRun: ScheduleRun | null;
+  delegated?: { board: string; boardTitle?: string | null } | null;
+}
+export interface ScheduleData { quotaFloor?: number; tasks: ScheduleTask[]; queued?: ScheduledQueuedBoard[] }
 export type ScheduleRequest = { action: 'floor'; quotaFloor: number } | { action: 'toggle'; id: string; enabled: boolean } | { action: 'delete'; id: string }
   // researchKind: the kind the task's board is created with (missing: Feasibility); kept as it was once the task has a board.
-  | ({ action: 'add' } | { action: 'edit'; id: string }) & { researchKind?: ResearchKind } & ({ kind: 'research'; title: string; date: string; time: string; prompt: string } | { kind: 'recurring'; title: string; time: string; prompt: string; enabled: boolean });
+  | ({ action: 'add' } | { action: 'edit'; id: string }) & { researchKind?: ResearchKind } & ({ kind: 'research'; title: string; date: string; time: string; prompt: string } | { kind: 'recurring'; title: string; time: string; prompt: string; enabled: boolean })
+  | { action: 'scheduleQueue'; queueId: string; title?: string; date?: string; time?: string; startAt?: string; approved: ScheduledQueuedApproved }
+  | { action: 'cancelQueued'; queueId: string };
 // GET/POST __queue (Boards board queue): room-local Markdown queued boards in discussions/queue/ with order and pending launch state.
 export type QueuePendingStatus = 'created' | 'sending' | 'accepted';
 export interface QueuedBoard {
@@ -172,6 +188,7 @@ export interface QueuedBoard {
   pendingBoard: string | null;
   pendingStatus: QueuePendingStatus | null;
   starting: boolean;
+  schedule?: ScheduledQueuedBoard | null;
 }
 export interface QueueData { queuedBoards: QueuedBoard[] }
 export type QueueRequest =
@@ -314,6 +331,7 @@ export type SettingsSaveRequest = RoomSettings & { scope: 'talk' | 'work' } | { 
 export interface SettingsSaveReply { applied: boolean; workerApplied?: boolean; settings?: RoomSettings }
 // POST __agent-enabled: an agent of this discussion left out (or back) from its next round; member: from the members panel.
 export interface AgentEnabledRequest { name: string; enabled: boolean; member?: boolean }
+export interface FollowUpPermissionRequest { allow: boolean }
 export interface SettingsReply { settings: RoomSettings; defaults?: RoomSettings; launchDefaults?: RoomSettings; started: boolean; models: Partial<Record<AgentSettings['provider'], { id: string; label: string }[]>> }
 export interface RetryRequest { id: string; settings?: RoomSettings & { scope: 'work' } }
 export interface WorkRequest { text: string; files?: SayAttachment[] }

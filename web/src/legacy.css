@@ -471,11 +471,20 @@ a.queue-source-link:hover, button.queue-source-link:hover { text-decoration: und
 .queue-why { margin-bottom: .25rem; }
 .queue-body, .queue-confirm-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: .25rem 0 0; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: Canvas; max-height: 14rem; overflow: auto; }
 .queue-pending-badge { color: light-dark(#b45309, #fcd34d); font-weight: 500; }
+.queue-schedule-badge { color: var(--dim); font-weight: 500; }
+.queue-schedule-badge.ok { color: light-dark(#15803d, #86efac); }
+.queue-schedule-badge.warn { color: light-dark(#b45309, #fcd34d); }
+.queue-schedule-badge.err { color: light-dark(#b91c1c, #fca5a5); }
 .queue-dialog { max-width: 34rem; width: min(34rem, 92vw); }
 .queue-form { display: flex; flex-direction: column; gap: .55rem; }
 .queue-form label { display: flex; flex-direction: column; gap: .2rem; font-size: .82rem; }
-.queue-form input[type="text"], .queue-form select, .queue-form textarea { font: inherit; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: Canvas; color: CanvasText; }
+.queue-form input[type="text"], .queue-form input[type="date"], .queue-form input[type="time"], .queue-form select, .queue-form textarea { font: inherit; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 4px; background: Canvas; color: CanvasText; }
 .queue-research-kind { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; font-size: .82rem; }
 .queue-form label.queue-check { flex-direction: row; align-items: center; gap: .35rem; }
 .queue-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .6rem; }
 .queue-error { color: light-dark(#b91c1c, #fca5a5); font-size: .82rem; margin: .25rem 0; }
+.menu-check { display: flex; align-items: flex-start; gap: .45rem; padding: .35rem .6rem; font-size: .82rem; cursor: pointer; user-select: none; }
+.menu-check:hover { background: color-mix(in srgb, CanvasText 8%, transparent); }
+.menu-check input { margin-top: .15rem; }
+.menu-check-hint { display: block; font-size: .72rem; color: var(--dim); }
+#disc-followup { font-size: .74rem; font-weight: 500; padding: .1rem .45rem; border-radius: 999px; border: 1px solid light-dark(#2563eb, #60a5fa); color: light-dark(#1d4ed8, #93c5fd); background: light-dark(#eff6ff, #172554); white-space: nowrap; }
