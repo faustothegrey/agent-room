@@ -146,3 +146,4 @@ auto dev: quota guard uses the Schedule floor from cycle 2 on, and Restart sends
 finished state: live auto-merge, restart, Close/Resume, branch cleanup, and ending on new activity
 finished state: pending merge stays work ready live and is not finished after restart
 finished state: agreed FINISH whose work was discarded is not finished
+header() exposes continuedFrom across open, paused, closed/archived/deferred/converted, moved, and unavailable sources
