@@ -8,7 +8,7 @@ import { appendToTranscript } from '../src/room.mjs';
 import { checkQuotaFloor } from '../src/usage.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
 
-function makeWorkshopFixture(initialFacts, { readMerged = () => null } = {}) {
+function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWork: persistWorkOverride = null } = {}) {
   let facts = { ...initialFacts };
   const notes = [];
   const logs = [];
@@ -47,7 +47,10 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null } = {}) {
       if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
       return workQueues.get(name);
     },
-    persistWork: (_h, name) => { persisted.push(name); },
+    persistWork: (_h, name, opts) => {
+      if (persistWorkOverride) return persistWorkOverride(_h, name, opts);
+      persisted.push(name);
+    },
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: (_h, text) => { logs.push(text); },
@@ -1312,4 +1315,45 @@ test('waitingState: finished is derived from agreed FINISH summary and durable m
   // 7. New discussion message ends finished.
   f.handle.state.transcript.push({ speaker: 'User', text: 'One more thing' });
   assert.equal(f.workshop.waitingState(f.handle).finished, false);
+});
+
+test('workshop: failed persistWork on queue stops the send, reports the text to send again, and refuses strict workbench sends', async () => {
+  const persistCalls = [];
+  const f = makeWorkshopFixture({
+    kind: 'workbench',
+    roomType: 'app',
+    isDataAnalysis: false,
+    hasWorker: true,
+    allowsAutoDev: false,
+    started: true,
+    name: '2026-12-14-wb',
+    owner: 'board:2026-12-14-wb',
+    label: '2026-12-14-wb',
+  }, {
+    persistWork: (_h, name, opts) => {
+      persistCalls.push({ name, strict: !!opts?.strict });
+      if (opts?.strict) throw new Error('EACCES: read-only');
+    },
+  });
+  f.handle.logPath = '/tmp/wb-session.md';
+
+  const text = 'Fix the bug\nwith two lines';
+  const err = f.workshop.queueWork(f.handle, text);
+  assert.match(err, /Couldn't save the worker task record of 2026-12-14-wb: EACCES: read-only/);
+  assert.deepEqual(persistCalls, [{ name: '2026-12-14-wb', strict: true }]);
+  assert.equal(f.workshop.workerLane(f.handle, '2026-12-14-wb').tasks.length, 0);
+  assert.equal(f.handle.workPending ?? 0, 0);
+  assert.equal(f.lanePlaceCalls.length, 0);
+  assert.equal(f.notes.length, 1);
+  assert.equal(f.notes[0].error, true);
+  assert.match(f.notes[0].text, /Couldn't save the worker task record of 2026-12-14-wb: EACCES: read-only/);
+  assert.match(f.notes[0].text, /The instruction was not sent\. Here it is, to send again:/);
+  assert.ok(f.notes[0].text.includes(text));
+
+  // Strict workbench send (used by Queue Start) returns the refusal string without emitting a note.
+  const strictErr = await f.workshop.sendWorkbenchInstruction(f.handle, text, undefined, { strict: true });
+  assert.match(strictErr, /Couldn't save the worker task record of 2026-12-14-wb: EACCES: read-only/);
+  assert.equal(f.notes.length, 1);
+  assert.equal(f.workshop.workerLane(f.handle, '2026-12-14-wb').tasks.length, 0);
+  assert.equal(f.lanePlaceCalls.length, 0);
 });

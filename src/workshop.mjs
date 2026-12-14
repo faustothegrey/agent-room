@@ -538,7 +538,8 @@ function relay(ctx, s) {
   log(ctx, `**${notice.speaker}**\n\n${notice.text}\n\n`);
   toScreen(ctx, { type: 'message', message: ctx.docs?.messageView ? ctx.docs.messageView(notice) : notice });
   showHeader(ctx);
-  queueWork(ctx, s.instruction.text, run);
+  const err = queueWork(ctx, s.instruction.text, run);
+  if (typeof err === 'string') { run.waiting = false; pauseAutoDev(ctx, err); }
 }
 // The User typed something: a running auto dev pauses. A worker already running finishes, and its
 // report is still shown and discussed, but nothing more is sent.
@@ -816,8 +817,10 @@ async function retryWork(ctx, id, settings = null) {
     if (settings) await saveSettings(ctx, { ...settings, scope: 'work' });
     if (ctx.retryFailure !== failure || ctx.stopped) throw new Error('This failure is no longer available for retry.');
     if (failure.run && ctx.autoDev === failure.run) failure.run.waiting = true;
-    queueWork(ctx, failure.text, failure.run, failure.rollback, failure, { catchUp: !!failure.catchUp });
+    const err = queueWork(ctx, failure.text, failure.run, failure.rollback, failure, { catchUp: !!failure.catchUp, strict: true });
+    if (typeof err === 'string') throw new Error(err);
   } catch (err) {
+    if (failure.run && ctx.autoDev === failure.run) failure.run.waiting = false;
     if (ctx.retryFailure === failure) failure.available = true;
     showHeader(ctx);
     throw err;
@@ -846,40 +849,64 @@ async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onD
       return refuse(afterOpening);
     }
   }
+  let placed = false;
   if (staged && !moved) {
-    try { text = staged.placeIn(join(ctx.board.dir, 'files')); }
+    try { text = staged.placeIn(join(ctx.board.dir, 'files')); placed = true; }
     catch (err) { return refuse(`Couldn't save the attachments: ${err.message}`); }
   }
-  queueWork(ctx, text, null, null, null, { onDone });
+  const err = queueWork(ctx, text, null, null, null, { onDone, strict: !!(staged || strict) });
+  if (typeof err === 'string') {
+    if (moved || placed) staged.removeFrom(join(ctx.board.dir, 'files'));
+    return (staged || strict) ? err : undefined;
+  }
 }
-function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, onDone = null } = {}) {
+function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, onDone = null, strict = false } = {}) {
   const f = boards.boardFacts(ctx);
   if (!f.hasWorker) {
     if (f.kind === 'brainstorm') {
       const msg = f.isDataAnalysis ? 'A brainstorm has no worker.' : BRAINSTORM_NO_WORK;
-      return note(ctx, `✗ ${msg} The instruction was not sent.`, true);
+      return strict ? msg : note(ctx, `✗ ${msg} The instruction was not sent.`, true);
     }
     const hint = f.isDataAnalysis ? '' : ' Open a sprint to send work.';
-    return note(ctx, `✗ ${f.kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint} The instruction was not sent.`, true);
+    const msg = `${f.kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint}`;
+    return strict ? msg : note(ctx, `✗ ${msg} The instruction was not sent.`, true);
   }
-  if (f.name && shopOf(ctx).closing?.has(f.name)) return note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
-  if (ctx.screen?.workerInfo?.disabled) return note(ctx, `✗ ${ctx.screen.workerInfo.lines[0]} The instruction was not sent.`, true);
-  if (ctx.stopped) return note(ctx, 'This room is ending: the instruction was not sent.', true);
-  boards.markStarted(ctx);
-  if (!catchUp) ctx.workReady = false;
+  if (f.name && shopOf(ctx).closing?.has(f.name)) {
+    return strict ? 'This sprint is closing.' : note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
+  }
+  if (ctx.screen?.workerInfo?.disabled) {
+    const msg = ctx.screen.workerInfo.lines[0];
+    return strict ? msg : note(ctx, `✗ ${msg} The instruction was not sent.`, true);
+  }
+  if (ctx.stopped) return strict ? 'This room is ending.' : note(ctx, 'This room is ending: the instruction was not sent.', true);
   const shop = shopOf(ctx);
-  let done;
-  const finished = new Promise((r) => { done = r; });
   // Recorded in its discussion's checkpoint (see "Work in flight"); a brainstorm sends none (see BRAINSTORM_NO_WORK).
   const workName = f.name;
   const record = workName ? { id: randomBytes(6).toString('hex'), task: text, at: new Date().toISOString() } : null;
+  if (record) {
+    const queued = workOf(shop, workName).queued;
+    if (retry) queued.unshift(record); else queued.push(record);
+    try {
+      persistWork(ctx, workName, { strict: true });
+    } catch (err) {
+      const i = queued.indexOf(record);
+      if (i >= 0) queued.splice(i, 1);
+      const reason = `Couldn't save the worker task record of ${workName}: ${err.message}`;
+      if (strict) return reason;
+      note(ctx, `✗ ${reason}\nThe instruction was not sent. Here it is, to send again:\n\n${text}\n`, true);
+      return reason;
+    }
+  }
+  boards.markStarted(ctx);
+  if (!catchUp) ctx.workReady = false;
+  let done;
+  const finished = new Promise((r) => { done = r; });
   shop.sent = (shop.sent ?? 0) + 1; // the order sent, across lanes: one worker session's tasks keep it
   const task = { origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry, catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent, worker: ctx.worker, owner: f.owner, label: f.label };
   if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped }));
   const tasks = laneState(shop, workName).tasks;
   if (retry) { const i = tasks.findIndex((t) => t.sent > retry.sent); tasks.splice(i < 0 ? tasks.length : i, 0, task); }
   else tasks.push(task);
-  if (record) { const queued = workOf(shop, workName).queued; if (retry) queued.unshift(record); else queued.push(record); persistWork(ctx, workName); }
   ctx.workDispatchedLen = ctx.state?.transcript?.length ?? 0;
   ctx.workPending = (ctx.workPending ?? 0) + 1;
   showHeader(ctx);

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { checkpointDirectory } from '../src/checkpoints.mjs';
 import { createQueue, parseQueuedBoardMarkdown, serializeQueuedBoardMarkdown } from '../src/queue.mjs';
 import * as boardKinds from '../src/board-kinds.mjs';
 import { createBoards } from '../src/boards.mjs';
@@ -815,4 +816,98 @@ test('ui.getQueue resolves queued board source refs via existing source board re
     from: 'discussions/2026-12-10-does-not-exist',
   });
   assert.equal(byId.get('2026-12-12-none.md')?.source, null);
+});
+
+test('failing checkpoint write refuses worker instruction with text to send again and keeps queued workbench job', async (t) => {
+  const room = makeTempRoom(t);
+  const cpDir = checkpointDirectory(room.root);
+  t.after(() => {
+    try { chmodSync(cpDir, 0o700); } catch {}
+    rmSync(cpDir, { recursive: true, force: true });
+  });
+
+  const wbText = 'Apply the quick workbench fix.';
+  const boardFile = writeAgentQueuedBoard(
+    room.root,
+    '2026-12-14-wb-save-fail.md',
+    serializeQueuedBoardMarkdown({ kind: 'workbench', title: 'Save fail wb', body: wbText }),
+  );
+
+  const ui = await import(`../src/ui.mjs?v=queue-cp-fail-${Date.now()}`);
+  const rooms = new Map();
+  const noted = [];
+  const makeCtx = async (contextTag = null) => {
+    const ctx = {
+      cwd: room.root,
+      queueStateFile: room.queueStateFile,
+      agentSpecs: 'claude:A',
+      workerSpec: 'claude:W',
+      board: null,
+      state: { transcript: [], seen: new Map() },
+      sessions: new Map(),
+      totals: {},
+      noScreen: true,
+      out: () => {},
+      print: () => {},
+      input: { closed: false },
+      hub: {
+        rooms,
+        async addRoom(_cwd, opts) {
+          const next = await makeCtx(opts.context);
+          return { ctx: next, existing: false };
+        },
+      },
+    };
+    Object.assign(ctx, await ui.load(ctx, `?v=queue-cp-fail-${Date.now()}`));
+    const key = contextTag ? `${ctx.key}#${contextTag}` : ctx.key;
+    rooms.set(key, ctx);
+    return ctx;
+  };
+
+  const rootCtx = await makeCtx();
+  t.after(() => { for (const c of rooms.values()) c.stopped = true; });
+
+  // Block checkpoint writes by making this room's checkpoint directory read-only.
+  mkdirSync(cpDir, { recursive: true, mode: 0o700 });
+  chmodSync(cpDir, 0o500);
+
+  // 1. Queue Start for a workbench treats checkpoint write failure as a refusal and keeps the job queued.
+  await assert.rejects(
+    () => ui.saveQueue(rootCtx, { action: 'start', id: '2026-12-14-wb-save-fail.md', expectedBody: wbText }),
+    /Couldn't save the worker task record/,
+  );
+  assert.equal(existsSync(boardFile), true, 'queued workbench file stays in Queue after checkpoint write failure');
+  const afterFail = ui.getQueue(rootCtx).queuedBoards;
+  assert.equal(afterFail.length, 1);
+  assert.equal(afterFail[0].starting, false);
+  assert.equal(afterFail[0].pendingStatus, 'created');
+  const wbCtx = [...rooms.values()].find((c) => c !== rootCtx && c.board);
+  assert.ok(wbCtx, 'workbench board was created');
+  assert.equal(wbCtx.workPending ?? 0, 0, 'no worker task was queued');
+
+  // 2. Direct send (non-strict) on a sprint with lastRound (saveCheckpoint path) also refuses and shows the text to send again.
+  const sprintDir = join(room.root, 'discussions', '2026-12-14-sprint-save-fail');
+  mkdirSync(join(sprintDir, 'transcripts'), { recursive: true });
+  const sprintLog = join(sprintDir, 'transcripts', 'session-2026-12-14-0200.md');
+  writeFileSync(sprintLog, '# Sprint\n\n');
+  rootCtx.board = { name: '2026-12-14-sprint-save-fail', dir: sprintDir, title: 'Sprint' };
+  rootCtx.logPath = sprintLog;
+  rootCtx.lastRound = { sessions: [], state: { transcript: [], seen: [] }, totals: {}, doc: null };
+  const manualText = 'Refactor the worker checkpoint path';
+  noted.length = 0;
+  rootCtx.noScreen = false;
+  rootCtx.docs = { ...rootCtx.docs, broadcast: (_s, ev) => { if (ev.type === 'note') noted.push(ev); } };
+  ui.queueWork(rootCtx, manualText);
+  assert.equal(rootCtx.workPending ?? 0, 0, 'sprint instruction was not queued');
+  assert.ok(noted.some((m) => m.error && m.text.includes("Couldn't save the worker task record") && m.text.includes('to send again') && m.text.includes(manualText)));
+
+  // 3. Unblock checkpoint writes and retry Queue Start without forceResend -> succeeds and clears the queued job.
+  chmodSync(cpDir, 0o700);
+  wbCtx.worker.turn = async () => 'Done.';
+  const retried = await ui.saveQueue(rootCtx, { action: 'start', id: '2026-12-14-wb-save-fail.md', expectedBody: wbText });
+  assert.equal(retried.ok, true);
+  assert.equal(existsSync(boardFile), false, 'queued workbench file is removed once persisted and accepted');
+  assert.equal(ui.getQueue(rootCtx).queuedBoards.length, 0);
+  await wbCtx.workQueue;
+  wbCtx.stopped = true;
 });
