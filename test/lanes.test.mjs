@@ -165,6 +165,7 @@ test('createLaneActions: Catch up, Close and Merge, and refreshWorker work throu
   assert.deepEqual(catchUpRes, { ok: true, targetBranch: 'main' });
   assert.equal(f.queuedCatchUps.length, 1);
   assert.equal(f.queuedCatchUps[0].h, f.handle);
+  assert.match(f.queuedCatchUps[0].text, /AGENT_ROOM_TEST_READONLY=1/);
 
   // Merge main into worker branch and record passing Tested: line.
   f.git(place.path, 'merge', '-q', '--no-ff', 'main', '-m', `[${f.name}] catch up with main`);

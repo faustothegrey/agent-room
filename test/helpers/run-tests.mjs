@@ -5,6 +5,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Durations are the counter: retaining them also lets the move report all three.
+export function isReadOnlyRun(env = process.env) {
+  const raw = env?.AGENT_ROOM_TEST_READONLY;
+  return Boolean(raw && !/^(0|false|no)$/i.test(String(raw).trim()));
+}
+
 export function updateTimings(events, slow, timings, report = console.log) {
   const slowSet = new Set(slow);
   const seen = new Set(events.map(({ data }) => data.name));
@@ -31,6 +36,14 @@ export function updateTimings(events, slow, timings, report = console.log) {
   }
 }
 
+export function persistTimings(events, { slow, timings, slowPath, timingsPath, env = process.env, report = console.log }) {
+  if (isReadOnlyRun(env)) return false;
+  updateTimings(events, slow, timings, report);
+  writeFileSync(timingsPath, JSON.stringify(timings, null, 2) + '\n');
+  writeFileSync(slowPath, slow.join('\n') + (slow.length ? '\n' : ''));
+  return true;
+}
+
 async function main() {
   const suite = process.argv[2];
   const directory = mkdtempSync(join(tmpdir(), 'agent-room-test-'));
@@ -53,9 +66,7 @@ async function main() {
       if (slow.filter((entry) => entry === name).length > 1) console.error(`Duplicate slow list entry: ${name}`);
       if (!counts.has(name)) console.error(`Unmatched slow list entry: ${name}`);
     }
-    updateTimings(events, slow, timings);
-    writeFileSync(timingsPath, JSON.stringify(timings, null, 2) + '\n');
-    writeFileSync(slowPath, slow.join('\n') + (slow.length ? '\n' : ''));
+    persistTimings(events, { slow, timings, slowPath, timingsPath });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
