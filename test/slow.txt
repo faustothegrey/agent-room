@@ -143,3 +143,6 @@ Merge and Close (closeMergePreview + closeAndMerge): previews push target and pu
 pushMergedOnClose: pushes each merge's own targetBranch after switching room branches, and keeps reset/deleted target records
 pushMergedOnClose: verifies via ls-remote when no local tracking ref exists, and keeps record on unverified fallback
 auto dev: quota guard uses the Schedule floor from cycle 2 on, and Restart sends the held instruction once
+finished state: live auto-merge, restart, Close/Resume, branch cleanup, and ending on new activity
+finished state: pending merge stays work ready live and is not finished after restart
+finished state: agreed FINISH whose work was discarded is not finished
