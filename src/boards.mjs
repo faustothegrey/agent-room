@@ -577,7 +577,8 @@ async function requestRollback(ctx, ref) {
   const task = rollbackTask(d.name);
   const rollback = { name: d.name, task, status: 'queued', report: null, commit: null };
   rollbacks.set(d.name, rollback);
-  queueWork(origin, task, null, rollback);
+  const err = queueWork(origin, task, null, rollback);
+  if (typeof err === 'string') { rollbacks.delete(d.name); showHeader(origin); return; }
   showHeader(origin);
   note(ctx, `Rollback queued for [${d.name}]. Review its Worker report before confirming archive.`);
 }
@@ -838,7 +839,7 @@ function captureRound(ctx) {
 // The latest round's copy and the worker's current session and briefing. Nothing before the first
 // round of this session (or a Resume): until then the previous checkpoint stands. A brainstorm's has
 // no worker part (it sends no work): brainstorm: true, under its key brainstorms/<name>.
-function saveCheckpoint(ctx) {
+function saveCheckpoint(ctx, { rethrow = false } = {}) {
   const d = ctx.board, r = ctx.lastRound;
   if (!r || !saveable(ctx)) return;
   const worker = `worker:${parseSpec(ctx.workerSpec, true).name}`;
@@ -857,6 +858,7 @@ function saveCheckpoint(ctx) {
     });
     ctx.checkpointError = null;
   } catch (err) {
+    if (rethrow) throw err;
     if (ctx.checkpointError !== err.message) note(ctx, `✗ Couldn't save this ${ctx.state.brainstorm ? 'brainstorm' : 'sprint'}'s checkpoint: ${err.message}. ${ctx.state.brainstorm ? 'Resume' : 'Continue'} would continue from an earlier one.`, true);
     ctx.checkpointError = err.message;
   }
@@ -882,10 +884,10 @@ function cleanWork(w) {
 // discussion with no checkpoint yet (before its first message, after Resume without one) gets a
 // small one, as Start fresh leaves: it starts from the handoff, and holds only this record.
 // Brainstorms have no name, so their tasks are never recorded.
-function persistWork(ctx, name) {
+function persistWork(ctx, name, { strict = false } = {}) {
   const shop = shopOf(ctx), w = workOf(shop, name);
   const owner = siblings(ctx).find((c) => isBoard(c, name) && c.lastRound && saveable(c));
-  if (owner) return saveCheckpoint(owner);
+  if (owner) return saveCheckpoint(owner, { rethrow: strict });
   try {
     const saved = readCheckpoint(ctx, name);
     if (!saved) {
@@ -894,7 +896,10 @@ function persistWork(ctx, name) {
       showHeader(ctx); // Explorer's Resume tooltip follows
     }
     else if (!saved.invalid && saved.version === 1 && saved.root === realpathSync(ctx.cwd)) writeCheckpoint(ctx, name, { ...saved, work: w });
-  } catch (err) { note(ctx, `✗ Couldn't save the worker task record of ${name}: ${err.message}`, true); }
+  } catch (err) {
+    if (strict) throw err;
+    note(ctx, `✗ Couldn't save the worker task record of ${name}: ${err.message}`, true);
+  }
 }
 // On Resume or Restart: a running task with no live run was interrupted; a queued one that is no
 // longer queued was never started.
