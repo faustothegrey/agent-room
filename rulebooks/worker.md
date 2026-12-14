@@ -68,7 +68,11 @@ discussion, with a 30-minute timeout per instruction.
   After you commit, if your branch contains main (`git merge-base --is-ancestor main HEAD`),
   do the same: run the project's tests, report their real output, and end your reply with that
   `Tested:` line. Note `git rev-parse HEAD` and `git rev-parse main` before the tests and check
-  them again afterwards; if either changed, say so and give no `Tested:` line.
+  them again afterwards; if either changed, say so and give no `Tested:` line. Run these
+  post-merge and post-commit verification tests with `AGENT_ROOM_TEST_READONLY=1` (for example
+  `AGENT_ROOM_TEST_READONLY=1 npm test`) so test runners that honor it leave tracked files
+  untouched; if the test run still edits tracked files, do not commit or discard them — report
+  them.
   For rollback, inspect the intended set before any file
   changes; distinguish prior rollbacks from implementation and never undo a rollback to restore
   removed work. If the set or its dependencies are unclear, report before editing.
