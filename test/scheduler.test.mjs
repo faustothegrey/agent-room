@@ -1125,15 +1125,13 @@ test('openBoard clears stale follow-up grant on reused board path and preserves 
   const scheduler = createScheduler({ boardKinds });
 
   const pad = (n) => String(n).padStart(2, '0');
-  const fixedNow = new Date(2026, 11, 13, 10, 0, 0);
   const boards = createBoards({
     boardKinds,
     checkpointsStore: { checkpoints: () => [], readCheckpoint: () => null, writeCheckpoint: () => {}, clearMerged: () => {} },
     workerFacts: {},
-    day: (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
-    hhmm: (d) => `${pad(d.getHours())}${pad(d.getMinutes())}`,
+    day: () => '2026-12-13',
+    hhmm: () => '1000',
     pad,
-    clock: () => fixedNow,
     slug: (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
     SCHEDULE_TIME_RE: /^(?:[01]\d|2[0-3]):[0-5]\d$/,
     readSchedule: () => scheduler.readSchedule(room),
