@@ -1295,7 +1295,8 @@ async function catchUpWithBranch(ctx, name, { onDone = null } = {}) {
   }
   const target = state.targetBranch;
   const text = `Catch up with ${target}: merge ${target} into ${place.branch} with a normal merge (git merge ${target}). Label any merge commit "[${d.name}] catch up with ${target}". If it clashes, only if every conflict is purely additive (both sides only added independent lines or blocks with no overlapping edits or deletions), resolve it by keeping both additions, stage and commit the merge with the same label, and note what you resolved; for any other conflict, do not force it: leave the state intact and report the conflict. After a successful merge, run the project's tests (npm test, if it has them), report their real output, and end your reply with the line "Tested: <full commit ID of ${place.branch}> with ${target} <full commit ID of ${target}>: tests passed" (or "tests failed"). Never merge into ${target} or push.`;
-  workshop.queueCatchUp(opened, text, onDone ? { onDone } : undefined);
+  const err = workshop.queueCatchUp(opened, text, { ...(onDone ? { onDone } : {}), strict: true });
+  if (typeof err === 'string') throw new Error(err);
   return { ok: true, targetBranch: target };
 }
 
