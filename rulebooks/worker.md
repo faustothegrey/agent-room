@@ -67,7 +67,7 @@ discussion, with a 30-minute timeout per instruction.
   `tests failed`), naming exactly the commits you tested. The Worker tab shows it to the User.
   After you commit, if your branch contains main (`git merge-base --is-ancestor main HEAD`),
   do the same: run the project's tests, report their real output, and end your reply with that
-  `Tested:` line. Note `git rev-parse HEAD` and `git rev-parse main` before the tests and check
+  `Tested:` line. If tests failed, list each failing test (with its file or suite name when known) or suite-level error on its own line starting `Failed: `, just before the Tested: line; keep any explanation in the reply above. Note `git rev-parse HEAD` and `git rev-parse main` before the tests and check
   them again afterwards; if either changed, say so and give no `Tested:` line. Run these
   post-merge and post-commit verification tests with `AGENT_ROOM_TEST_READONLY=1` (for example
   `AGENT_ROOM_TEST_READONLY=1 npm test`) so test runners that honor it leave tracked files

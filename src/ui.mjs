@@ -29,7 +29,7 @@ const queueModule = await import(`./queue.mjs${new URL(import.meta.url).search}`
 const { SCHEDULE_TIME_RE } = schedulerModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
-const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, workerGitFacts, checkMergeTreeClean, baseKey, pad, clock, real } = laneModule;
+const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, workerGitFacts, checkMergeTreeClean, baseKey, pad, clock, real, normalizeTestEvidence } = laneModule;
 
 export const USAGE = `Usage: agent-room [--agents claude,codex] [--worker claude:Worker] [--cwd DIR] [--port 5566] [--no-screen] [--open] [--reopen NAME] [--dev]
                   [--node NAME [--peer NAME=http://ADDRESS:PORT ...]]
@@ -2142,7 +2142,8 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
       onDone: resolveCompletion ? (res) => {
         const status = res?.stopped ? 'stopped' : res?.error ? 'failed' : 'ran';
         const reason = res?.error ?? (res?.stopped ? 'Stopped' : null);
-        resolveCompletion({ status, reason, boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null });
+        const tested = normalizeTestEvidence(res?.tested);
+        resolveCompletion({ status, reason, boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null, ...(tested && { tested }) });
       } : null,
     });
     if (typeof err === 'string') {

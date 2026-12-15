@@ -1357,3 +1357,129 @@ test('workshop: failed persistWork on queue stops the send, reports the text to 
   assert.equal(f.workshop.workerLane(f.handle, '2026-12-14-wb').tasks.length, 0);
   assert.equal(f.lanePlaceCalls.length, 0);
 });
+
+test('workshop: onDone reports tested evidence with replyId from recordTested, and reports tested: null when no Tested: line was accepted', async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'workshop-tested-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const recordedCalls = [];
+  const notes = [];
+  let recordResult = null;
+  let workerReply = '';
+  const workQueues = new Map();
+  const facts = {
+    kind: 'workbench',
+    roomType: 'app',
+    isDataAnalysis: false,
+    hasWorker: true,
+    allowsAutoDev: false,
+    started: true,
+    name: '2026-12-15-wb-tested',
+    owner: '2026-12-15-wb-tested',
+    label: '2026-12-15-wb-tested',
+    dir: null,
+    root: tmp,
+    hasAgents: false,
+  };
+  const place = { top: tmp, path: tmp, cwd: tmp, branch: `worker/${facts.name}`, lane: facts.name };
+  const workshop = createWorkshop({
+    boards: {
+      boardFacts: () => ({ ...facts }),
+      markStarted: () => {},
+      hasBoard: () => true,
+      isWorkbenchBoard: () => true,
+      leftBehind: async () => '',
+      rollbackReport: async () => {},
+      readMerged: () => null,
+      saveWorkerProgress: () => {},
+    },
+    appendTranscript: () => ({ ok: true }),
+    siblings: () => [],
+    ownerOf: () => facts.owner,
+    originLabel: () => facts.label,
+    toScreen: () => {},
+    out: () => {},
+    red: (s) => s,
+    bold: (s) => s,
+    dim: (s) => s,
+    note: (_h, msg, err) => { notes.push({ msg, err }); },
+    showHeader: () => {},
+    workOf: (_shop, name) => {
+      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+      return workQueues.get(name);
+    },
+    persistWork: () => {},
+    firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
+    clock: () => '00:00',
+    log: () => {},
+    runRound: async () => {},
+    saveSettings: () => {},
+    openBoard: async () => false,
+    refreshQuota: async () => {},
+    defaultInstructions,
+    defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
+      const text = await worker.turn(prompt);
+      await onTurn(text, 1);
+      return { text, problems: [], retried: false };
+    },
+    real: (p) => p,
+    git: async (_d, ...args) => {
+      if (args.includes('--absolute-git-dir')) return tmp;
+      if (args[0] === 'rev-list') return '0';
+      return '1111111111111111111111111111111111111111';
+    },
+    gitOk: async () => true,
+    labelledCommits: async () => [],
+    lanePlace: async () => place,
+    existingLanes: async () => [],
+    worktreeStatus: async () => ({ exists: true, ahead: 1, treeDirty: false }),
+    workerGitFacts: async () => ({}),
+    checkWorkerReport: () => [],
+    NOTES: '.worker-notes',
+    WORKER_BRANCH: 'worker/main',
+    plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
+    laneOf: () => facts.name,
+    refreshWorker: async () => place,
+    worktreeFingerprint: async () => 'fp',
+    recordTested: async (_h, _place, text, _owner, _label, opts) => {
+      recordedCalls.push({ text, replyId: opts?.replyId ?? null });
+      return recordResult ? { ...recordResult, replyId: opts?.replyId ?? null } : null;
+    },
+  });
+  const handle = {
+    state: { transcript: [] },
+    logPath: join(tmp, 'transcript.md'),
+    board: { name: facts.name, dir: tmp },
+    say: () => {},
+    screen: {},
+    shop: { log: [], lanes: new Map() },
+    totals: {},
+    usage: { addUsage: (a) => a, formatUsage: () => '', agentUsageLine: () => '[usage]' },
+    worker: { name: 'W', provider: 'claude', turn: async () => workerReply },
+  };
+  const sendAndWait = async (text) => {
+    let resolveDone;
+    const done = new Promise((resolve) => { resolveDone = resolve; });
+    const err = await workshop.sendWorkbenchInstruction(handle, text, undefined, { strict: true, onDone: resolveDone });
+    assert.equal(err, undefined);
+    return done;
+  };
+
+  // 1. Accepted failing Tested: line -> onDone receives tested with the logged worker reply's id.
+  workerReply = 'Failed: test/x.test.mjs: bad\nTested: 1111111111111111111111111111111111111111 with main 1111111111111111111111111111111111111111: tests failed';
+  recordResult = { version: 1, result: 'failed', failed: ['test/x.test.mjs: bad'], at: '2026-12-15T10:00:00.000Z' };
+  const done1 = await sendAndWait('First task');
+  assert.deepEqual(notes.filter((n) => n.err), []);
+  assert.equal(done1.error, null);
+  assert.equal(done1.tested?.result, 'failed');
+  assert.deepEqual(done1.tested?.failed, ['test/x.test.mjs: bad']);
+  assert.ok(done1.tested?.replyId);
+  assert.ok(handle.shop.log.some((m) => m.id === done1.tested.replyId && m.speaker === 'W'));
+  assert.equal(recordedCalls.at(-1)?.replyId, done1.tested.replyId);
+
+  // 2. Subsequent task with no accepted Tested: line -> onDone receives tested: null (never inherits task 1's failure).
+  workerReply = 'Checked status; made no changes.';
+  recordResult = null;
+  const done2 = await sendAndWait('Second task');
+  assert.equal(done2.error, null);
+  assert.equal(done2.tested, null);
+});

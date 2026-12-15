@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSy
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import * as defaultBoardKinds from './board-kinds.mjs';
+const { normalizeTestEvidence } = await import(`./lanes.mjs${new URL(import.meta.url).search}`);
 
 export const SCHEDULE_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEDULE_EVERY_MS = 15_000;
@@ -770,13 +771,14 @@ export function createScheduler({
           const status = outcome?.status || 'ran';
           const reason = outcome?.reason ?? null;
           const boardRef = launchResult?.boardRef || outcome?.boardName || null;
+          const tested = normalizeTestEvidence(outcome?.tested);
           const finalState = status === 'ran' ? 'done' : status === 'stopped' ? 'stopped' : 'failed';
           updateQueuedEntry(room, queueId, {
             state: finalState,
             reason,
-            lastRun: { at: nowIso(), status, reason, ...(boardRef && { board: boardRef }) },
+            lastRun: { at: nowIso(), status, reason, ...(boardRef && { board: boardRef }), ...(tested && { tested }) },
           });
-          return { queueId, status, reason, board: boardRef };
+          return { queueId, status, reason, board: boardRef, ...(tested && { tested }) };
         } catch (err) {
           if (err?.payload?.changed) {
             const reason = err.message || 'Queued board changed since it was scheduled.';

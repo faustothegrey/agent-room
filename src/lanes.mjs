@@ -459,10 +459,37 @@ export async function laneChecks(place) {
   return { lines, brief };
 }
 export const testedFile = async (place) => join(await git(place.path, 'rev-parse', '--absolute-git-dir'), 'agent-room-tested.json');
+export function parseFailedLines(text, beforeIndex = null) {
+  const slice = beforeIndex == null ? String(text ?? '') : String(text ?? '').slice(0, beforeIndex);
+  const failed = [];
+  for (const line of slice.split('\n')) {
+    const m = /^Failed:[ \t]+(.+?)[ \t]*$/.exec(line);
+    if (m && m[1].trim()) failed.push(m[1].trim());
+  }
+  return failed;
+}
+export function normalizeTestEvidence(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.result !== 'passed' && raw.result !== 'failed') return null;
+  const failed = raw.result === 'failed' && Array.isArray(raw.failed)
+    ? raw.failed.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    : [];
+  const replyId = typeof raw.replyId === 'string' && raw.replyId.trim() ? raw.replyId.trim() : null;
+  const at = typeof raw.at === 'string' && raw.at.trim() ? raw.at.trim() : null;
+  return {
+    result: raw.result,
+    ...(failed.length ? { failed } : {}),
+    ...(replyId ? { replyId } : {}),
+    ...(at ? { at } : {}),
+  };
+}
 export async function readTested(place) {
   try {
     const r = JSON.parse(readFileSync(await testedFile(place), 'utf8'));
-    return r.version === 1 && /^[0-9a-f]{40,64}$/.test(r.branch) && /^[0-9a-f]{40,64}$/.test(r.main) && ['passed', 'failed'].includes(r.result) ? r : null;
+    if (!(r.version === 1 && /^[0-9a-f]{40,64}$/.test(r.branch) && /^[0-9a-f]{40,64}$/.test(r.main))) return null;
+    const evidence = normalizeTestEvidence(r);
+    if (!evidence) return null;
+    return { version: 1, branch: r.branch, main: r.main, ...evidence };
   } catch { return null; }
 }
 const TESTED_FULL = /^Tested: ([0-9a-f]{40,64}) with (?:main|\S+) ([0-9a-f]{40,64}): tests (passed|failed)\.?$/;
@@ -1294,7 +1321,7 @@ async function catchUpWithBranch(ctx, name, { onDone = null } = {}) {
     throw new Error(`${place.branch} already contains ${state.targetBranch}.`);
   }
   const target = state.targetBranch;
-  const text = `Catch up with ${target}: merge ${target} into ${place.branch} with a normal merge (git merge ${target}). Label any merge commit "[${d.name}] catch up with ${target}". If it clashes, only if every conflict is purely additive (both sides only added independent lines or blocks with no overlapping edits or deletions), resolve it by keeping both additions, stage and commit the merge with the same label, and note what you resolved; for any other conflict, do not force it: leave the state intact and report the conflict. After a successful merge, run the project's tests (npm test, if it has them), report their real output, and end your reply with the line "Tested: <full commit ID of ${place.branch}> with ${target} <full commit ID of ${target}>: tests passed" (or "tests failed"). Run those verification tests with AGENT_ROOM_TEST_READONLY=1 (for example AGENT_ROOM_TEST_READONLY=1 npm test) so test runners that honor it leave tracked files untouched; if the test run still edits tracked files, do not commit or discard them — report them. Never merge into ${target} or push.`;
+  const text = `Catch up with ${target}: merge ${target} into ${place.branch} with a normal merge (git merge ${target}). Label any merge commit "[${d.name}] catch up with ${target}". If it clashes, only if every conflict is purely additive (both sides only added independent lines or blocks with no overlapping edits or deletions), resolve it by keeping both additions, stage and commit the merge with the same label, and note what you resolved; for any other conflict, do not force it: leave the state intact and report the conflict. After a successful merge, run the project's tests (npm test, if it has them), report their real output, and end your reply with the line "Tested: <full commit ID of ${place.branch}> with ${target} <full commit ID of ${target}>: tests passed" (or "tests failed"). If tests failed, list each failing test (with its file or suite name when known) or suite-level error on its own line starting \`Failed: \`, just before the Tested: line; keep any explanation in the reply above. Run those verification tests with AGENT_ROOM_TEST_READONLY=1 (for example AGENT_ROOM_TEST_READONLY=1 npm test) so test runners that honor it leave tracked files untouched; if the test run still edits tracked files, do not commit or discard them — report them. Never merge into ${target} or push.`;
   const err = workshop.queueCatchUp(opened, text, { ...(onDone ? { onDone } : {}), strict: true });
   if (typeof err === 'string') throw new Error(err);
   return { ok: true, targetBranch: target };
@@ -1537,15 +1564,16 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
   const of = (place) => {
     if (!seen.has(place.path)) seen.set(place.path, (async () => {
       const s = await worktreeStatus(place);
-      const [checks, diagram, merge] = s.exists
+      const [checks, diagram, merge, tested] = s.exists
         ? await Promise.all([
           laneChecks(place),
           branchDiagram(place).catch((err) => ({ note: `Branch diagram unavailable: ${err.message}` })),
           place.lane ? mergeReadiness(ctx, place).catch((err) => ({ show: true, canMerge: false, catchUp: false, disabledReason: err.message })) : null,
+          readTested(place),
         ])
-        : [{ lines: [], brief: [] }, null, null];
+        : [{ lines: [], brief: [] }, null, null, null];
       return { lines: [...worktreeLines(place, s), ...checks.lines], summary: laneSummary(place, s, checks.brief), review: !!(s.ahead || s.treeDirty),
-        diagram, merge,
+        diagram, merge, tested,
         pending: { lane: place.lane ?? null, branch: place.branch, ahead: s.ahead || 0, dirty: !!s.treeDirty, conflicts: s.conflicts ?? [] } };
     })());
     return seen.get(place.path);
@@ -1553,11 +1581,20 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
   try {
     const mine = await of(own);
     const lines = [...mine.lines], lanes = [{ ...mine, own: true }];
+    const testFailures = {};
+    const recordFailure = (l) => {
+      const laneName = l?.pending?.lane;
+      const evidence = normalizeTestEvidence(l?.tested);
+      if (!laneName || evidence?.result !== 'failed') return;
+      testFailures[laneName] = evidence;
+    };
+    recordFailure(mine);
     if (!seen.has('lanes')) seen.set('lanes', existingLanesFor(ctx));
     const existing = await seen.get('lanes');
     for (const other of existing) {
       if (other.path === own.path) continue;
       const o = await of(other);
+      recordFailure(o);
       if (o.review) { lines.push(...o.lines); lanes.push(o); }
     }
     if (!seen.has('laneStates')) {
@@ -1608,6 +1645,7 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
       discardable,
       cleanLanes,
       mergeable,
+      testFailures,
       merged: await seen.get('merged') };
   } catch (err) { return { lines: [`✗ ${err.message}`], error: true }; }
 }
@@ -1619,9 +1657,9 @@ async function worktreeFingerprint(place) {
 }
 // The worker's last "Tested: <branch commit> with main <main commit>: tests passed|failed" line, if
 // Git agrees: the branch commit is on its branch, it contains the main commit, which is main's.
-async function recordTested(ctx, place, text, owner, label) {
+async function recordTested(ctx, place, text, owner, label, { replyId = null } = {}) {
   const m = [...String(text).matchAll(/^Tested: ([0-9a-f]{7,64}) with (?:main|\S+) ([0-9a-f]{7,64}): tests (passed|failed)\.?[ \t]*$/gm)].at(-1);
-  if (!m) return;
+  if (!m) return null;
   try {
     const main = await mainRef(place.top);
     const id = (ref) => git(place.path, 'rev-parse', '--verify', '-q', `${ref}^{commit}`).catch(() => { throw new Error(`${ref} is not a commit here`); });
@@ -1631,10 +1669,25 @@ async function recordTested(ctx, place, text, owner, label) {
     const onMain = await gitOk(place.path, 'merge-base', '--is-ancestor', mainId, main);
     const onRoomHead = onMain || await gitOk(place.top, 'merge-base', '--is-ancestor', mainId, 'HEAD');
     if (!onRoomHead) throw new Error(`${m[2].slice(0, 7)} is not a commit of ${main}`);
+    const failed = m[3] === 'failed' ? parseFailedLines(text, m.index) : [];
+    const cleanReplyId = typeof replyId === 'string' && replyId.trim() ? replyId.trim() : null;
+    const record = {
+      version: 1,
+      branch,
+      main: mainId,
+      result: m[3],
+      at: new Date().toISOString(),
+      ...(failed.length ? { failed } : {}),
+      ...(cleanReplyId ? { replyId: cleanReplyId } : {}),
+    };
     const file = await testedFile(place);
-    writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, branch, main: mainId, result: m[3], at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+    writeFileSync(`${file}.tmp`, JSON.stringify(record) + '\n', { mode: 0o600 });
     renameSync(`${file}.tmp`, file);
-  } catch (err) { workshop.workNote(ctx, `✗ The worker's "Tested:" line was not recorded: ${err.message}.`, true, label, owner); }
+    return record;
+  } catch (err) {
+    workshop.workNote(ctx, `✗ The worker's "Tested:" line was not recorded: ${err.message}.`, true, label, owner);
+    return null;
+  }
 }
 
 // Narrow Boards-facing worker-facts port: reports Git branch, commit and worktree facts

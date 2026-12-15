@@ -1148,8 +1148,16 @@ function peekBoard(ctx, ref) {
     : (isRes && existsSync(join(dir, 'quest.md')) ? relative(ctx.cwd, join(dir, 'quest.md')).split(sep).join('/') : null);
   const refKey = d.section ? `${d.section}/${d.name}` : d.name;
   const path = d.section ? `discussions/${d.section}/${d.name}` : `discussions/${d.name}`;
-  ctx.screen.peek = { name: d.name, ref: refKey, path, kind: isWb ? 'workbench' : isRes ? 'research' : isAn ? 'analysis' : 'sprint', title: saved?.discussion?.title ?? d.name,
-    messages: transcript.map(ctx.docs.messageView), ...(isWb && { worker: Array.isArray(saved?.worker) ? saved.worker : [] }), doc: notes };
+  const kind = isWb ? 'workbench' : isRes ? 'research' : isAn ? 'analysis' : 'sprint';
+  const hasWorker = isWb || (!isRes && !isAn);
+  const peekWorker = hasWorker ? (() => {
+    const kept = Array.isArray(saved?.worker) ? saved.worker : [];
+    const known = new Set(kept.map((m) => JSON.stringify(m)));
+    const extra = shopOf(ctx).log.filter((m) => m.origin === d.name && !known.has(JSON.stringify(m)));
+    return [...kept, ...extra];
+  })() : null;
+  ctx.screen.peek = { name: d.name, ref: refKey, path, kind, title: saved?.discussion?.title ?? d.name,
+    messages: transcript.map(ctx.docs.messageView), ...(hasWorker && { worker: peekWorker }), doc: notes };
   toScreen(ctx, ctx.docs.resetEvent(ctx.screen));
   return note(ctx, `Peeking at ${d.name} — read-only. Back (or /peek) returns to the board in use.`);
 }
@@ -2160,10 +2168,13 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, s
       for (const [session] of sessions) for (const key of Object.keys(session)) delete session[key];
       if (checkpoint?.invalid) throw new Error('The sprint checkpoint is invalid.');
       if (checkpoint) {
-        const wbWorker = workbench ? shop.log.filter((m) => m.origin === d.name) : null;
+        const keptWorker = Array.isArray(checkpoint.worker) ? checkpoint.worker : [];
+        const knownWorker = new Set(keptWorker.map((m) => JSON.stringify(m)));
+        const mergedWorker = [...keptWorker, ...shop.log.filter((m) => m.origin === d.name && !knownWorker.has(JSON.stringify(m)))];
         writeCheckpoint(ctx, d.name, {
           ...checkpoint,
-          ...(workbench && { workbench: true, ...(wbWorker?.length && { worker: wbWorker }) }),
+          ...(workbench && { workbench: true }),
+          ...(mergedWorker.length && { worker: mergedWorker }),
           sessions: [],
           closedSessions: true,
         });

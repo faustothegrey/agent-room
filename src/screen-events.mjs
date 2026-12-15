@@ -60,7 +60,7 @@ function resetEvent(screen) {
   return { type: 'reset', messages: peek ? peek.messages : screen.transcript.map(messageView),
     doc: peek ? peek.doc : screen.doc,
     thinking: screen.thinking, status: screen.status, busy: !!screen.busy, input: !!screen.say,
-    room: screen.room ?? null, worker: peek?.kind === 'workbench' ? (peek.worker ?? []) : (screen.workerForPage?.() ?? screen.worker ?? []), working: screen.working ?? null, workInput: !!screen.work, workerInfo: screen.workerInfo ?? null,
+    room: screen.room ?? null, worker: peek ? (Array.isArray(peek.worker) ? peek.worker : []) : (screen.workerForPage?.() ?? screen.worker ?? []), working: screen.working ?? null, workInput: !!screen.work, workerInfo: screen.workerInfo ?? null,
     quota: screen.quota, quotaAt: screen.quotaAt ?? null, monitor: screen.monitor ?? null, newRoom: !!screen.newRoom, page: page(), webVersion: webVersion(screen),
     replica: screen.replica ?? null, replicaOff: screen.replicaOff ?? null, viewing: screen.viewing ?? null, peek, startup: screen.startup ?? null };
 }

@@ -248,6 +248,25 @@ test('a page that connects learns whether a command from the screen is still run
   assert.equal(docs.resetEvent({ transcript: [], busy: true }).busy, true);
 });
 
+test('resetEvent sends a peeked sprint’s own worker messages and never leaks the active board’s worker messages', async () => {
+  const docs = await import('../src/docs.mjs');
+  const activeWorker = [{ id: 'active-1', speaker: 'W', html: '<p>active board</p>' }];
+  const peekedWorker = [{ id: 'closed-1', speaker: 'W', html: '<p>closed sprint</p>' }];
+  const sprintPeek = docs.resetEvent({
+    transcript: [],
+    workerForPage: () => activeWorker,
+    peek: { name: 'old', ref: 'archive/old', path: 'discussions/archive/old', kind: 'sprint', title: 'Old', messages: [], worker: peekedWorker, doc: null },
+  });
+  assert.deepEqual(sprintPeek.worker, peekedWorker);
+
+  const peekWithoutWorker = docs.resetEvent({
+    transcript: [],
+    workerForPage: () => activeWorker,
+    peek: { name: 'old', ref: 'archive/old', path: 'discussions/archive/old', kind: 'sprint', title: 'Old', messages: [], doc: null },
+  });
+  assert.deepEqual(peekWithoutWorker.worker, []);
+});
+
 test('without a screen, /__room is just a missing file', async () => {
   const s = await serve(fixture());
   assert.equal((await s.get('/__room')).status, 404);

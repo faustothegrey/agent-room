@@ -988,7 +988,14 @@ agreed `Outcome: FINISH` (leaving the sprint open; Close pushes the room branch;
     with full 40-to-64-character hex commit IDs, as the reply's last non-empty line; recorded
     only when it passes the report format check and Git agrees: the branch commit is on the
     branch, it contains the main commit, which is main's), and whether either branch has moved
-    since. The worker gives this line after a catch-up merge and after committing on a branch that
+    since. When tests fail, the worker may list each failing test or suite-level error on its own
+    `Failed: ` line just before `Tested:` (optional; never rejects a report if omitted). A board
+    whose latest recorded result is `tests failed` shows a **tests failed** chip on its Boards row
+    (kept even after `main` moves until a newer `Tested:` result replaces it) and on the Schedule
+    card of the scheduled run that produced it (preserving that run's own result and link after a
+    later catch-up); hovering lists up to five `Failed:` entries (plus "N more listed in the reply"
+    when more exist, or just "tests failed" with none), and clicking opens the board's Worker tab
+    and scrolls to that reply when it is loaded. The worker gives this line after a catch-up merge and after committing on a branch that
     already contains `main` (skipping it if `HEAD` or `main` changed while tests ran). If a branch
     has no recorded result (for example when its `Tested:` line was rejected or skipped), send the
     worker: "Make no changes. First run `git rev-parse HEAD` and `git rev-parse main` and note

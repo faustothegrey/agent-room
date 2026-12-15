@@ -16,6 +16,14 @@ const QUEUED_KIND_ICON: Record<BoardKind, string> = {
   brainstorm: '💡',
 };
 
+export function testFailedTooltip(failed?: string[] | null): string {
+  const entries = (failed ?? []).map((s) => s.trim()).filter(Boolean);
+  if (!entries.length) return 'tests failed';
+  const shown = entries.slice(0, 5);
+  const extra = entries.length - shown.length;
+  return extra > 0 ? [...shown, `${extra} more listed in the reply`].join('\n') : shown.join('\n');
+}
+
 export function formatQueuedScheduleState(item: ScheduledQueuedBoard): { text: string; cls: string } {
   if (item.running || item.state === 'running') return { text: 'Running now…', cls: 'warn' };
   if (item.state === 'waiting') return { text: 'Waiting' + (item.reason ? ' · ' + item.reason : ''), cls: 'warn' };
@@ -43,7 +51,7 @@ export function formatScheduleRun(task: ScheduleTask): { text: string; cls: stri
   return { text: 'Last run: ' + at + ' · failed' + (r.reason ? ' (' + r.reason + ')' : ''), cls: 'err' };
 }
 type SchedulePost = (path: '__schedule', body: ScheduleRequest) => Promise<Response>;
-type ScheduleBoardTarget = { path: string; open: () => void };
+type ScheduleBoardTarget = { path: string; open: () => void; openWorker?: (replyId?: string | null) => void };
 // The Schedule page: quota floor, research tasks, and last-run results. reload changes when the
 // room sends a schedule event while it is shown.
 export function SchedulePanel({ open, reload, post, resolveBoard }: { open: boolean; reload: number; post: SchedulePost; resolveBoard?: (boardRef: string) => ScheduleBoardTarget | null }) {
@@ -108,6 +116,7 @@ export function SchedulePanel({ open, reload, post, resolveBoard }: { open: bool
         );
         const boardRef = item.lastRun?.board?.trim() || null;
         const resolvedBoard = boardRef ? resolveBoard?.(boardRef) ?? null : null;
+        const failedTest = item.lastRun?.tested?.result === 'failed' ? item.lastRun.tested : null;
         return <div className="sched-card sched-queued-card" key={item.id}>
           <div className="sched-head">
             <span className="sched-time">from {longDate(item.startAt)}</span>
@@ -128,6 +137,9 @@ export function SchedulePanel({ open, reload, post, resolveBoard }: { open: bool
           <div className="sched-prompt">{item.approved.body}</div>
           <div className="sched-last-row">
             <div className={'sched-last' + (st.cls ? ' ' + st.cls : '')}>{st.text}</div>
+            {failedTest && (resolvedBoard
+              ? <button type="button" className="test-failed-chip" title={testFailedTooltip(failedTest.failed)} onClick={() => (resolvedBoard.openWorker ? resolvedBoard.openWorker(failedTest.replyId) : resolvedBoard.open())}>tests failed</button>
+              : <span className="test-failed-chip" title={testFailedTooltip(failedTest.failed)}>tests failed</span>)}
             {boardRef && (resolvedBoard
               ? <button type="button" className="sched-board-link" title={resolvedBoard.path} onClick={resolvedBoard.open}>See board's current state</button>
               : <span className="sched-board-ref">{boardRef}</span>)}
