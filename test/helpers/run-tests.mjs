@@ -59,11 +59,21 @@ async function main() {
   const timingsPath = join(testDir, '.timings.json');
   const timings = existsSync(timingsPath) ? JSON.parse(readFileSync(timingsPath, 'utf8')) : {};
   const files = (await import('node:fs')).readdirSync(testDir).filter((name) => name.endsWith('.test.mjs')).map((name) => join(testDir, name));
-  // A hung fast test fails named after 60 s instead of stalling the run (and a worker's 30-minute task).
-  const timeout = suite === 'fast' ? ['--test-timeout=60000'] : [];
-  const result = spawnSync(process.execPath, ['--test', ...timeout, '--test-reporter=spec', `--test-reporter-destination=stdout`, `--test-reporter=${fileURLToPath(new URL('reporter.mjs', import.meta.url))}`, `--test-reporter-destination=${report}`, ...files], {
+  // Fast suite only: a test over 60 s fails by name; a whole run over 10 minutes (for example one kept
+  // alive by a leaked timer or socket) is stopped with an error, well inside a worker's 30-minute task.
+  const fast = suite === 'fast';
+  const runLimitMs = 600000;
+  const result = spawnSync(process.execPath, ['--test', ...(fast ? ['--test-timeout=60000'] : []), '--test-reporter=spec', `--test-reporter-destination=stdout`, `--test-reporter=${fileURLToPath(new URL('reporter.mjs', import.meta.url))}`, `--test-reporter-destination=${report}`, ...files], {
     stdio: 'inherit', env: { ...process.env, HOME: directory, AGENT_ROOM_TEST_SUITE: suite, AGENT_ROOM_NO_STARTUP_CHECKS: '1' },
+    ...(fast ? { timeout: runLimitMs } : {}),
   });
+  if (result.error?.code === 'ETIMEDOUT') {
+    // Incomplete results: leave test/slow.txt and test/.timings.json untouched.
+    console.error(`\nFast test run stopped: it exceeded the ${runLimitMs / 60000}-minute run limit (a test probably left a timer, socket or process open). slow.txt and .timings.json were not updated.`);
+    rmSync(directory, { recursive: true, force: true });
+    process.exitCode = 1;
+    return;
+  }
   try {
     const events = readFileSync(report, 'utf8').split('\n').filter(Boolean).map(JSON.parse);
     const counts = new Map();

@@ -1231,7 +1231,7 @@ agent-room's source.
 | `src/usage.mjs` | Token accounting, cached quota readings and the providers' login status. |
 | `src/mcp.mjs` | Local MCP stdio service (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`, `list_board_queue`, `read_queued_board`) for clients such as Hermes. |
 
-Run `npm test` for the fast suite and the TypeScript check of opted-in JavaScript, `npm run test:slow` for the slow suite, or `npm run test:all` for both; in the fast suite a test that runs longer than 60 seconds fails by name instead of stalling the run; set `AGENT_ROOM_TEST_READONLY=1` for verification runs that must not update `test/slow.txt` or `test/.timings.json`. Tests exercise provider arguments with fake runners, round logic, HTTP endpoints,
+Run `npm test` for the fast suite and the TypeScript check of opted-in JavaScript, `npm run test:slow` for the slow suite, or `npm run test:all` for both; in the fast suite a test that runs longer than 60 seconds fails by name, and a whole run longer than 10 minutes (for example one kept alive by a leaked timer or socket) is stopped with an error and a non-zero exit, without updating `test/slow.txt` or `test/.timings.json`; set `AGENT_ROOM_TEST_READONLY=1` for verification runs that must not update `test/slow.txt` or `test/.timings.json`. Tests exercise provider arguments with fake runners, round logic, HTTP endpoints,
 settings persistence across CLI restarts, and screen/terminal coordination; they do not establish
 live provider access or browser appearance.
 
