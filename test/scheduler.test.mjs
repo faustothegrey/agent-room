@@ -6,6 +6,7 @@ import test from 'node:test';
 import * as boardKinds from '../src/board-kinds.mjs';
 import { createQueue, serializeQueuedBoardMarkdown } from '../src/queue.mjs';
 import { createScheduler, QUEUE_PROBE_RETRY_MS } from '../src/scheduler.mjs';
+import { idleBoardsWorkshop } from './helpers/boards-workshop-stub.mjs';
 
 function makeFixture(t, overrides = {}) {
   const root = mkdtempSync(join(tmpdir(), 'scheduler-unit-'));
@@ -1205,21 +1206,11 @@ test('openBoard clears stale follow-up grant on reused board path and preserves 
     runRound: async () => ({}),
     refreshWorker: async () => {},
     laneOf: () => null,
-    workerHold: () => null,
+    boardsWorkshop: idleBoardsWorkshop(),
     plural: (n, s) => `${n} ${s}`,
-    shopOf: () => ({ log: [] }),
-    laneState: () => ({ tasks: [] }),
-    lanesOf: () => [],
-    runningTasks: () => [],
-    queuedTasks: () => [],
-    workNote: () => {},
-    queueWork: () => {},
-    pump: async () => {},
-    autoDevInput: () => {},
     cleanupMergedOnClose: async () => {},
     refreshQuota: async () => {},
     pushReplica: async () => {},
-    recoverWorkerOwner: async () => {},
     startThinking: () => {},
     stopThinking: () => {},
     setScreenThinking: () => {},

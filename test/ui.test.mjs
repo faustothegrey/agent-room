@@ -3454,7 +3454,7 @@ test('Stage 3: rollback includes merged implementation, never restores prior rol
   git('commit', '--allow-empty', '-qm', 'main advances again');
   await handleLine(`/rollback ${name}`, second); await first.workQueue;
   assert.equal(attempts, 1);
-  assert.equal(first.shop.rollbacks.get(name).status, 'ready');
+  assert.equal(first.boardsRoom.rollbacks.get(name).status, 'ready');
   assert.ok(first.state.transcript.some((m) => m.speaker === 'Worker rollback report' && m.text.includes('fixture tests passed')));
   assert.match(readFileSync(first.logPath, 'utf8'), /Worker rollback report/);
   assert.equal(existsSync(`${first.cwd}/discussions/${name}`), true); // report alone archives nothing
@@ -3471,7 +3471,7 @@ test('Stage 3: rollback includes merged implementation, never restores prior rol
   await handleLine(`/rollback ${name}`, second); await first.workQueue;
   assert.equal(attempts, 2);
   assert.equal(existsSync(`${first.workerDir.path}/feature.txt`), false);
-  assert.equal(first.shop.rollbacks.get(name).status, 'ready');
+  assert.equal(first.boardsRoom.rollbacks.get(name).status, 'ready');
   // A later change invalidates the reviewed snapshot, even if its worktree is clean.
   git('-C', first.workerDir.path, 'commit', '--allow-empty', '-qm', '[another-origin] subsequent work');
   await handleLine(`/archive-rollback ${name}`, second);
@@ -3485,7 +3485,7 @@ test('Stage 3: an ambiguous or failed rollback report cannot authorize archiving
   const second = contexts()[1]; await handleLine('topic-b', second);
   const name = first.board.name;
   await handleLine(`/rollback ${name}`, second); await first.workQueue;
-  assert.equal(first.shop.rollbacks.get(name).status, 'needs review'); // marker alone isn't sufficient
+  assert.equal(first.boardsRoom.rollbacks.get(name).status, 'needs review'); // marker alone isn't sufficient
   await handleLine(`/archive-rollback ${name}`, second);
   assert.match(second.notes.at(-1), /No successful rollback report/);
   assert.equal(git('rev-parse', `worker/${name}`), git('rev-parse', 'main'));
@@ -8539,28 +8539,28 @@ test('delete archived and deferred sprints/workbenches: succeeds, clears finishe
   ctx.shop.lanes.delete(name);
 
   // 6. Refusal: rollback queued or running.
-  ctx.shop.rollbacks ??= new Map();
+  ctx.boardsRoom.rollbacks ??= new Map();
   for (const status of ['queued', 'running']) {
-    ctx.shop.rollbacks.set(name, { name, status, report: null, commit: null });
+    ctx.boardsRoom.rollbacks.set(name, { name, status, report: null, commit: null });
     await handleLine(`/delete archive/${name}`, ctx);
     assert.equal(existsSync(archiveDir), true);
     assert.match(lastStatus().text, new RegExp(`rollback ${status}`, 'i'));
   }
 
   // 6b. Refusal: rollback queued during the awaited Git check is caught by the synchronous recheck before rmSync.
-  ctx.shop.rollbacks.delete(name);
+  ctx.boardsRoom.rollbacks.delete(name);
   const deleteInFlight = handleLine(`/delete archive/${name}`, ctx);
-  ctx.shop.rollbacks.set(name, { name, status: 'queued', report: null, commit: null });
+  ctx.boardsRoom.rollbacks.set(name, { name, status: 'queued', report: null, commit: null });
   await deleteInFlight;
   assert.equal(existsSync(archiveDir), true);
   assert.match(lastStatus().text, /rollback queued/i);
 
   // 7. Success: archived sprint deleted, finished rollback entry cleared, peek reset, moved event emitted.
-  ctx.shop.rollbacks.set(name, { name, status: 'ready', report: 'Done', commit: 'abc123' });
+  ctx.boardsRoom.rollbacks.set(name, { name, status: 'ready', report: 'Done', commit: 'abc123' });
   ctx.screen.peek = { path: `discussions/archive/${name}` };
   await handleLine(`/delete archive/${name}`, ctx);
   assert.equal(existsSync(archiveDir), false);
-  assert.equal(ctx.shop.rollbacks.has(name), false);
+  assert.equal(ctx.boardsRoom.rollbacks.has(name), false);
   assert.equal(ctx.screen.peek, null);
   assert.ok(events.some((e) => e.type === 'moved' && e.from === `discussions/archive/${name}` && e.to === null));
   assert.match(lastStatus().text, new RegExp(`Deleted the sprint ${name}`));

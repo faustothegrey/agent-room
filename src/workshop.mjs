@@ -17,7 +17,7 @@ export function createWorkshop({
 // The folder's workshop: its lanes (each with its own queue and hold), the discussions' directories
 // a running task writes to, and the Worker tab's log.
 function newShop(log) {
-  return { lanes: new Map(), writing: new Set(), contexts: 0, log };
+  return { lanes: new Map(), writing: new Set(), log };
 }
 function shopOf(ctx) {
   if (ctx.shop) {
@@ -257,7 +257,7 @@ function dropTask(shop, t) {
   lane.tasks.splice(lane.tasks.indexOf(t), 1);
   if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was not started.'; showHeader(t.origin); }
   if (t.record) { // reported as not started when the discussion is resumed
-    const w = workOf(shop, t.workName);
+    const w = workOf(t.origin, t.workName);
     w.queued = w.queued.filter((r) => r.id !== t.record.id);
     w.notStarted.push(t.record);
     persistWork(t.origin, t.workName);
@@ -308,7 +308,7 @@ function cancelTask(shop, t) {
   if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was cancelled by a stop before it started.'; showHeader(t.origin); }
   if (t.run && t.origin.autoDev === t.run) t.run.waiting = false;
   if (t.record) {
-    const w = workOf(shop, t.workName);
+    const w = workOf(t.origin, t.workName);
     w.queued = w.queued.filter((r) => r.id !== t.record.id);
     persistWork(t.origin, t.workName);
   }
@@ -837,7 +837,7 @@ async function retryWork(ctx, id, settings = null) {
 const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
 async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onDone = null } = {}) {
   const blocked = () => ctx.stopped ? 'This room is ending'
-    : ctx.board && shopOf(ctx).closing?.has(ctx.board.name) ? 'This workbench is closing'
+    : ctx.board && boards.boardFacts(ctx).closing ? 'This workbench is closing'
     : ctx.screen.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0] : null;
   const refuse = (reason) => (staged || strict) ? reason : note(ctx, `✗ ${reason} The instruction was not sent.`, true);
   const reason = blocked();
@@ -878,7 +878,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
     const msg = `${f.kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint}`;
     return strict ? msg : note(ctx, `✗ ${msg} The instruction was not sent.`, true);
   }
-  if (f.name && shopOf(ctx).closing?.has(f.name)) {
+  if (f.name && f.closing) {
     return strict ? 'This sprint is closing.' : note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
   }
   if (ctx.screen?.workerInfo?.disabled) {
@@ -891,7 +891,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   const workName = f.name;
   const record = workName ? { id: randomBytes(6).toString('hex'), task: text, at: new Date().toISOString() } : null;
   if (record) {
-    const queued = workOf(shop, workName).queued;
+    const queued = workOf(ctx, workName).queued;
     if (retry) queued.unshift(record); else queued.push(record);
     try {
       persistWork(ctx, workName, { strict: true });
@@ -938,7 +938,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   };
   const shop = shopOf(ctx), screen = ctx.screen, label = t?.label ?? (seat ? seat.origin : originFacts.label), owner = t?.owner ?? originFacts.owner;
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
-  const record = t?.record, work = record ? workOf(shop, t.workName) : null;
+  const record = t?.record, work = record ? workOf(ctx, t.workName) : null;
   if (record) {
     work.queued = work.queued.filter((r) => r.id !== record.id);
     work.running = { ...record, at: new Date().toISOString(), before: null, lane: lane?.lane ?? null };
@@ -949,7 +949,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   if (t?.programs) { t.programs.running.clear(); t.programs.stopped = !!t.stopNow; }
   // Tasks of this discussion interrupted (or stopped) earlier: the worker is told once, with this one.
   const told = work ? [...work.interrupted] : [];
-  if (!rollback && recovery && shop.rollbacks?.get(label)?.task === recovery.task) rollback = shop.rollbacks.get(label);
+  if (!rollback && recovery && boards.rollbackOf(ctx, label)?.task === recovery.task) rollback = boards.rollbackOf(ctx, label);
   if (rollback) { rollback.status = 'running'; showHeader(ctx); }
   let before = null, mainAtStart = null, report = null;
   const leftUsages = [];
@@ -1189,9 +1189,8 @@ function hasWorkerTask(ctx) {
       || queuedTasks(shop).some((t) => t.owner === owner)));
 }
 function isOngoing(ctx) {
-  const shop = ctx.shop;
   return !!ctx.busy || hasWorkerTask(ctx)
-    || !!(shop && ctx.board && !ctx.state.brainstorm && shop.closing?.has(ctx.board.name));
+    || !!(ctx.board && !ctx.state.brainstorm && boards.isClosing(ctx, ctx.board.name));
 }
 function isWorkMerged(ctx, name) {
   if (!name) return false;
@@ -1274,7 +1273,7 @@ const laneActionsWorkshop = {
       },
     };
   },
-  isBoardClosing: (ctx, name) => (shopOf(ctx).closing ??= new Map()).has(name),
+  isBoardClosing: (ctx, name) => boards.isClosing(ctx, name),
   boardTasks: (ctx, name) => {
     const shop = shopOf(ctx);
     return [...runningTasks(shop), ...queuedTasks(shop)]
@@ -1328,11 +1327,70 @@ const laneActionsWorkshop = {
   workNote: (ctx, text, error, label, owner) => workNote(ctx, text, error, label, owner),
 };
 
+// Narrow Boards-facing port owned by Workshop: plain facts about tasks, holds and the Worker tab's
+// log, and the operations Boards starts (queueing, notes, recovery, rollback confirmation with the
+// pump paused). It never hands out the shop, a lane, a task list or a Map/Set to mutate.
+const taskCopies = (entries) => entries.map((m) => ({ ...m }));
+const allTasks = (shop) => [...runningTasks(shop), ...queuedTasks(shop)];
+const boardsWorkshop = {
+  workNote: (ctx, text, error, origin, owner, room) => workNote(ctx, text, error, origin, owner, room),
+  queueWork: (ctx, text, run, rollback, retry, opts) => queueWork(ctx, text, run, rollback, retry, opts),
+  autoDevInput: (ctx, reason) => autoDevInput(ctx, reason),
+  workerHold: (ctx) => workerHold(ctx),
+  recoverWorkerOwner: (ctx, name) => recoverWorkerOwner(ctx, name),
+  // A worker task is writing into `dir` (a board's folder): /move waits.
+  isWriting: (ctx, dir) => shopOf(ctx).writing.has(dir),
+  // A lane is held by unresolved edits whose origin label is `label`.
+  isHeldBy: (ctx, label) => lanesOf(shopOf(ctx)).some((l) => l.blockedBy?.label === label),
+  // A task running or queued that belongs to board `name` by owner, lane or task record.
+  hasBoardTask: (ctx, name) => allTasks(shopOf(ctx)).some((t) => t.owner === name || t.lane === name || t.workName === name),
+  // A task of `owner` running (`running: true`) or running or queued.
+  hasOwnerTask: (ctx, owner, { running = false } = {}) =>
+    (running ? runningTasks(shopOf(ctx)) : allTasks(shopOf(ctx))).some((t) => (t.owner ?? ownerOf(t.origin)) === owner),
+  // A task sent from the open context `handle` that belongs to another board than `owner`.
+  hasTaskFromOther: (ctx, handle, owner) => allTasks(shopOf(ctx)).some((t) => t.origin === handle && t.owner !== owner),
+  // A saved task record's live state: 'running', 'queued' or null (neither).
+  taskRecordState(ctx, id) {
+    const shop = shopOf(ctx);
+    if (runningTasks(shop).some((t) => t.record?.id === id)) return 'running';
+    return queuedTasks(shop).some((t) => t.record?.id === id) ? 'queued' : null;
+  },
+  // The worker name working for `owner` now, or null.
+  runningWorkerName: (ctx, owner) => runningTasks(shopOf(ctx)).find((t) => t.owner === owner)?.worker.name ?? null,
+  // The worker of a running or queued task whose (left) seat is `id`.
+  seatedWorker: (ctx, id) => allTasks(shopOf(ctx)).map((t) => t.worker).find((w) => w?.seat?.id === id) ?? null,
+  // Settles when the tasks `owner` has in flight now have finished.
+  ownerTasksFinished: (ctx, owner) => Promise.all(allTasks(shopOf(ctx)).filter((t) => t.owner === owner && t.finished).map((t) => t.finished)).then(() => {}),
+  // The texts of `owner`'s queued tasks waiting behind another origin's unresolved edits.
+  queuedBehindHold: (ctx, owner) => lanesOf(shopOf(ctx)).flatMap((l) =>
+    l.blockedBy ? l.tasks.filter((t) => t.owner === owner && l.blockedBy.owner !== t.owner).map((t) => t.text) : []),
+  // Copies of the Worker tab's entries with this origin label (or owner).
+  workerLog: (ctx, { origin, owner } = {}) =>
+    taskCopies(shopOf(ctx).log.filter((m) => (origin === undefined || m.origin === origin) && (owner === undefined || m.owner === owner))),
+  // Saved Worker tab entries of `origin` come back, unless the tab still has some.
+  restoreWorkerLog(ctx, origin, entries) {
+    const log = shopOf(ctx).log;
+    if (!entries.length || log.some((m) => m.origin === origin)) return;
+    log.push(...entries.map((m) => ({ ...m, owner: origin })));
+  },
+  // A context built beside the others (Close's or a scheduled run's) shows the shared Worker tab.
+  shareWorkerTab(ctx) { ctx.screen.worker = shopOf(ctx).log; },
+  // Runs `fn` while no worker task can start: refused ({ busy: true }) while board `name`'s lane
+  // has work or another confirmation runs. The pump resumes afterwards, also when `fn` throws.
+  async withPumpPaused(ctx, name, fn) {
+    const shop = shopOf(ctx), lane = laneState(shop, name);
+    if (lane.running || lane.tasks.length || lane.pumping || shop.confirming) return { busy: true };
+    shop.confirming = true;
+    try { return { busy: false, value: await fn() }; }
+    finally { shop.confirming = false; pump(shop).catch((err) => note(ctx, `✗ ${err.message}`, true)); }
+  },
+};
+
 return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTasks, visibleWorker,
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
   AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
   startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
   retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
-  hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop };
+  hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop, boardsWorkshop };
 }

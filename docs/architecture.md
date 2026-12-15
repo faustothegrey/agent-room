@@ -41,7 +41,7 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure, closing statements and transcript append. |
 | `src/ui.mjs` | Room setup, command routing and screen coordination. |
 | `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, display names, rulebooks, worker/agent/summary/schedule/replication flags, the round auto-summary rule, creation, conversions, move eligibility and browser eligibility). |
-| `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing, and session capture/restore (reads worker Git/worktree facts through `lanes.mjs`'s `workerFacts` port); reloaded with the room. |
+| `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing, and session capture/restore (reads worker Git/worktree facts through `lanes.mjs`'s `workerFacts` port, and worker tasks, holds and the Worker tab's log through `workshop.mjs`'s `boardsWorkshop` port); reloaded with the room. |
 | `src/checkpoints.mjs` | Local checkpoint and closed-board storage under `~/.local/state/agent-room/paused/`; reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard and scheduled run execution (the per-workshop timer lives in `src/ui.mjs`). |
 | `src/queue.mjs` | Room-local Boards board queue: reads Markdown files in `discussions/queue/`, keeps UI order and pending launch state in `~/.local/state/agent-room/queues/`, watches for new files, verifies confirmed text on Start, and launches queued boards through Boards; reloaded with the room. |
