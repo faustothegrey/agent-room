@@ -241,6 +241,17 @@ export function allowsAutoSummary(kind) {
   return kindSpec(kind).autoSummary;
 }
 
+/**
+ * Whether a finished round is summarized automatically: only on a kind that allows it, after a
+ * round in which an agent spoke or an auto dev run is deciding, with no failed turn and no early
+ * stop (such as a quota guard).
+ * @param {{ kind: BoardKind, spoke: boolean, deciding: boolean, turnFailed: boolean, stoppedEarly: boolean }} round
+ * @returns {boolean}
+ */
+export function shouldAutoSummarizeRound({ kind, spoke, deciding, turnFailed, stoppedEarly }) {
+  return allowsAutoSummary(kind) && (spoke || deciding) && !turnFailed && !stoppedEarly;
+}
+
 /** @param {BoardKind} kind @returns {boolean} */
 export function allowsAutoDev(kind) {
   return kindSpec(kind).autoDev;

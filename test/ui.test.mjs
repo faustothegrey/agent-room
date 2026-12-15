@@ -96,6 +96,57 @@ test('auto-summarize: no summary after a round of passes', async () => {
   assert.ok(!quiet.state.transcript.some((m) => m.speaker === 'Summary'));
 });
 
+test('/summary hands an agreed Schedule line to Schedule: it books when unchanged, and is ignored when the queue file changes between draft and agreement', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { serializeQueuedBoardMarkdown } = await import('../src/queue.mjs');
+  const { SUMMARY_SCHEDULE_FOLLOW_UP } = await import('../src/instructions.mjs');
+  const { setFollowUpPermission, isFollowUpAllowed, getSchedule } = await import('../src/ui.mjs');
+  const ctx = await freshSession([], async () => ({ title: 'Origin' }));
+  ctx.scheduleFile = join(ctx.cwd, 'schedule.json');
+  ctx.queueStateFile = join(ctx.cwd, 'queue.json');
+  ctx.notes = [];
+  ctx.docs = { ...ctx.docs, broadcast: (screen, ev) => { if (ev.type === 'note') ctx.notes.push(ev.text); } };
+  let onReview = () => {};
+  const draftPrompts = [];
+  for (const a of ctx.room.agents) a.turn = async (p) => {
+    if (/asked for a summary of the discussion/.test(p)) draftPrompts.push(p);
+    if (/asked for a summary of the discussion/.test(p)) return `**Agreed**\n- Follow up.\n\nSchedule: discussions/queue/${ctx.queueId} at 2026-12-20 09:30`;
+    if (/asked for a summary\. The latest/.test(p)) { onReview(); return 'PASS'; }
+    return 'PASS';
+  };
+  await handleLine('plan the follow-up', ctx);
+  const writeQ = (id, body) => {
+    mkdirSync(join(ctx.cwd, 'discussions', 'queue'), { recursive: true });
+    writeFileSync(join(ctx.cwd, 'discussions', 'queue', id), serializeQueuedBoardMarkdown({
+      kind: 'sprint', title: `Follow ${id}`, why: 'Because', from: `discussions/${ctx.board.name}`, by: 'A', date: '2026-12-15', body,
+    }));
+  };
+
+  // The queue file changes after the draft names it: ignored, nothing booked, permission kept.
+  writeQ('changed.md', 'Drafted body.');
+  ctx.queueId = 'changed.md';
+  onReview = () => { writeQ('changed.md', 'Edited during review.'); onReview = () => {}; };
+  assert.equal(setFollowUpPermission(ctx, true), true);
+  await handleLine('/summary', ctx);
+  assert.equal(draftPrompts.length, 1);
+  assert.ok(draftPrompts[0].includes(SUMMARY_SCHEDULE_FOLLOW_UP), 'the drafting agent is told it may add a Schedule: line');
+  assert.equal(ctx.state.transcript.at(-1).outcome, 'agreed');
+  assert.ok(ctx.notes.includes('Ignored Schedule line in summary: changed.md changed between the summary draft and agreement.'), ctx.notes.join('\n'));
+  assert.equal(getSchedule(ctx).queued.length, 0);
+  assert.equal(isFollowUpAllowed(ctx), true);
+
+  // Unchanged between draft and agreement: booked, and the permission is spent.
+  writeQ('follow.md', 'Follow-up body.');
+  ctx.queueId = 'follow.md';
+  await handleLine('/summary', ctx);
+  assert.ok(ctx.notes.includes('Scheduled follow-up queued board by agreement: Follow follow.md (2026-12-20 09:30).'), ctx.notes.join('\n'));
+  const booked = getSchedule(ctx).queued;
+  assert.deepEqual(booked.map((q) => [q.id, q.delegated]), [['follow.md', { board: `discussions/${ctx.board.name}`, boardTitle: ctx.board.title }]]);
+  assert.equal(isFollowUpAllowed(ctx), false);
+  assert.equal(ctx.state.allowScheduledFollowUp, null);
+});
+
 // ── Discussions ──
 const tmp = async (prefix) => {
   const { mkdtempSync } = await import('node:fs');

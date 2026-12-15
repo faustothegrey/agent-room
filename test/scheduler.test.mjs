@@ -885,7 +885,118 @@ test('scheduled queued board: cancel during pending Test prompt then reschedule 
   assert.equal(existsSync(join(room.root, 'discussions', 'queue', 'rescheduled.md')), true);
 });
 
-test('delegated scheduling: agreed summary schedules follow-up, spends permission atomically across restart/cancel, and enforces all guards', async (t) => {
+// ── A summary's delegated follow-up, at the Schedule boundary ──
+const SOURCE = 'discussions/2026-12-12-source';
+const delegatedBoards = {
+  currentBoard: () => ({ ref: SOURCE, title: 'Source' }),
+  fromNamesCurrentBoard: (_room, ref) => ref === SOURCE,
+};
+const approvedOf = (body = 'Start the follow-up work.', fields = {}) => ({ kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: SOURCE, body, ...fields });
+
+test('delegated scheduling: the draft snapshot keeps the first of consecutive same lines, retakes on a different line, clears without one, and ignores passes and failures', (t) => {
+  const { room, scheduler, writeQueueFile } = makeQueuedFixture(t, { boards: delegatedBoards });
+  const draft = (line) => `**Agreed**\n- Go.\n\n${line}`;
+  writeQueueFile('follow.md', {});
+
+  // A valid line takes a snapshot of the queued board.
+  const first = scheduler.nextDraftSnapshot(room, null, draft('Schedule: discussions/queue/follow.md at 2026-12-20 09:30'));
+  assert.deepEqual(first, { lineKey: 'follow.md@2026-12-20 09:30', queueId: 'follow.md', approved: approvedOf() });
+
+  // The same queue file and time again keeps the first snapshot, even after the file changes.
+  writeQueueFile('follow.md', { body: 'Edited after the first draft.' });
+  assert.equal(scheduler.nextDraftSnapshot(room, first, draft('- Schedule: discussions/queue/follow.md at 2026-12-20 09:30.')), first);
+
+  // A pass or a failed turn (no draft text) leaves it alone.
+  assert.equal(scheduler.nextDraftSnapshot(room, first, null), first);
+  assert.equal(scheduler.nextDraftSnapshot(room, null, null), null);
+
+  // A different valid line (another time, or another file) takes a new snapshot.
+  const retimed = scheduler.nextDraftSnapshot(room, first, draft('Schedule: discussions/queue/follow.md at now'));
+  assert.deepEqual(retimed, { lineKey: 'follow.md@now', queueId: 'follow.md', approved: approvedOf('Edited after the first draft.') });
+  const missing = scheduler.nextDraftSnapshot(room, retimed, draft('Schedule: discussions/queue/missing.md at now'));
+  assert.deepEqual(missing, { lineKey: 'missing.md@now', queueId: 'missing.md', approved: null });
+
+  // A draft with no valid line clears it: no line at all, or an invalid one.
+  assert.equal(scheduler.nextDraftSnapshot(room, retimed, '**Agreed**\n- Just notes.'), null);
+  assert.equal(scheduler.nextDraftSnapshot(room, retimed, draft('Schedule: follow.md tomorrow')), null);
+  assert.equal(scheduler.nextDraftSnapshot(room, retimed, ''), null);
+});
+
+test('delegated scheduling: an agreed Schedule line is accepted only with an unchanged active grant, a valid line, an eligible file from this board, and unchanged launch details', (t) => {
+  const { room, scheduler, writeQueueFile } = makeQueuedFixture(t, { boards: delegatedBoards });
+  writeQueueFile('follow.md', {});
+  const text = (line) => `**Agreed**\n- Go.\n\n${line}`;
+  const summaryText = text('Schedule: discussions/queue/follow.md at 2026-12-20 09:30');
+  const snap = { queueId: 'follow.md', approved: approvedOf() };
+  const grant = scheduler.setFollowUpGrant(room, SOURCE, true);
+  const ask = (opts) => scheduler.delegatedScheduleRequest(room, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap, currentGrantId: grant, ...opts });
+
+  assert.deepEqual(ask({ result: { outcome: 'not agreed', text: summaryText } }), { scheduled: false, reason: 'not agreed' });
+  assert.deepEqual(ask({ result: { outcome: 'agreed', text: '**Agreed**\n- Just notes.' } }), { scheduled: false, reason: 'no schedule line' });
+  const ignored = (reason, message) => ({ scheduled: false, ignored: true, reason, message: `Ignored Schedule line in summary: ${message}` });
+  assert.deepEqual(ask({ currentGrantId: null }), ignored('permission off', 'Allow one scheduled follow-up is not enabled for this board.'));
+  assert.deepEqual(ask({ grantId: 'old-grant' }), ignored('grant changed', 'follow-up permission changed during the summary.'));
+  assert.deepEqual(ask({ result: { outcome: 'agreed', text: text('Schedule: follow.md tomorrow') } }),
+    ignored('invalid format', 'invalid format (Schedule: follow.md tomorrow). Expected "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".'));
+  assert.deepEqual(ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/missing.md at now') }, snapshot: { queueId: 'missing.md', approved: snap.approved } }),
+    ignored('missing file', 'discussions/queue/missing.md was not found or is not an eligible queued board.'));
+  writeQueueFile('wrong-from.md', { from: 'discussions/2026-12-13-other-sprint' });
+  assert.deepEqual(ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/wrong-from.md at now') }, snapshot: { queueId: 'wrong-from.md', approved: approvedOf(undefined, { from: 'discussions/2026-12-13-other-sprint' }) } }),
+    ignored('from mismatch', 'wrong-from.md does not name this board in from:.'));
+  writeQueueFile('no-from.md', { from: '' });
+  assert.equal(ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/no-from.md at now') }, snapshot: { queueId: 'no-from.md', approved: approvedOf(undefined, { from: '' }) } }).reason, 'from mismatch');
+  const changed = ignored('changed since draft', 'follow.md changed between the summary draft and agreement.');
+  assert.deepEqual(ask({ snapshot: { queueId: 'follow.md', approved: approvedOf('Drafted text.') } }), changed);
+  assert.deepEqual(ask({ snapshot: { queueId: 'other.md', approved: snap.approved } }), changed, 'a snapshot of another file');
+  assert.deepEqual(ask({ snapshot: { queueId: 'follow.md', approved: null } }), changed, 'the file was missing at the draft');
+  assert.deepEqual(ask({ snapshot: null }), changed, 'no snapshot');
+  assert.equal(scheduler.getSchedule(room).queued.length, 0, 'deciding books nothing');
+  assert.equal(scheduler.getFollowUpGrant(room, SOURCE), grant, 'deciding spends nothing');
+
+  // Accepted: the request scheduleDelegatedQueue books, bound to the grant captured at the start.
+  const accepted = ask({ grantId: grant });
+  assert.equal(accepted.message, undefined);
+  assert.deepEqual(accepted.request, {
+    queueId: 'follow.md', title: 'Follow-up', date: '2026-12-20', time: '09:30', approved: snap.approved,
+    delegated: { board: SOURCE, boardTitle: 'Source', grantId: grant, summaryId: accepted.summaryId },
+  });
+  assert.deepEqual([accepted.queueId, accepted.title, accepted.when, accepted.grantId], ['follow.md', 'Follow-up', '2026-12-20 09:30', grant]);
+  const now = new Date(2026, 11, 14, 8, 0);
+  const nowReq = ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/follow.md at now') }, now }).request;
+  assert.equal(nowReq.startAt, now.toISOString());
+
+  // Booked, the grant is spent: replaying the same summary with its original grant (as after a
+  // restart, when no grant is active) is recognized as a duplicate, not refused.
+  scheduler.scheduleDelegatedQueue(room, accepted.request);
+  assert.equal(scheduler.getFollowUpGrant(room, SOURCE), null);
+  assert.deepEqual(scheduler.delegatedScheduleRequest(room, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap, grantId: grant, currentGrantId: null }),
+    { scheduled: false, duplicate: true });
+  assert.equal(scheduler.getSchedule(room).queued.length, 1);
+  // Another summary with the spent grant is refused as a changed grant.
+  assert.equal(ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/follow.md at now') }, grantId: grant, currentGrantId: null }).reason, 'grant changed');
+});
+
+test('delegated scheduling: a grant replaced during agreement leaves the summary unbooked and the new grant unspent', (t) => {
+  const { room, scheduler, writeQueueFile } = makeQueuedFixture(t, { boards: delegatedBoards });
+  writeQueueFile('toggle-test.md', { body: 'Toggle body.' });
+  const grantBefore = scheduler.setFollowUpGrant(room, SOURCE, true);
+  scheduler.setFollowUpGrant(room, SOURCE, false);
+  const grantAfter = scheduler.setFollowUpGrant(room, SOURCE, true);
+  assert.ok(grantAfter && grantAfter !== grantBefore);
+  const stale = scheduler.delegatedScheduleRequest(room, {
+    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/toggle-test.md at now' },
+    snapshot: { queueId: 'toggle-test.md', approved: approvedOf('Toggle body.') },
+    grantId: grantBefore,
+    currentGrantId: scheduler.getFollowUpGrant(room, SOURCE),
+  });
+  assert.equal(stale.scheduled, false);
+  assert.equal(stale.ignored, true);
+  assert.equal(stale.reason, 'grant changed');
+  assert.equal(scheduler.getSchedule(room).queued.find((q) => q.id === 'toggle-test.md'), undefined);
+  assert.equal(scheduler.getFollowUpGrant(room, SOURCE), grantAfter, 'new grant must remain unspent');
+});
+
+test('delegated scheduling: agreed summary schedules follow-up, spends permission atomically across restart/cancel, and ignores it without permission', async (t) => {
   const ui = await import('../src/ui.mjs');
   const root = mkdtempSync(join(tmpdir(), 'delegated-sched-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -930,13 +1041,14 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   // Workbench cannot enable permission.
   assert.throws(() => ui.setFollowUpPermission(makeCtx({ state: { workbench: true, transcript: [], seen: new Map() } }), true), /Workbenches cannot schedule/);
 
-  // 1. Ignored when permission is off.
   writeQ('follow.md', {});
   const summaryText = `**Agreed**\n- Ready for follow-up.\n\nSchedule: discussions/queue/follow.md at 2026-12-20 09:30`;
   const snap = { queueId: 'follow.md', approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Fix the edge case.' } };
+  // Permission off: ignored with its note, nothing booked (each ignore reason is tested at the Schedule boundary).
   const noPerm = ui.applyDelegatedSchedule(ctx, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap });
   assert.equal(noPerm.scheduled, false);
   assert.equal(noPerm.reason, 'permission off');
+  assert.equal(notes.at(-1), 'Ignored Schedule line in summary: Allow one scheduled follow-up is not enabled for this board.');
   assert.equal(ui.getSchedule(ctx).queued.length, 0);
 
   // Enable permission and verify it persists in schedule.json across a fresh ctx (restart),
@@ -945,46 +1057,7 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   assert.deepEqual(readdirSync(boardDir), []);
   assert.equal(ui.isFollowUpAllowed(makeCtx()), true);
 
-  // 2. Ignored when summary is not agreed (permission stays on).
-  const unagreed = ui.applyDelegatedSchedule(ctx, { result: { outcome: 'not agreed', text: summaryText }, snapshot: snap });
-  assert.equal(unagreed.scheduled, false);
-  assert.equal(ui.isFollowUpAllowed(ctx), true);
-
-  // 3. Ignored when summary has no Schedule: line (permission stays on).
-  const noLine = ui.applyDelegatedSchedule(ctx, { result: { outcome: 'agreed', text: '**Agreed**\n- Just notes.' }, snapshot: null });
-  assert.equal(noLine.scheduled, false);
-  assert.equal(ui.isFollowUpAllowed(ctx), true);
-
-  // 4. Ignored when file is missing (permission stays on).
-  const missing = ui.applyDelegatedSchedule(ctx, {
-    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/missing.md at now' },
-    snapshot: { queueId: 'missing.md', approved: snap.approved },
-  });
-  assert.equal(missing.scheduled, false);
-  assert.equal(missing.reason, 'missing file');
-  assert.equal(ui.isFollowUpAllowed(ctx), true);
-
-  // 5. Ignored when `from:` names another board (permission stays on).
-  writeQ('wrong-from.md', { from: 'discussions/2026-12-13-other-sprint' });
-  const wrongFrom = ui.applyDelegatedSchedule(ctx, {
-    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/wrong-from.md at now' },
-    snapshot: { queueId: 'wrong-from.md', approved: { ...snap.approved, from: 'discussions/2026-12-13-other-sprint' } },
-  });
-  assert.equal(wrongFrom.scheduled, false);
-  assert.equal(wrongFrom.reason, 'from mismatch');
-  assert.equal(ui.isFollowUpAllowed(ctx), true);
-
-  // 6. Ignored when file changes between draft snapshot and agreement (permission stays on).
-  writeQ('changed-draft.md', { body: 'Edited after draft.' });
-  const changed = ui.applyDelegatedSchedule(ctx, {
-    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/changed-draft.md at now' },
-    snapshot: { queueId: 'changed-draft.md', approved: { ...snap.approved, body: 'Drafted text.' } },
-  });
-  assert.equal(changed.scheduled, false);
-  assert.equal(changed.reason, 'changed since draft');
-  assert.equal(ui.isFollowUpAllowed(ctx), true);
-
-  // 7. Agreed summary schedules the follow-up, records delegated metadata, and spends permission.
+  // Agreed summary schedules the follow-up, records delegated metadata, and spends permission.
   const scheduled = ui.applyDelegatedSchedule(ctx, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap });
   assert.equal(scheduled.scheduled, true);
   assert.equal(ui.isFollowUpAllowed(ctx), false);
@@ -992,8 +1065,9 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   assert.equal(appts.length, 1);
   assert.equal(appts[0].id, 'follow.md');
   assert.deepEqual(appts[0].delegated, { board: `discussions/${boardName}`, boardTitle: 'Origin Sprint' });
+  assert.equal(notes.at(-1), 'Scheduled follow-up queued board by agreement: Follow-up fix (2026-12-20 09:30).');
 
-  // 8. Replaying the same agreed summary after a restart (with its original grantId) leaves
+  // Replaying the same agreed summary after a restart (with its original grantId) leaves
   // exactly one appointment and the permission spent!
   const restartedCtx = makeCtx();
   assert.equal(ui.isFollowUpAllowed(restartedCtx), false);
@@ -1007,19 +1081,19 @@ test('delegated scheduling: agreed summary schedules follow-up, spends permissio
   assert.equal(ui.getSchedule(restartedCtx).queued.length, 1);
   assert.equal(ui.isFollowUpAllowed(restartedCtx), false);
 
-  // 9. Cancelling / removing the appointment does NOT return the spent permission.
+  // Cancelling / removing the appointment does NOT return the spent permission.
   ui.saveSchedule(ctx, { action: 'cancelQueued', queueId: 'follow.md' });
   assert.equal(ui.getSchedule(ctx).queued.length, 0);
   assert.equal(ui.isFollowUpAllowed(makeCtx()), false);
 
-  // 10. A new board started from the appointment gets no permission of its own.
+  // A new board started from the appointment gets no permission of its own.
   const childDir = join(root, 'discussions', '2026-12-13-follow-up-fix');
   mkdirSync(childDir, { recursive: true });
   const childCtx = makeCtx({ board: { name: '2026-12-13-follow-up-fix', dir: childDir, title: 'Follow-up fix' } });
   assert.equal(ui.isFollowUpAllowed(childCtx), false);
 });
 
-test('delegated scheduling: preserves existing active appointment, binds summary to original grant across mid-summary toggle, and blocks spoofed delegated on manual scheduleQueue', async (t) => {
+test('delegated scheduling: preserves existing active appointment, and blocks spoofed delegated on manual scheduleQueue', async (t) => {
   const ui = await import('../src/ui.mjs');
   const root = mkdtempSync(join(tmpdir(), 'delegated-guards-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1052,15 +1126,6 @@ test('delegated scheduling: preserves existing active appointment, binds summary
     by: 'Claude',
     date: '2026-12-13',
     body: 'Existing body.',
-  }));
-  writeFileSync(join(qDir, 'toggle-test.md'), serializeQueuedBoardMarkdown({
-    kind: 'sprint',
-    title: 'Toggle test',
-    why: 'Mid-summary toggle',
-    from: `discussions/${boardName}`,
-    by: 'Claude',
-    date: '2026-12-13',
-    body: 'Toggle body.',
   }));
 
   const ctx = makeCtx();
@@ -1097,24 +1162,6 @@ test('delegated scheduling: preserves existing active appointment, binds summary
   assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md').startAt, manualStartAt);
   assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md').delegated, null);
   assert.equal(ui.isFollowUpAllowed(ctx), true, 'permission must stay unspent when an active appointment already exists');
-
-  // 3. Toggling permission off and back on mid-summary creates a new grant; the in-flight summary bound to the old grant must not spend the new grant.
-  ui.setFollowUpPermission(ctx, false);
-  ui.setFollowUpPermission(ctx, true);
-  const grantAfter = ui.readSchedule(ctx).followUpGrants[`discussions/${boardName}`];
-  assert.ok(grantAfter && grantAfter !== grantBefore);
-
-  const staleSummaryRes = ui.applyDelegatedSchedule(ctx, {
-    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/toggle-test.md at now' },
-    snapshot: { queueId: 'toggle-test.md', approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Toggle body.' } },
-    grantId: grantBefore,
-  });
-  assert.equal(staleSummaryRes.scheduled, false);
-  assert.equal(staleSummaryRes.ignored, true);
-  assert.equal(staleSummaryRes.reason, 'grant changed');
-  assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'toggle-test.md'), undefined);
-  assert.equal(ui.isFollowUpAllowed(ctx), true, 'new grant must remain unspent');
-  assert.equal(ui.readSchedule(ctx).followUpGrants[`discussions/${boardName}`], grantAfter);
 });
 
 test('openBoard clears stale follow-up grant on reused board path and preserves explicit pre-first-message grant', async (t) => {

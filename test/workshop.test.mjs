@@ -108,6 +108,24 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWor
   };
 }
 
+test('workshop: autoDevRoundOutcome pauses only the current running run on a failed turn', () => {
+  const { workshop } = makeWorkshopFixture({});
+  const run = { status: 'running' };
+  // A failed turn on the running run: it is deciding, and pauses.
+  assert.deepEqual(workshop.autoDevRoundOutcome({ run, current: run, turnFailed: true }), { deciding: true, pauses: true });
+  // A failed turn on a stale run: its replacement is never paused, and the stale run decides nothing.
+  const replacement = { status: 'running' };
+  assert.deepEqual(workshop.autoDevRoundOutcome({ run, current: replacement, turnFailed: true }), { deciding: false, pauses: false });
+  assert.deepEqual(workshop.autoDevRoundOutcome({ run, current: null, turnFailed: true }), { deciding: false, pauses: false });
+  // A failed turn on a paused run: nothing more to pause.
+  const paused = { status: 'paused' };
+  assert.deepEqual(workshop.autoDevRoundOutcome({ run: paused, current: paused, turnFailed: true }), { deciding: false, pauses: false });
+  // A round with no failure: still deciding, no pause.
+  assert.deepEqual(workshop.autoDevRoundOutcome({ run, current: run, turnFailed: false }), { deciding: true, pauses: false });
+  // A round without auto dev.
+  assert.deepEqual(workshop.autoDevRoundOutcome({ run: null, current: null, turnFailed: true }), { deciding: false, pauses: false });
+});
+
 test('workshop: valid agreed-summary handoff captures originating board via Boards port and queues once even if board switches during preparation', () => {
   const f = makeWorkshopFixture({
     kind: 'sprint',
