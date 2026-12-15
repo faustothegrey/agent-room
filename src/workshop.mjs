@@ -903,7 +903,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   const finished = new Promise((r) => { done = r; });
   shop.sent = (shop.sent ?? 0) + 1; // the order sent, across lanes: one worker session's tasks keep it
   const task = { origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry, catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent, worker: ctx.worker, owner: f.owner, label: f.label };
-  if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped }));
+  if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped, tested: task.tested ?? null }));
   const tasks = laneState(shop, workName).tasks;
   if (retry) { const i = tasks.findIndex((t) => t.sent > retry.sent); tasks.splice(i < 0 ? tasks.length : i, 0, task); }
   else tasks.push(task);
@@ -971,7 +971,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     }
   };
   const show = (entry, meta) => {
-    const view = { ...(ctx.docs?.messageView ? ctx.docs.messageView(entry) : entry), ...(entry.retryId && { retryId: entry.retryId }), ...(meta && { meta }), origin: label, owner };
+    const view = { ...(ctx.docs?.messageView ? ctx.docs.messageView(entry) : entry), ...(entry.id && { id: entry.id }), ...(entry.retryId && { retryId: entry.retryId }), ...(meta && { meta }), origin: label, owner };
     shop.log.push(view);
     toShop(ctx, { type: 'work', message: view });
   };
@@ -988,7 +988,8 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     show({ speaker: from, text });
     working(worker.name);
     const t0 = Date.now();
-    let entry, formatProblems = [], retryChanged = false;
+    let entry, formatProblems = [], retryChanged = false, lastReplyId = null, testedRecord = null;
+    if (t) t.tested = null;
     try {
       // Its own worktree first (created, reattached or caught up); without one it doesn't run.
       // Preserve the existing safe fast-forward contract for ordinary tasks, while still telling
@@ -1068,9 +1069,10 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
           if (worker.lastUsage && worker === ctx.worker) ctx.totals[worker.name] = ctx.usage.addUsage(ctx.totals[worker.name], worker.lastUsage);
           else if (worker.lastUsage) leftUsages.push(worker.lastUsage);
           const meta = [`${Math.round((Date.now() - turnStart) / 1000)}s`, ctx.usage.formatUsage(worker.lastUsage)].filter(Boolean).join(' · ');
+          lastReplyId = randomBytes(6).toString('hex');
           workLog(`**${worker.name}** (worker, ${meta})\n\n${replyText}\n\n`);
           out(ctx, `\n${bold(worker.name)}${dim(` (worker, ${meta})`)} › ${replyText}\n`);
-          show({ speaker: worker.name, text: replyText }, meta);
+          show({ speaker: worker.name, text: replyText, id: lastReplyId }, meta);
         },
         check: async (raw, attempt) => {
           if (attempt === 2 && beforeRetrySnap !== null) {
@@ -1102,8 +1104,9 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
         else formatLog(`Format check: still wrong: ${formatProblems.join('; ')}.`, true);
       }
       if (!formatProblems.some((p) => p.includes('Tested:'))) {
-        await recordTested(ctx, place, entry.text, owner, label); // its "Tested:" line, if Git agrees
+        testedRecord = await recordTested(ctx, place, entry.text, owner, label, { replyId: lastReplyId }); // its "Tested:" line, if Git agrees
       }
+      if (t) t.tested = testedRecord ?? null;
     } catch (err) {
       entry = { speaker: worker.name, text: err.message, error: true };
     }

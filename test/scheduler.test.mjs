@@ -1226,3 +1226,70 @@ test('openBoard clears stale follow-up grant on reused board path and preserves 
   assert.notEqual(explicitGrant, oldGrant2);
   assert.equal(scheduler.getFollowUpGrant(room, reusedRef), explicitGrant);
 });
+
+test('scheduled queued workbench: keeps its recorded test failure after a later passing catch-up, and omits tested when no Tested: line was accepted', async (t) => {
+  let nextOutcome = null;
+  const { room, scheduler, writeQueueFile } = makeQueuedFixture(t, {
+    startQueuedBoard: async (_room, req) => {
+      const boardRef = req.pendingBoardRef ?? `discussions/2026-12-15-${req.queuedBoard.id.replace(/\.md$/, '')}`;
+      if (!req.pendingBoardRef) req.onBoardCreated?.(boardRef);
+      req.onBeforeSend?.(boardRef);
+      req.onAccepted?.(boardRef);
+      req.onFirstTurn?.({ boardName: boardRef, boardTitle: req.queuedBoard.title });
+      const outcome = nextOutcome;
+      return {
+        boardRef,
+        url: '/r/test/__room',
+        completion: Promise.resolve({ status: 'ran', reason: null, boardName: boardRef, boardTitle: req.queuedBoard.title, ...outcome }),
+      };
+    },
+  });
+
+  // 1. Run with accepted failing Tested: + Failed: lines -> stored on lastRun.tested.
+  writeQueueFile('wb-fail.md', { kind: 'workbench', title: 'WB fail', body: 'Fix issue.' });
+  const t0 = new Date(2026, 11, 15, 2, 0, 0);
+  scheduler.saveSchedule(room, {
+    action: 'scheduleQueue',
+    queueId: 'wb-fail.md',
+    title: 'WB fail',
+    startAt: t0.toISOString(),
+    approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-source', body: 'Fix issue.' },
+  });
+  nextOutcome = {
+    tested: {
+      result: 'failed',
+      failed: ['test/alpha.test.mjs: assertion failed'],
+      replyId: 'a1b2c3d4e5f6',
+      at: '2026-12-15T02:05:00.000Z',
+    },
+  };
+  await scheduler.checkSchedule(room, t0);
+  const firstRun = scheduler.getSchedule(room).queued.find((q) => q.id === 'wb-fail.md');
+  assert.equal(firstRun.lastRun.status, 'ran');
+  assert.deepEqual(firstRun.lastRun.tested, nextOutcome.tested);
+
+  // Simulate a later passing catch-up on the same board's checkout: schedule.json's lastRun keeps its own failure & replyId.
+  const persistedAgain = scheduler.getSchedule(room).queued.find((q) => q.id === 'wb-fail.md');
+  assert.deepEqual(persistedAgain.lastRun.tested, {
+    result: 'failed',
+    failed: ['test/alpha.test.mjs: assertion failed'],
+    replyId: 'a1b2c3d4e5f6',
+    at: '2026-12-15T02:05:00.000Z',
+  });
+
+  // 2. Run with no accepted Tested: line (tested: null) -> lastRun has no tested field (never inherits an earlier failure).
+  writeQueueFile('wb-no-tested.md', { kind: 'workbench', title: 'WB no tested', body: 'Inspect only.' });
+  const t1 = new Date(2026, 11, 15, 3, 0, 0);
+  scheduler.saveSchedule(room, {
+    action: 'scheduleQueue',
+    queueId: 'wb-no-tested.md',
+    title: 'WB no tested',
+    startAt: t1.toISOString(),
+    approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-12-source', body: 'Inspect only.' },
+  });
+  nextOutcome = { tested: null };
+  await scheduler.checkSchedule(room, t1);
+  const secondRun = scheduler.getSchedule(room).queued.find((q) => q.id === 'wb-no-tested.md');
+  assert.equal(secondRun.lastRun.status, 'ran');
+  assert.equal(secondRun.lastRun.tested, undefined);
+});

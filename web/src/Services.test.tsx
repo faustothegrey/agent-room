@@ -551,3 +551,100 @@ it('describes scheduled runs accurately, keeps failed runs failed when a board i
   expect(panel().hidden).toBe(true);
   expect(within(screen.getByLabelText('Boards')).getByText('moved deferred')).toBeTruthy();
 });
+
+it('shows tests failed chip on Schedule cards from lastRun.tested only, caps tooltip at 5, and opens the Worker reply', async () => {
+  const wbBoard = 'discussions/2026-12-15-nightly-wb';
+  const queued = [
+    {
+      id: 'wb-with-names.md',
+      title: 'Nightly with names',
+      startAt: '2026-12-15T02:00:00.000Z',
+      state: 'done',
+      reason: null,
+      approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/a', body: 'Run check' },
+      lastRun: {
+        at: '2026-12-15T02:05:00.000Z',
+        status: 'ran',
+        reason: null,
+        board: wbBoard,
+        tested: {
+          result: 'failed',
+          failed: ['a.test.mjs: 1', 'b.test.mjs: 2', 'c.test.mjs: 3', 'd.test.mjs: 4', 'e.test.mjs: 5', 'f.test.mjs: 6'],
+          replyId: 'sched-rep-1',
+        },
+      },
+    },
+    {
+      id: 'wb-bare.md',
+      title: 'Nightly without names',
+      startAt: '2026-12-15T02:30:00.000Z',
+      state: 'done',
+      reason: null,
+      approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/a', body: 'Run check 2' },
+      lastRun: {
+        at: '2026-12-15T02:35:00.000Z',
+        status: 'ran',
+        reason: null,
+        board: wbBoard,
+        tested: { result: 'failed' },
+      },
+    },
+    {
+      id: 'wb-old.md',
+      title: 'Old run without tested field',
+      startAt: '2026-12-14T02:00:00.000Z',
+      state: 'done',
+      reason: null,
+      approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/a', body: 'Old run' },
+      lastRun: { at: '2026-12-14T02:05:00.000Z', status: 'ran', reason: null, board: wbBoard },
+    },
+  ];
+  answer = (url) => {
+    if (url === '__schedule') return ok({ quotaFloor: 20, tasks: [], queued });
+    if (url === '__files?detail=1') return ok({ files: [`${wbBoard}/worker.md`], unviewable: [] });
+    return ok([]);
+  };
+  const scrollIntoView = vi.fn();
+  const origScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    render(<App version="one" refresh={() => {}} />);
+    reset({
+      room: {
+        ...room,
+        board: 'Nightly WB',
+        active: wbBoard,
+        open: [{ active: wbBoard, title: 'Nightly WB', url: '/__room?b=1', current: true, started: true }],
+        boardPolicy: {
+          current: { kind: 'sprint', hasAgents: true, hasWorkerTab: true, hasWorker: true, allowsWorkReady: true, canSummarize: true, canClose: true, canCancel: false, conversions: [] },
+          kinds: { sprint: { label: 'sprint', possessive: 'sprint’s', hasAgents: true, hasWorkerTab: true, hasWorker: true, allowsWorkReady: true } },
+          creatable: ['sprint'],
+          rows: {},
+        },
+      },
+      worker: [{ id: 'sched-rep-1', speaker: 'Worker', html: '<p>Original failing run</p>', error: false }],
+      workerInfo: { lines: [], testFailures: {} },
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+    expect(await within(panel()).findByText('Scheduled queued boards (3)')).toBeTruthy();
+
+    const cards = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+    const chip0 = within(cards[0]).getByRole('button', { name: 'tests failed' });
+    expect(chip0.getAttribute('title')).toBe('a.test.mjs: 1\nb.test.mjs: 2\nc.test.mjs: 3\nd.test.mjs: 4\ne.test.mjs: 5\n1 more listed in the reply');
+
+    const chip1 = within(cards[1]).getByRole('button', { name: 'tests failed' });
+    expect(chip1.getAttribute('title')).toBe('tests failed');
+
+    // Old run without lastRun.tested shows no chip.
+    expect(within(cards[2]).queryByText('tests failed')).toBeNull();
+
+    // Clicking the chip closes Schedule, opens the Worker tab, and scrolls to the recorded reply.
+    await user.click(chip0);
+    expect(panel().hidden).toBe(true);
+    expect(screen.getByRole('tab', { name: 'Worker' }).getAttribute('aria-selected')).toBe('true');
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  } finally {
+    Element.prototype.scrollIntoView = origScrollIntoView;
+  }
+});

@@ -2142,7 +2142,13 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
       onDone: resolveCompletion ? (res) => {
         const status = res?.stopped ? 'stopped' : res?.error ? 'failed' : 'ran';
         const reason = res?.error ?? (res?.stopped ? 'Stopped' : null);
-        resolveCompletion({ status, reason, boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null });
+        const tested = res?.tested && (res.tested.result === 'passed' || res.tested.result === 'failed') ? {
+          result: res.tested.result,
+          ...(res.tested.result === 'failed' && Array.isArray(res.tested.failed) && res.tested.failed.length ? { failed: res.tested.failed } : {}),
+          ...(res.tested.replyId ? { replyId: res.tested.replyId } : {}),
+          ...(res.tested.at ? { at: res.tested.at } : {}),
+        } : null;
+        resolveCompletion({ status, reason, boardName: targetCtx.board?.name ?? null, boardTitle: targetCtx.board?.title ?? null, ...(tested && { tested }) });
       } : null,
     });
     if (typeof err === 'string') {

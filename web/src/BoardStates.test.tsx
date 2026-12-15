@@ -107,3 +107,62 @@ it('resolves overlapping row status conditions in priority order', async () => {
   Source.current.send({ type: 'room', room: { ...room, open: [{ ...entry, started: false, waitingForInput: true, waitingReason: 'Ignored' }] } });
   expect(within(alpha()).getByText('not started').getAttribute('title')).toBeNull();
 });
+
+it('shows tests failed chip on Board row with capped tooltip, opens Worker tab and scrolls to reply when loaded, and clears on pass', async () => {
+  const user = userEvent.setup();
+  const scrollIntoView = vi.fn();
+  const origScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    render(<App version="one" refresh={() => {}} />);
+    Source.current.send({
+      type: 'reset',
+      room: { ...room, active: path, open: [{ url: '/s/1', current: true, title: 'Alpha', active: path, brainstorm: false, workbench: false, research: false, analysis: false, started: true, working: false, workerBusy: false, ongoing: false }] },
+      input: true,
+      messages: [],
+      worker: [
+        { id: 'rep-old', speaker: 'Worker', html: '<p>Earlier reply</p>', error: false },
+        { id: 'rep-fail', speaker: 'Worker', html: '<p>Failed tests reply</p>', error: false },
+      ],
+      doc: null,
+      workerInfo: {
+        lines: [],
+        testFailures: {
+          [name]: {
+            result: 'failed',
+            failed: ['t1', 't2', 't3', 't4', 't5', 't6', 't7'],
+            replyId: 'rep-fail',
+          },
+        },
+      },
+    });
+    await screen.findByRole('button', { name: 'Alpha' });
+
+    const chip = within(alpha()).getByRole('button', { name: 'tests failed' });
+    expect(chip.textContent).toBe('tests failed');
+    expect(chip.getAttribute('title')).toBe('t1\nt2\nt3\nt4\nt5\n2 more listed in the reply');
+
+    // Clicking opens Worker tab and scrolls to the recorded reply.
+    await user.click(chip);
+    expect(screen.getByRole('tab', { name: 'Worker' }).getAttribute('aria-selected')).toBe('true');
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    const targetMsg = document.querySelector('#wchat [data-reply-id="rep-fail"]');
+    expect(targetMsg).toBeTruthy();
+
+    // Without Failed: lines, tooltip is just "tests failed".
+    Source.current.send({
+      type: 'workerinfo',
+      info: { lines: [], testFailures: { [name]: { result: 'failed', replyId: 'missing-reply' } } },
+    });
+    const bareChip = within(alpha()).getByRole('button', { name: 'tests failed' });
+    expect(bareChip.getAttribute('title')).toBe('tests failed');
+    await user.click(bareChip);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    // A newer passing result clears testFailures and removes the chip.
+    Source.current.send({ type: 'workerinfo', info: { lines: [], testFailures: {} } });
+    expect(within(alpha()).queryByRole('button', { name: 'tests failed' })).toBeNull();
+  } finally {
+    Element.prototype.scrollIntoView = origScrollIntoView;
+  }
+});

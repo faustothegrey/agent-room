@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createLaneActions, ensureWorktree, git, gitRaw, gitStatus, hasMergeTree, pushBranch, workerPlace } from '../src/lanes.mjs';
+import { checkWorkerReport, createLaneActions, ensureWorktree, git, gitRaw, gitStatus, hasMergeTree, pushBranch, readTested, workerPlace } from '../src/lanes.mjs';
 
 function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lanes-unit-'));
@@ -654,4 +654,86 @@ test('gitRaw preserves leading whitespace/trailing delimiters and gitStatus repo
     assert.equal(conflict.code, 1);
     assert.ok(conflict.out.split('\n').slice(1).includes('base.txt'));
   });
+});
+
+test('recordTested and workerInfo: Failed: lines and replyId are recorded, kept across main moves, optional when omitted, and ignored on pass', async (t) => {
+  const f = makeGitFixture(t, { name: '2026-12-15-failed-tests' });
+  const place = await workerPlace(f.root, f.name);
+  await f.actions.refreshWorker(f.handle, { prepare: true });
+  writeFileSync(join(place.path, 'change.txt'), 'v1\n');
+  f.git(place.path, 'add', 'change.txt');
+  f.git(place.path, 'commit', '-q', '-m', `[${f.name}] change`);
+  const branchSha = f.git(place.path, 'rev-parse', 'HEAD');
+  const mainSha = f.git(f.root, 'rev-parse', 'HEAD');
+
+  // 1. Failed report with six Failed: lines + replyId -> accepted by format check, recorded, exposed in workerInfo.
+  const failedLines = [
+    'test/a.test.mjs: first failure',
+    'test/b.test.mjs: second failure',
+    'test/c.test.mjs: third failure',
+    'test/d.test.mjs: fourth failure',
+    'test/e.test.mjs: fifth failure',
+    'test/f.test.mjs: sixth failure',
+  ];
+  const withFailed = [
+    'Ran npm test; six tests failed because of a pre-existing issue.',
+    'Docs: none needed, because test only.',
+    ...failedLines.map((l) => `Failed: ${l}`),
+    `Tested: ${branchSha} with main ${mainSha}: tests failed`,
+  ].join('\n');
+  assert.deepEqual(checkWorkerReport(withFailed, { ownCommits: 1, mainInHead: true }), []);
+  const rec1 = await f.actions.recordTested(f.handle, place, withFailed, f.name, 'W', { replyId: 'rep001' });
+  assert.equal(rec1.result, 'failed');
+  assert.deepEqual(rec1.failed, failedLines);
+  assert.equal(rec1.replyId, 'rep001');
+  const stored1 = await readTested(place);
+  assert.deepEqual(stored1.failed, failedLines);
+  assert.equal(stored1.replyId, 'rep001');
+
+  await f.actions.refreshWorker(f.handle);
+  const info1 = f.workerInfoUpdates.at(-1)[1];
+  assert.equal(info1.testFailures[f.name]?.result, 'failed');
+  assert.deepEqual(info1.testFailures[f.name]?.failed, failedLines);
+  assert.equal(info1.testFailures[f.name]?.replyId, 'rep001');
+
+  // Advancing main keeps the Board row's test failure until a newer Tested: result replaces it.
+  writeFileSync(join(f.root, 'main-move.txt'), 'moved\n');
+  f.git(f.root, 'add', 'main-move.txt');
+  f.git(f.root, 'commit', '-q', '-m', 'main moves');
+  await f.actions.refreshWorker(f.handle);
+  const infoAfterMove = f.workerInfoUpdates.at(-1)[1];
+  assert.equal(infoAfterMove.testFailures[f.name]?.result, 'failed');
+  assert.equal(infoAfterMove.testFailures[f.name]?.replyId, 'rep001');
+
+  // 2. Failed report without Failed: lines -> still accepted by format check, recorded without failed names.
+  const withoutFailed = [
+    'Ran npm test; suite failed.',
+    'Docs: none needed, because test only.',
+    `Tested: ${branchSha} with main ${mainSha}: tests failed`,
+  ].join('\n');
+  assert.deepEqual(checkWorkerReport(withoutFailed, { ownCommits: 1, mainInHead: true }), []);
+  const rec2 = await f.actions.recordTested(f.handle, place, withoutFailed, f.name, 'W', { replyId: 'rep002' });
+  assert.equal(rec2.result, 'failed');
+  assert.equal(rec2.failed, undefined);
+  assert.equal(rec2.replyId, 'rep002');
+  await f.actions.refreshWorker(f.handle);
+  const info2 = f.workerInfoUpdates.at(-1)[1];
+  assert.equal(info2.testFailures[f.name]?.result, 'failed');
+  assert.equal(info2.testFailures[f.name]?.failed, undefined);
+  assert.equal(info2.testFailures[f.name]?.replyId, 'rep002');
+
+  // 3. Passed report (even with stray Failed: lines) -> accepted, ignores Failed: lines, clears testFailures.
+  const passedWithStray = [
+    'All green now.',
+    'Docs: none needed, because test only.',
+    'Failed: stray line should be ignored',
+    `Tested: ${branchSha} with main ${mainSha}: tests passed`,
+  ].join('\n');
+  assert.deepEqual(checkWorkerReport(passedWithStray, { ownCommits: 1, mainInHead: true }), []);
+  const rec3 = await f.actions.recordTested(f.handle, place, passedWithStray, f.name, 'W', { replyId: 'rep003' });
+  assert.equal(rec3.result, 'passed');
+  assert.equal(rec3.failed, undefined);
+  await f.actions.refreshWorker(f.handle);
+  const info3 = f.workerInfoUpdates.at(-1)[1];
+  assert.equal(info3.testFailures[f.name], undefined);
 });

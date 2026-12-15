@@ -54,6 +54,22 @@ function parseQueuedStartAt(body) {
   return parsed.toISOString();
 }
 
+function normalizeTestEvidence(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.result !== 'passed' && raw.result !== 'failed') return null;
+  const failed = raw.result === 'failed' && Array.isArray(raw.failed)
+    ? raw.failed.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    : [];
+  const replyId = typeof raw.replyId === 'string' && raw.replyId.trim() ? raw.replyId.trim() : null;
+  const at = typeof raw.at === 'string' && raw.at.trim() ? raw.at.trim() : null;
+  return {
+    result: raw.result,
+    ...(failed.length ? { failed } : {}),
+    ...(replyId ? { replyId } : {}),
+    ...(at ? { at } : {}),
+  };
+}
+
 export function createScheduler({
   boardKinds = defaultBoardKinds,
   boards,
@@ -770,13 +786,14 @@ export function createScheduler({
           const status = outcome?.status || 'ran';
           const reason = outcome?.reason ?? null;
           const boardRef = launchResult?.boardRef || outcome?.boardName || null;
+          const tested = normalizeTestEvidence(outcome?.tested);
           const finalState = status === 'ran' ? 'done' : status === 'stopped' ? 'stopped' : 'failed';
           updateQueuedEntry(room, queueId, {
             state: finalState,
             reason,
-            lastRun: { at: nowIso(), status, reason, ...(boardRef && { board: boardRef }) },
+            lastRun: { at: nowIso(), status, reason, ...(boardRef && { board: boardRef }), ...(tested && { tested }) },
           });
-          return { queueId, status, reason, board: boardRef };
+          return { queueId, status, reason, board: boardRef, ...(tested && { tested }) };
         } catch (err) {
           if (err?.payload?.changed) {
             const reason = err.message || 'Queued board changed since it was scheduled.';

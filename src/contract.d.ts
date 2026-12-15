@@ -9,6 +9,7 @@ export interface TranscriptEntry {
   by?: string;
 }
 export interface MessageView {
+  id?: string;
   speaker: string;
   html: string;
   error: boolean;
@@ -40,8 +41,9 @@ export interface Gauge { provider: string; group?: string; label: string; used: 
 export interface QuotaAt { measured: string | null; providers?: Record<string, string | null>; failed?: Record<string, boolean>; checked: string }
 export interface WorkerPending { lane: string | null; branch: string; ahead: number; dirty: boolean; conflicts: string[] }
 export interface MergeReadiness { canMerge: boolean; catchUp: boolean; disabledReason?: string | null; targetBranch?: string | null; behind?: number }
+export interface TestEvidence { result: 'passed' | 'failed'; failed?: string[]; replyId?: string; at?: string }
 export interface WorkerLane { summary: string; lines: string[]; own?: boolean; diagram?: { note?: string; graph?: string } }
-export interface WorkerInfo { lines: string[]; disabled?: boolean; error?: boolean; lanes?: WorkerLane[]; pending?: WorkerPending[]; discardable?: string[]; cleanLanes?: string[]; mergeable?: Record<string, MergeReadiness>; merged?: string[] }
+export interface WorkerInfo { lines: string[]; disabled?: boolean; error?: boolean; lanes?: WorkerLane[]; pending?: WorkerPending[]; discardable?: string[]; cleanLanes?: string[]; mergeable?: Record<string, MergeReadiness>; testFailures?: Record<string, TestEvidence>; merged?: string[] }
 export interface OpenBoard { url: string; current: boolean; title: string; active: string | null; kind?: BoardKind; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean; started: boolean; working: boolean; workerBusy: boolean; ongoing: boolean; waitingForInput?: boolean; waitingReason?: string | null; readyForAutoDev?: boolean; workReady?: boolean; finished?: boolean }
 export interface BoardCheckpoint { name: string; title?: string; at?: string; kind?: string; summary?: boolean }
 export interface BoardRollback { name: string; status: string; report?: string | null; commit?: string | null }
@@ -151,7 +153,7 @@ export type NoteRequest = { text: string } | { id: string; text: string } | { id
 export interface NoteSaved { id: string; title?: string; savedAt: string }
 // GET/POST __schedule (Schedule service): the quota floor and the scheduled research tasks; a POST
 // { action, … } (floor, toggle, delete, add, edit) answers with the new schedule.
-export interface ScheduleRun { at?: string | null; status: 'ran' | 'skipped' | 'stopped' | 'failed' | string; reason?: string | null; board?: string }
+export interface ScheduleRun { at?: string | null; status: 'ran' | 'skipped' | 'stopped' | 'failed' | string; reason?: string | null; board?: string; tested?: TestEvidence | null }
 export interface ScheduleTask { id: string; kind: 'research' | 'recurring'; title?: string | null; board?: string | null; date?: string; time: string; prompt: string; enabled: boolean; researchKind?: ResearchKind; running?: boolean; lastRun?: ScheduleRun | null }
 export type QueuedScheduleState = 'scheduled' | 'waiting' | 'running' | 'needs-reapproval' | 'needs-review' | 'done' | 'stopped' | 'failed';
 export interface ScheduledQueuedApproved { kind: BoardKind; researchKind: ResearchKind; from: string; body: string }

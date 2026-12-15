@@ -7,7 +7,7 @@ import { WorkerInfoLine, shownWorkerInfo } from './WorkerInfoLine';
 import { RoomZones } from './RoomZones';
 import { FailedAgents, SettingsPanel } from './Settings';
 import { TerminalPane } from './Terminal';
-import { InstructionsPanel, ProvidersPanel, SchedulePanel } from './Services';
+import { InstructionsPanel, ProvidersPanel, SchedulePanel, testFailedTooltip } from './Services';
 import { providerHealth } from './RoomZones';
 import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
@@ -17,6 +17,7 @@ import type { BoardKind, ContinuedFromInfo, FinderRequest, FollowUpPermissionReq
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
+const WORKER_TARGET_KEY = 'agent-room:worker-target';
 function Splitter({ id, label, horizontal = false, dividerRef, onStart, onMove, onEnd, onKeyDown }: {
   id: string; label: string; horizontal?: boolean; dividerRef?: React.Ref<HTMLDivElement>;
   onStart: () => void; onMove: (x: number, y: number) => void; onEnd: (x: number, y: number) => void;
@@ -306,6 +307,19 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [workInput, setWorkInput] = useState(false);
   // The Worker box's draft is kept across a refresh too, as refreshPage keeps both boxes on /__room.
   const [workText, setWorkText] = useState(() => { try { const saved = sessionStorage.getItem('next-work-draft') ?? ''; sessionStorage.removeItem('next-work-draft'); return saved; } catch { return ''; } });
+  const pendingWorkerTarget = useRef<{ path: string; replyId: string | null } | null>(null);
+  if (pendingWorkerTarget.current === null) {
+    try {
+      const raw = sessionStorage.getItem(WORKER_TARGET_KEY);
+      if (raw) {
+        sessionStorage.removeItem(WORKER_TARGET_KEY);
+        const parsed = JSON.parse(raw) as { path?: unknown; replyId?: unknown };
+        if (typeof parsed?.path === 'string' && parsed.path) {
+          pendingWorkerTarget.current = { path: parsed.path, replyId: typeof parsed.replyId === 'string' && parsed.replyId ? parsed.replyId : null };
+        }
+      }
+    } catch {}
+  }
   const workDraft = useRef(workText); workDraft.current = workText;
   const [workerHint, setWorkerHint] = useState(true);
   const [chatReset, setChatReset] = useState(0);
@@ -1544,6 +1558,23 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       : <><button type="button" disabled={!info.canMerge} title={mergeOnlyTip} onClick={() => void startBoardAction('merge-only', name)}>Merge</button><button type="button" disabled={!info.canMerge} title={closeMergeTip} onClick={() => void startBoardAction('merge', name)}>Merge and Close</button></>
     )}{discardable && <button type="button" title="Close this sprint and discard its worker worktree and branch (asks to confirm with a list of what will be lost)." onClick={() => void startBoardAction('discard', name)}>Close and Discard</button>}</>;
   };
+  const scrollToWorkerReply = (replyId?: string | null) => {
+    if (!replyId) return;
+    const match = Array.from(document.querySelectorAll('#wchat [data-reply-id]')).find((el) => el.getAttribute('data-reply-id') === replyId);
+    match?.scrollIntoView?.({ block: 'center' });
+  };
+  useEffect(() => {
+    const target = pendingWorkerTarget.current;
+    if (!target) return;
+    const activePath = peek ? peek.path : room?.active;
+    if (activePath !== target.path) return;
+    if (tab !== 'worker') {
+      tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); refreshWorker();
+      return;
+    }
+    scrollToWorkerReply(target.replyId);
+    pendingWorkerTarget.current = null;
+  }, [room?.active, peek?.path, tab, workerMessages]);
   const activateBoard = ({ path, name, label, brainstorm, archived, ref, openUrl }: {
     path: string; name: string; label: string; brainstorm: boolean; archived: boolean; ref: string; openUrl?: string | null;
   }) => {
@@ -1554,6 +1585,28 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if (closed || brainstorm) { setExplorerMode('board'); setSubtab('explorer'); void boardCommand('/peek ' + ref); }
     else if (!archived && input && !viewing.current) void boardCommand('/resume ' + ref);
     else { setFilePeek({ path, name, title: label, readonly: archived }); setExplorerMode('board'); setSubtab('explorer'); }
+  };
+  const openBoardWorker = (target: { path: string; name: string; label: string; brainstorm: boolean; archived: boolean; ref: string; openUrl?: string | null }, replyId?: string | null) => {
+    const cleanReplyId = replyId?.trim() || null;
+    const activePath = peekRef.current ? peekRef.current.path : room?.active;
+    if (activePath === target.path && !peekRef.current) {
+      setFilePeek(null);
+      if (tabRef.current === 'worker') {
+        pendingWorkerTarget.current = null;
+        scrollToWorkerReply(cleanReplyId);
+      } else {
+        pendingWorkerTarget.current = { path: target.path, replyId: cleanReplyId };
+        tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); refreshWorker();
+      }
+      return;
+    }
+    if (target.openUrl) {
+      try { sessionStorage.setItem(WORKER_TARGET_KEY, JSON.stringify({ path: target.path, replyId: cleanReplyId })); } catch {}
+      activateBoard(target);
+      return;
+    }
+    pendingWorkerTarget.current = { path: target.path, replyId: cleanReplyId };
+    activateBoard(target);
   };
   const describeSourceBoard = (src: Extract<ContinuedFromInfo, { status: 'available' }>) => {
     const parts = src.ref.split('/');
@@ -1575,6 +1628,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     const kind: BoardKind = brainstorm ? 'brainstorm' : room?.workbenches?.includes(name) ? 'workbench' : room?.researches?.includes(name) ? 'research' : room?.analyses?.includes(name) ? 'analysis' : 'sprint';
     const label = boardTitle(name, path, brainstorm);
     const work = workerInfo?.pending?.find((item) => item.lane === name);
+    const testFailure = workerInfo?.testFailures?.[name]?.result === 'failed' ? workerInfo.testFailures[name] : null;
     const rowPolicy = policy?.rows[path];
     const kp = policy?.kinds[kind];
     const hasWorker = !!(rowPolicy ? rowPolicy.hasWorker : kp?.hasWorker);
@@ -1632,6 +1686,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <div className="local-label" title={status.tooltip}>{status.text}</div>
       {isSprint && !archived && work && <div className="worker-pending">⚠ Worker: {pendingText}</div>}
       {status.conflictWarning && <div className="worker-conflict">⚠ {status.conflictWarning}</div>}
+      {isSprint && !archived && testFailure && <div className="test-failed-row"><button type="button" className="test-failed-chip" title={testFailedTooltip(testFailure.failed)} onClick={() => openBoardWorker({ path, name, label, brainstorm, archived, ref, openUrl: open?.url ?? null }, testFailure.replyId)}>tests failed</button></div>}
       {isResearch && <div className="local-label">{kindBadge && <><span className="research-kind-badge" title="Research kind, chosen when the board was created">{kindBadge}</span> </>}<span className={count > 30 ? 'research-laps-high' : undefined}>Laps: {stats?.priorUnknown ? '≥' : ''}{count}</span> · Last: {date(stats?.lastRun)} · Next: {date(stats?.nextRun)}</div>}
       {!!(room && input && !viewing.current && isSprint && closing === 'waiting') && <button type="button" onClick={() => void cancelClose(name)}>Cancel close</button>}
       {!!(room && input && !viewing.current && rollback?.report) && <details><summary>Rollback report · {rollback.status}</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{rollback.report}</pre></details>}
@@ -1699,7 +1754,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const brainstormsHint = room?.brainstorm && !room.active && canAddBoards ? 'Your first message names this brainstorm and saves it here.' : !orderedBrainstorms.length && !unstartedOf('brainstorms').length ? 'No brainstorms yet: use the 💡 icon in the header to start one.' : '';
   const inactive = ['archive', 'deferred'].flatMap((section) => ['discussions', 'brainstorms'].flatMap((kind) => namesUnder(`${kind}/${section}`).map((name) => ({ name, path: `${kind}/${section}/${name}`, brainstorm: kind === 'brainstorms' }))));
   const sectionToggle = (key: string, open: boolean) => setBoardSections((previous) => { if (previous.has(key) === open) return previous; const next = new Set(previous); if (open) next.add(key); else next.delete(key); return next; });
-  const resolveScheduledBoard = (boardRef: string): { path: string; open: () => void } | null => {
+  const resolveScheduledBoard = (boardRef: string): { path: string; open: () => void; openWorker: (replyId?: string | null) => void } | null => {
     const normalized = boardRef.trim().replace(/\/+$/, '');
     if (!normalized) return null;
     type Candidate = { name: string; path: string; brainstorm: boolean; archived: boolean };
@@ -1758,6 +1813,14 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         try { localStorage.setItem('agent-room:list-collapsed', '0'); } catch {}
         sectionToggle(sectionKey, true);
         activateBoard({ path, name, label, brainstorm, archived, ref, openUrl: openEntry?.url ?? null });
+      },
+      openWorker: (replyId?: string | null) => {
+        openService(null);
+        setBoardsClosed(false);
+        refreshWorker();
+        try { localStorage.setItem('agent-room:list-collapsed', '0'); } catch {}
+        sectionToggle(sectionKey, true);
+        openBoardWorker({ path, name, label, brainstorm, archived, ref, openUrl: openEntry?.url ?? null }, replyId);
       },
     };
   };
@@ -2010,7 +2073,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <WorkerInfoLine info={shownWorkerInfo(workerInfo, !!room?.brainstorm, !!peek || !!viewLayout, isDataAnalysis)} />
       <ChatList id="wchat" endLabel="Scroll to latest worker messages" resetKey={chatReset} memory={workChatMemory}>
       {workerHint && <p className="status">{room?.workbench ? 'Send your first instruction to name and start this workbench.' : 'Give the worker instructions here. It works alongside the discussion and sees only what you send it.'}</p>}
-      {workerMessages.map((message, index) => 'note' in message ? null : <article key={index} className={'msg' + (message.speaker === 'User' || message.speaker === 'Relayed from discussion' ? ' user' : '') + (message.speaker === 'Worker report' ? ' report' : '') + (message.error ? ' error' : '')}>
+      {workerMessages.map((message, index) => 'note' in message ? null : <article key={index} data-reply-id={message.id || undefined} className={'msg' + (message.speaker === 'User' || message.speaker === 'Relayed from discussion' ? ' user' : '') + (message.speaker === 'Worker report' ? ' report' : '') + (message.error ? ' error' : '')}>
         <strong>{message.speaker}{message.error ? ' — failed' : ''}{message.meta ? ` · ${String(message.meta)}` : ''}</strong>
         <div onClick={(event) => { const target = (event.target as Element).closest<HTMLAnchorElement>('a.mention'); if (target?.dataset.file) { event.preventDefault(); void showFile(target.dataset.file); } }} dangerouslySetInnerHTML={{ __html: linkFiles(message.html, knownFiles, room?.active ?? null).html }} />
         {message.retryId && message.retryId === room?.retryId && index === workerMessages.findIndex((item) => !('note' in item) && item.retryId === room?.retryId) && <div><button type="button" disabled={retryBusy === message.retryId} onClick={() => void retry(message.retryId!)}>Retry</button> <button type="button" disabled={retryBusy === message.retryId} onClick={() => void chooseRetry(message.retryId!)}>Retry with…</button></div>}
