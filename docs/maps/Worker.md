@@ -28,7 +28,7 @@ flowchart LR
 
 ## Source files
 
-- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, `runWork`, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`, `autoDevMerge`), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, `laneActionsWorkshop` (Workshop port for `createLaneActions`), and `boards` (`workshopBoards` port for plain board facts and board-owned persistence/reporting on the summary → queued-task handoff and `runWork`).
+- `src/workshop.mjs` — `createWorkshop`: per-lane queues, `PARALLEL_WORKERS`, workbench dispatch, `runWork`, auto dev (`autoDevOffer`, `startAutoDev`, `relay`, `finishAutoDev`, `autoDevMerge`, and `autoDevRoundOutcome`, the rule `ui.mjs`'s `runRound` asks whether a finished round's run is still the one deciding and whether its failed turn pauses it), `waitingState`/`waitingAttention`, stop/retry, worker/summary format checks, `laneActionsWorkshop` (Workshop port for `createLaneActions`), and `boards` (`workshopBoards` port for plain board facts and board-owned persistence/reporting on the summary → queued-task handoff and `runWork`).
 - `src/lanes.mjs` — Git helpers (`checkMergeTreeClean`, `pushDestination`, `pushBranch`), shared path/time helpers (`baseKey`, `pad`, `clock`, `real`), porcelain conflict parsing, `branchDiagram`, and `createLaneActions({ boards, workshop })` (`discardPreview`, `closeAndDiscard`, `mergeReadiness`, `mergeLanePreview`, `closeMergePreview`, `catchUpWithBranch`, `mergeLane`, `closeAndMerge` pushing the room branch by default, `refreshWorker`, `cleanupMergedOnClose`, `pushMergedOnClose`, `worktreeFingerprint`, `recordTested`, and the Boards-facing `workerFacts` port).
 
 ## Boundaries & what remains hard to draw

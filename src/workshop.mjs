@@ -550,6 +550,13 @@ function autoDevInput(ctx, why) {
   }
   if (ctx.autoDev?.status === 'running') pauseAutoDev(ctx, why);
 }
+// A finished discussion round's auto dev outcome: `deciding` when the round's run is still the
+// current one (`current`, the room's ctx.autoDev) and running, so a round from a stale run never
+// touches its replacement; `pauses` when that deciding run had a failed turn.
+function autoDevRoundOutcome({ run, current, turnFailed }) {
+  const deciding = !!run && current === run && run.status === 'running';
+  return { deciding, pauses: deciding && turnFailed };
+}
 function pauseAutoDev(ctx, reason) {
   const run = ctx.autoDev;
   if (!run || run.status !== 'running') return;
@@ -1325,7 +1332,7 @@ return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTa
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
   AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
+  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
   retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
   hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop };
 }

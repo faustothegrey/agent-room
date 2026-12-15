@@ -1499,12 +1499,13 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     const providers = [...new Set(ctx.room.agents.map((a) => a.provider))];
     const quota = ctx.usage.quotaSummary(await refreshQuota(ctx).catch(() => null), providers);
     const parts = [ending, `${turns} agent turn${turns === 1 ? '' : 's'}`, `${secs}s`, ctx.usage.formatUsage(roundUsage), quota];
-    // A failed turn pauses auto dev; otherwise its round is always summarized, to decide what's next.
-    const deciding = run && ctx.autoDev === run && run.status === 'running';
-    if (deciding && ending.endsWith('failed')) pauseAutoDev(ctx, ending);
+    // A failed turn pauses auto dev (Workshop's round rule); otherwise its round is always summarized, to decide what's next.
+    const turnFailed = ending.endsWith('failed');
+    const { deciding, pauses } = autoDevRoundOutcome({ run, current: ctx.autoDev, turnFailed });
+    if (pauses) pauseAutoDev(ctx, ending);
     // Auto-summarize when board-kinds' round rule says so. Its own end line is then the
     // "your turn" one; this round's line is just a note.
-    if (boardKinds.shouldAutoSummarizeRound({ kind: boardKinds.boardKindFromState(ctx.state), spoke: spoke > 0, deciding: !!deciding, turnFailed: ending.endsWith('failed'), stoppedEarly: !!stoppedReason })) {
+    if (boardKinds.shouldAutoSummarizeRound({ kind: boardKinds.boardKindFromState(ctx.state), spoke: spoke > 0, deciding, turnFailed, stoppedEarly: !!stoppedReason })) {
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
       const beforeBoard = ctx.board;
@@ -2021,7 +2022,7 @@ export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorker
   retryWork, BRAINSTORM_NO_WORK, queueWork } = workshop;
 const { newShop, shopOf, laneState, lanesOf, runningTasks, queuedTasks, visibleWorker, toShop, leftovers,
   pump, dropTask, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
+  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
   sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop } = workshop;
 
 // Lane actions receive only the narrow Boards and Workshop ports; ctx is opaque inside lanes.mjs.
