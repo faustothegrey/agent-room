@@ -59,7 +59,9 @@ async function main() {
   const timingsPath = join(testDir, '.timings.json');
   const timings = existsSync(timingsPath) ? JSON.parse(readFileSync(timingsPath, 'utf8')) : {};
   const files = (await import('node:fs')).readdirSync(testDir).filter((name) => name.endsWith('.test.mjs')).map((name) => join(testDir, name));
-  const result = spawnSync(process.execPath, ['--test', '--test-reporter=spec', `--test-reporter-destination=stdout`, `--test-reporter=${fileURLToPath(new URL('reporter.mjs', import.meta.url))}`, `--test-reporter-destination=${report}`, ...files], {
+  // A hung fast test fails named after 60 s instead of stalling the run (and a worker's 30-minute task).
+  const timeout = suite === 'fast' ? ['--test-timeout=60000'] : [];
+  const result = spawnSync(process.execPath, ['--test', ...timeout, '--test-reporter=spec', `--test-reporter-destination=stdout`, `--test-reporter=${fileURLToPath(new URL('reporter.mjs', import.meta.url))}`, `--test-reporter-destination=${report}`, ...files], {
     stdio: 'inherit', env: { ...process.env, HOME: directory, AGENT_ROOM_TEST_SUITE: suite, AGENT_ROOM_NO_STARTUP_CHECKS: '1' },
   });
   try {
