@@ -1210,7 +1210,7 @@ agent-room's source.
 | `src/instructions.mjs` | The prompt catalog: every instruction sent to the discussion agents, the worker, the closing-statement agent and the title-generation call; the one source the runtime and the Instructions page (on the Control bar) both read. |
 | `src/room.mjs` | Discussion turns, unseen messages, passes, summary agreement, closing statements and transcript append. |
 | `src/ui.mjs` | Room setup, persistent defaults, command routing, logging and launch integration. |
-| `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, rulebooks, worker/agent/summary/schedule/replication flags, creation, conversions and browser eligibility). |
+| `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, rulebooks, worker/agent/summary/schedule/replication flags, the round auto-summary rule, creation, conversions and browser eligibility). |
 | `src/boards.mjs` | Board lifecycle, closing, session capture/restore, and conversions. |
 | `src/checkpoints.mjs` | Local checkpoint and closed-board file storage (`~/.local/state/agent-room/paused/`), reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard and scheduled run execution (the per-workshop timer lives in `src/ui.mjs`). |

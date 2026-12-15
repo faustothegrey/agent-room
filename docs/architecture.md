@@ -40,7 +40,7 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/cli.mjs` | Arguments, the server's rooms, each room's input queue, Reload, Restart, Quit room, Shutdown. Never reloaded. |
 | `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure, closing statements and transcript append. |
 | `src/ui.mjs` | Room setup, command routing and screen coordination. |
-| `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, display names, rulebooks, worker/agent/summary/schedule/replication flags, creation, conversions, move eligibility and browser eligibility). |
+| `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, display names, rulebooks, worker/agent/summary/schedule/replication flags, the round auto-summary rule, creation, conversions, move eligibility and browser eligibility). |
 | `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing, and session capture/restore (reads worker Git/worktree facts through `lanes.mjs`'s `workerFacts` port); reloaded with the room. |
 | `src/checkpoints.mjs` | Local checkpoint and closed-board storage under `~/.local/state/agent-room/paused/`; reloaded with the room. |
 | `src/scheduler.mjs` | Research schedule storage, quota guard and scheduled run execution (the per-workshop timer lives in `src/ui.mjs`). |

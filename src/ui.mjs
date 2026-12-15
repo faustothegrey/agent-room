@@ -1502,10 +1502,9 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     // A failed turn pauses auto dev; otherwise its round is always summarized, to decide what's next.
     const deciding = run && ctx.autoDev === run && run.status === 'running';
     if (deciding && ending.endsWith('failed')) pauseAutoDev(ctx, ending);
-    // Auto-summarize (always on in discussions, not in brainstorms, research boards or analysis boards): after a round in which an agent
-    // spoke and none failed (and not stopped early by a quota guard). Its own end line is then the
+    // Auto-summarize when board-kinds' round rule says so. Its own end line is then the
     // "your turn" one; this round's line is just a note.
-    if (boardKinds.allowsAutoSummary(boardKinds.boardKindFromState(ctx.state)) && (spoke || deciding) && !ending.endsWith('failed') && !stoppedReason) {
+    if (boardKinds.shouldAutoSummarizeRound({ kind: boardKinds.boardKindFromState(ctx.state), spoke: spoke > 0, deciding: !!deciding, turnFailed: ending.endsWith('failed'), stoppedEarly: !!stoppedReason })) {
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
       const beforeBoard = ctx.board;

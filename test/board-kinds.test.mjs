@@ -36,6 +36,7 @@ import {
   moveRowEligibility,
   normalizeRoomType,
   rulebookForKind,
+  shouldAutoSummarizeRound,
 } from '../src/board-kinds.mjs';
 
 test('board-kinds table defines marker, rulebook, worker, agents, summary, schedule and replication for every kind', () => {
@@ -63,6 +64,21 @@ test('board-kinds table defines marker, rulebook, worker, agents, summary, sched
   assert.deepEqual(BOARD_KINDS.filter(allowsManualSummary), ['sprint', 'brainstorm', 'research', 'analysis']);
   assert.deepEqual(BOARD_KINDS.filter(isSchedulable), ['research']);
   assert.deepEqual(BOARD_KINDS.filter(isReplicated), ['sprint', 'research', 'analysis']);
+});
+
+test('a round is auto-summarized only on an auto-summary kind, after a reply or an auto dev decision, with no failed turn or early stop', () => {
+  const round = { kind: 'sprint', spoke: true, deciding: false, turnFailed: false, stoppedEarly: false };
+  assert.equal(shouldAutoSummarizeRound(round), true, 'a sprint round with a reply');
+  for (const kind of ['brainstorm', 'workbench', 'research', 'analysis']) {
+    assert.equal(shouldAutoSummarizeRound({ ...round, kind }), false, `${kind} never auto-summarizes`);
+    assert.equal(shouldAutoSummarizeRound({ ...round, kind, deciding: true }), false, `${kind} not even when deciding`);
+  }
+  assert.equal(shouldAutoSummarizeRound({ ...round, spoke: false }), false, 'only passes');
+  assert.equal(shouldAutoSummarizeRound({ ...round, spoke: false, deciding: true }), true, 'only passes, but an auto dev run is deciding');
+  assert.equal(shouldAutoSummarizeRound({ ...round, turnFailed: true }), false, 'a failed turn');
+  assert.equal(shouldAutoSummarizeRound({ ...round, deciding: true, turnFailed: true }), false, 'a failed turn while deciding');
+  assert.equal(shouldAutoSummarizeRound({ ...round, stoppedEarly: true }), false, 'stopped early');
+  assert.equal(shouldAutoSummarizeRound({ ...round, deciding: true, stoppedEarly: true }), false, 'stopped early while deciding');
 });
 
 test('room-type table gates default kind, creation and conversions for app and data-analysis rooms', () => {
