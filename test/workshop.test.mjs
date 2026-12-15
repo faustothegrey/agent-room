@@ -985,6 +985,198 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
   assert.doesNotMatch(readFileSync(switched.betaLog, 'utf8'), /Implemented\./);
 });
 
+// Board A's work in flight while the User switches the context to board B. The worker turn is held
+// by a gate; switchToBeta changes the board facts the way Boards' reset does (new owner, label and
+// transcript, the old run no longer on the context), then B gets its own running auto dev.
+function makeSwitchFixture(t, { kind = 'sprint', turn }) {
+  const root = mkdtempSync(join(tmpdir(), 'workshop-switch-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const alphaDir = join(root, 'discussions', '2026-12-12-alpha');
+  const betaDir = join(root, 'discussions', '2026-12-12-beta');
+  const alphaTree = join(root, 'worktree-alpha');
+  const gitDir = join(root, 'git-alpha');
+  for (const d of [alphaDir, betaDir, alphaTree, gitDir]) mkdirSync(d, { recursive: true });
+  const alphaLog = join(alphaDir, 'session.md');
+  const betaLog = join(betaDir, 'session.md');
+  writeFileSync(alphaLog, '# alpha\n\n');
+  writeFileSync(betaLog, '# beta\n\n');
+  const sha = '1111111111111111111111111111111111111111';
+  let facts = {
+    kind, roomType: 'app', isDataAnalysis: false, hasWorker: true, allowsAutoDev: kind === 'sprint', started: true,
+    name: '2026-12-12-alpha', dir: alphaDir, logPath: alphaLog, root, brainstormId: null,
+    owner: '2026-12-12-alpha', label: '2026-12-12-alpha', enabledAgents: 2,
+  };
+  const alphaPlace = { root, top: root, path: alphaTree, cwd: alphaTree, branch: 'worker/2026-12-12-alpha', lane: '2026-12-12-alpha' };
+  const workQueues = new Map();
+  const reportRounds = [];
+  let turnEntered;
+  const enteredTurn = new Promise((r) => { turnEntered = r; });
+  let releaseTurn;
+  const turnGate = new Promise((r) => { releaseTurn = r; });
+
+  const workshop = createWorkshop({
+    boards: {
+      boardFacts: () => ({ ...facts }),
+      markStarted: () => {},
+      hasBoard: () => true,
+      isWorkbenchBoard: () => facts.kind === 'workbench',
+      leftBehind: async () => '',
+      rollbackReport: async () => {},
+      saveWorkerProgress: () => {},
+    },
+    appendTranscript: appendToTranscript,
+    siblings: () => [],
+    ownerOf: () => facts.owner,
+    originLabel: () => facts.label,
+    toScreen: () => {},
+    out: () => {},
+    red: (s) => s,
+    bold: (s) => s,
+    dim: (s) => s,
+    note: () => {},
+    showHeader: () => {},
+    workOf: (_shop, name) => {
+      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+      return workQueues.get(name);
+    },
+    persistWork: () => {},
+    firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
+    clock: () => '00:00',
+    log: (_h, part) => { appendFileSync(facts.logPath, part); },
+    runRound: async (text) => { reportRounds.push({ owner: facts.owner, text }); },
+    saveSettings: () => {},
+    openBoard: async () => false,
+    refreshQuota: async () => {},
+    defaultInstructions,
+    defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
+      const text = await worker.turn(prompt);
+      await onTurn(text, 1);
+      return { text, problems: [], retried: false };
+    },
+    real: (p) => p,
+    git: async (_dir, ...args) => {
+      if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return gitDir;
+      if (args[0] === 'rev-parse') return sha;
+      if (args[0] === 'rev-list') return '0';
+      return '';
+    },
+    gitOk: async () => false,
+    labelledCommits: async () => [],
+    lanePlace: async () => alphaPlace,
+    existingLanes: async () => [],
+    worktreeStatus: async () => ({ exists: true, ahead: 1, treeDirty: false }),
+    workerGitFacts: async () => ({}),
+    checkWorkerReport: () => [],
+    NOTES: '.worker-notes',
+    WORKER_BRANCH: 'worker/main',
+    plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
+    laneOf: () => facts.name,
+    refreshWorker: async (_h, opts = {}) => (opts.prepare ? opts.place : alphaPlace),
+    worktreeFingerprint: async () => 'snap',
+    recordTested: async () => {},
+  });
+
+  const handle = {
+    state: { transcript: [] },
+    screen: { worker: [] },
+    logPath: alphaLog,
+    autoDev: null,
+    workReady: false,
+    worker: {
+      name: 'W',
+      provider: 'claude',
+      turn: async () => { turnEntered(); await turnGate; return turn(); },
+    },
+    totals: {},
+    usage: { agentUsageLine: () => '[usage]', addUsage: (a, b) => b ?? a, formatUsage: () => '' },
+    say: (line) => { handle.said.push(line); },
+    said: [],
+  };
+
+  return {
+    workshop,
+    handle,
+    alphaLog,
+    betaLog,
+    reportRounds,
+    enteredTurn,
+    releaseTurn,
+    switchToBeta: () => {
+      facts = { ...facts, name: '2026-12-12-beta', dir: betaDir, logPath: betaLog, owner: '2026-12-12-beta', label: '2026-12-12-beta' };
+      handle.logPath = betaLog;
+      handle.state.transcript.length = 0;
+      handle.retryFailure = null;
+      handle.autoDev = null;
+      handle.workReady = false;
+    },
+  };
+}
+
+test('workshop: a worker failure that completes after a board switch stays with its origin board and leaves the new board\'s auto dev running', async (t) => {
+  const f = makeSwitchFixture(t, { turn: async () => { throw new Error('worker crashed'); } });
+  const runA = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: true, autoMerge: null };
+  f.handle.autoDev = runA;
+  f.workshop.queueWork(f.handle, 'implement feature', runA);
+  await f.enteredTurn;
+
+  f.switchToBeta();
+  const runB = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false, autoMerge: null };
+  f.handle.autoDev = runB;
+  f.releaseTurn();
+  await f.handle.workQueue;
+
+  const alpha = readFileSync(f.alphaLog, 'utf8');
+  const beta = readFileSync(f.betaLog, 'utf8');
+  assert.match(alpha, /\(worker, failed, [^)]*\)\n\nworker crashed/);
+  assert.doesNotMatch(beta, /worker crashed/);
+  assert.doesNotMatch(beta, /auto dev paused/);
+  assert.deepEqual(f.handle.state.transcript, [], 'B\'s transcript gets no Worker report');
+
+  const failed = f.handle.shop.log.filter((m) => m.speaker === 'W' && m.error);
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].owner, '2026-12-12-alpha');
+  assert.equal(failed[0].origin, '2026-12-12-alpha');
+  assert.equal(failed[0].retryId, undefined, 'no Retry is offered on B for A\'s failure');
+  assert.equal(f.handle.screen.workerForPage().some((m) => /worker crashed/.test(m.html ?? m.text ?? '')), false, 'B\'s Worker tab does not show A\'s entry');
+
+  assert.equal(f.reportRounds.length, 0, 'no report round on either board');
+  assert.deepEqual(f.handle.said, []);
+  assert.equal(f.handle.workerReports, undefined);
+  assert.equal(f.handle.workerFailures, undefined);
+
+  assert.equal(f.handle.autoDev, runB);
+  assert.equal(runB.status, 'running');
+  assert.equal(runB.reason, null);
+  assert.equal(f.handle.retryFailure, null);
+
+  assert.notEqual(f.handle.autoDev, runA, 'A\'s run stays detached from the context');
+  assert.equal(runA.status, 'running');
+  assert.equal(runA.reason, null);
+});
+
+test('workshop: a workbench reply that completes after a board switch is written to its origin board only', async (t) => {
+  const f = makeSwitchFixture(t, { kind: 'workbench', turn: async () => 'Workbench done.\nDocs: none needed, because test.' });
+  const err = await f.workshop.sendWorkbenchInstruction(f.handle, 'do the workbench task', null);
+  assert.equal(err, undefined);
+  await f.enteredTurn;
+
+  f.switchToBeta();
+  f.releaseTurn();
+  await f.handle.workQueue;
+
+  assert.match(readFileSync(f.alphaLog, 'utf8'), /\*\*W\*\* \(worker, [^)]*\)\n\nWorkbench done\./);
+  assert.doesNotMatch(readFileSync(f.betaLog, 'utf8'), /Workbench done\./);
+  assert.deepEqual(f.handle.state.transcript, []);
+
+  const replies = f.handle.shop.log.filter((m) => m.speaker === 'W');
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].owner, '2026-12-12-alpha');
+  assert.equal(replies[0].origin, '2026-12-12-alpha');
+  assert.equal(f.handle.screen.workerForPage().some((m) => m.speaker === 'W'), false, 'B\'s Worker tab does not show A\'s reply');
+  assert.equal(f.reportRounds.length, 0);
+  assert.deepEqual(f.handle.said, []);
+});
+
 function quotaReading({ claude = { used5h: 20, usedWeek: 10 }, codex = { used5h: 20, usedWeek: 10 }, ageMs = 0 } = {}) {
   const at = new Date(Date.now() - ageMs).toISOString();
   return {

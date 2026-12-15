@@ -41,6 +41,7 @@ flowchart LR
 
 - **Lap limits boundary:** per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) stay in `src/room.mjs` (`Conversation`) for now.
 - `boards.mjs` still combines lifecycle, conversions, rollback and research lap stats in one factory and shares mutable `ctx` and callback bags with the remaining parts of `workshop.mjs` outside the narrow ports (`ownerOf`, `originLabel`, `seat.board`, workbench sends).
+- Switching boards (the reset sets `ctx.autoDev`, `retryFailure` and `workReady` back and points the context at the new board's owner and transcript) leaves work in flight from the old board reporting to that board only, with no round, Retry or auto dev pause on the new one: see Worker's [board switch contract and its tests](Worker.md#board-switch).
 - **`listedBoards` vs `docs-files.mjs`'s `boardDirs` (kept separate):** `boards.mjs`'s `listedBoards` includes brainstorms alongside `discussions/` boards and classifies every row by kind (`board-kinds.mjs`) for policy and action eligibility, whereas `docs-files.mjs`'s `boardDirs` lists dated folders under `discussions/` (including `archive/` and `deferred/`) without filtering by kind. They serve different jobs and intentionally stay separate.
 
 Use the links below to navigate: [Top map](README.md) · [Checkpoints](Checkpoints.md) · [Schedule](Schedule.md) · [Queue](Queue.md) · [Worker](Worker.md) · [Conversation](Conversation.md) · Details in [docs/architecture.md](../architecture.md).
