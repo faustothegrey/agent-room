@@ -1415,7 +1415,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         }
       } else if (event.type === 'work') {
         if ('note' in event.message) addStatus(event.message.note, !!event.message.error, 'Worker'); // a marker or an error, as on /__room
-        else {
+        else if (!peekRef.current) {
           const message = event.message;
           setWorkerMessages((previous) => [...previous, message]);
           if (message.speaker !== 'User' && tabRef.current !== 'worker') setWorkerNews(true);
@@ -1568,13 +1568,23 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     if (!target) return;
     const activePath = peek ? peek.path : room?.active;
     if (activePath !== target.path) return;
+    const canShowWorker = peek
+      ? Array.isArray(peek.worker) && !!policy?.kinds[peek.kind]?.hasWorkerTab
+      : !!policy?.current.hasWorkerTab;
+    if (!canShowWorker) {
+      if (peek && tab === 'worker' && policy?.kinds[peek.kind]?.hasAgents) {
+        tabRef.current = 'discussion'; setTab('discussion');
+      }
+      pendingWorkerTarget.current = null;
+      return;
+    }
     if (tab !== 'worker') {
       tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); refreshWorker();
       return;
     }
     scrollToWorkerReply(target.replyId);
     pendingWorkerTarget.current = null;
-  }, [room?.active, peek?.path, tab, workerMessages]);
+  }, [room?.active, peek, tab, workerMessages, policy]);
   const activateBoard = ({ path, name, label, brainstorm, archived, ref, openUrl }: {
     path: string; name: string; label: string; brainstorm: boolean; archived: boolean; ref: string; openUrl?: string | null;
   }) => {
@@ -1588,9 +1598,31 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   };
   const openBoardWorker = (target: { path: string; name: string; label: string; brainstorm: boolean; archived: boolean; ref: string; openUrl?: string | null }, replyId?: string | null) => {
     const cleanReplyId = replyId?.trim() || null;
+    if (peekRef.current && peekRef.current.path === target.path) {
+      const canShowPeekWorker = Array.isArray(peekRef.current.worker) && !!policy?.kinds[peekRef.current.kind]?.hasWorkerTab;
+      if (!canShowPeekWorker) {
+        pendingWorkerTarget.current = null;
+        if (tabRef.current === 'worker' && policy?.kinds[peekRef.current.kind]?.hasAgents) {
+          tabRef.current = 'discussion'; setTab('discussion');
+        }
+        return;
+      }
+      if (tabRef.current === 'worker') {
+        pendingWorkerTarget.current = null;
+        scrollToWorkerReply(cleanReplyId);
+      } else {
+        pendingWorkerTarget.current = { path: target.path, replyId: cleanReplyId };
+        tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); refreshWorker();
+      }
+      return;
+    }
     const activePath = peekRef.current ? peekRef.current.path : room?.active;
     if (activePath === target.path && !peekRef.current) {
       setFilePeek(null);
+      if (!policy?.current.hasWorkerTab) {
+        pendingWorkerTarget.current = null;
+        return;
+      }
       if (tabRef.current === 'worker') {
         pendingWorkerTarget.current = null;
         scrollToWorkerReply(cleanReplyId);
@@ -1605,7 +1637,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       activateBoard(target);
       return;
     }
-    pendingWorkerTarget.current = { path: target.path, replyId: cleanReplyId };
+    const closed = target.brainstorm ? true : !!room?.closedBoards?.includes(target.name);
+    const willFilePeek = !closed && !target.brainstorm && (target.archived || !input || !!viewing.current);
+    pendingWorkerTarget.current = willFilePeek ? null : { path: target.path, replyId: cleanReplyId };
     activateBoard(target);
   };
   const describeSourceBoard = (src: Extract<ContinuedFromInfo, { status: 'available' }>) => {

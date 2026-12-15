@@ -648,3 +648,115 @@ it('shows tests failed chip on Schedule cards from lastRun.tested only, caps too
     Element.prototype.scrollIntoView = origScrollIntoView;
   }
 });
+
+it('clicking a Scheduler tests-failed chip from another board opens a closed sprint’s own Worker messages and never shows the current board’s Worker messages', async () => {
+  const currentBoard = 'discussions/2026-12-15-current-sprint';
+  const closedWithWorker = 'discussions/archive/2026-12-14-closed-sprint';
+  const closedNoWorker = 'discussions/archive/2026-12-13-old-sprint';
+  const queued = [
+    {
+      id: 'closed-sprint-run.md',
+      title: 'Closed sprint run',
+      startAt: '2026-12-14T02:00:00.000Z',
+      state: 'done',
+      reason: null,
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/a', body: 'Run sprint' },
+      lastRun: {
+        at: '2026-12-14T02:05:00.000Z',
+        status: 'ran',
+        reason: null,
+        board: closedWithWorker,
+        tested: { result: 'failed', failed: ['test/closed.test.mjs: boom'], replyId: 'closed-rep-1' },
+      },
+    },
+    {
+      id: 'old-sprint-run.md',
+      title: 'Old sprint without saved worker',
+      startAt: '2026-12-13T02:00:00.000Z',
+      state: 'done',
+      reason: null,
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/a', body: 'Old sprint' },
+      lastRun: {
+        at: '2026-12-13T02:05:00.000Z',
+        status: 'ran',
+        reason: null,
+        board: closedNoWorker,
+        tested: { result: 'failed', failed: ['test/old.test.mjs: err'], replyId: 'old-rep-1' },
+      },
+    },
+  ];
+  answer = (url) => {
+    if (url === '__schedule') return ok({ quotaFloor: 20, tasks: [], queued });
+    if (url === '__files?detail=1') return ok({ files: [`${currentBoard}/notes.md`, `${closedWithWorker}/notes.md`, `${closedNoWorker}/notes.md`], unviewable: [] });
+    return ok([]);
+  };
+  const boardPolicy = {
+    current: { kind: 'sprint', hasAgents: true, hasWorkerTab: true, hasWorker: true, allowsWorkReady: true, canSummarize: true, canClose: true, canCancel: false, conversions: [] },
+    kinds: { sprint: { label: 'sprint', possessive: 'sprint’s', hasAgents: true, hasWorkerTab: true, hasWorker: true, allowsWorkReady: true } },
+    creatable: ['sprint'],
+    rows: {},
+  };
+  const baseRoom = {
+    ...room,
+    board: 'Current Sprint',
+    active: currentBoard,
+    closedBoards: ['2026-12-14-closed-sprint', '2026-12-13-old-sprint'],
+    open: [{ active: currentBoard, title: 'Current Sprint', url: '/__room?b=1', current: true, started: true }],
+    boardPolicy,
+  };
+  const scrollIntoView = vi.fn();
+  const origScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    render(<App version="one" refresh={() => {}} />);
+    reset({
+      room: baseRoom,
+      worker: [{ id: 'current-rep-1', speaker: 'Worker', html: '<p>Current board worker reply</p>', error: false }],
+      workerInfo: { lines: [], testFailures: {} },
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+    expect(await within(panel()).findByText('Scheduled queued boards (2)')).toBeTruthy();
+
+    // 1. Click chip for closed sprint whose peek loads its own saved Worker messages.
+    const cards = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+    await user.click(within(cards[0]).getByRole('button', { name: 'tests failed' }));
+    expect(bodies('__say')).toContainEqual({ text: '/peek archive/2026-12-14-closed-sprint' });
+
+    const closedWorker = [{ id: 'closed-rep-1', speaker: 'Worker', html: '<p>Closed sprint failing reply</p>', error: false }];
+    reset({
+      room: baseRoom,
+      peek: { name: '2026-12-14-closed-sprint', ref: 'archive/2026-12-14-closed-sprint', path: closedWithWorker, kind: 'sprint', title: 'Closed Sprint', messages: [], worker: closedWorker, doc: null },
+      worker: closedWorker,
+      workerInfo: { lines: [], testFailures: {} },
+    });
+
+    expect(screen.getByRole('tab', { name: 'Worker' }).getAttribute('aria-selected')).toBe('true');
+    const wchat = document.getElementById('wchat')!;
+    expect(wchat.textContent).toContain('Closed sprint failing reply');
+    expect(wchat.textContent).not.toContain('Current board worker reply');
+    expect(wchat.querySelector('[data-reply-id="closed-rep-1"]')).toBeTruthy();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    // 2. Click chip for a closed sprint whose peek cannot show its own Worker messages (no peek.worker):
+    // opens the board without switching to a Worker tab showing another board's messages.
+    await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+    const cards2 = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+    await user.click(within(cards2[1]).getByRole('button', { name: 'tests failed' }));
+    expect(bodies('__say')).toContainEqual({ text: '/peek archive/2026-12-13-old-sprint' });
+
+    reset({
+      room: baseRoom,
+      peek: { name: '2026-12-13-old-sprint', ref: 'archive/2026-12-13-old-sprint', path: closedNoWorker, kind: 'sprint', title: 'Old Sprint', messages: [{ speaker: 'Claude', html: '<p>Old sprint discussion</p>', error: false }], doc: null },
+      worker: [],
+      workerInfo: { lines: [], testFailures: {} },
+    });
+
+    expect(screen.getByRole('tab', { name: 'Worker' }).getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByRole('tab', { name: 'Discussion' }).getAttribute('aria-selected')).toBe('true');
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  } finally {
+    Element.prototype.scrollIntoView = origScrollIntoView;
+  }
+});

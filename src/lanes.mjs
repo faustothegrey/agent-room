@@ -468,19 +468,28 @@ export function parseFailedLines(text, beforeIndex = null) {
   }
   return failed;
 }
+export function normalizeTestEvidence(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.result !== 'passed' && raw.result !== 'failed') return null;
+  const failed = raw.result === 'failed' && Array.isArray(raw.failed)
+    ? raw.failed.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    : [];
+  const replyId = typeof raw.replyId === 'string' && raw.replyId.trim() ? raw.replyId.trim() : null;
+  const at = typeof raw.at === 'string' && raw.at.trim() ? raw.at.trim() : null;
+  return {
+    result: raw.result,
+    ...(failed.length ? { failed } : {}),
+    ...(replyId ? { replyId } : {}),
+    ...(at ? { at } : {}),
+  };
+}
 export async function readTested(place) {
   try {
     const r = JSON.parse(readFileSync(await testedFile(place), 'utf8'));
-    if (!(r.version === 1 && /^[0-9a-f]{40,64}$/.test(r.branch) && /^[0-9a-f]{40,64}$/.test(r.main) && ['passed', 'failed'].includes(r.result))) return null;
-    const failed = r.result === 'failed' && Array.isArray(r.failed)
-      ? r.failed.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
-      : [];
-    const replyId = typeof r.replyId === 'string' && r.replyId.trim() ? r.replyId.trim() : null;
-    return {
-      ...r,
-      ...(failed.length ? { failed } : {}),
-      ...(replyId ? { replyId } : {}),
-    };
+    if (!(r.version === 1 && /^[0-9a-f]{40,64}$/.test(r.branch) && /^[0-9a-f]{40,64}$/.test(r.main))) return null;
+    const evidence = normalizeTestEvidence(r);
+    if (!evidence) return null;
+    return { version: 1, branch: r.branch, main: r.main, ...evidence };
   } catch { return null; }
 }
 const TESTED_FULL = /^Tested: ([0-9a-f]{40,64}) with (?:main|\S+) ([0-9a-f]{40,64}): tests (passed|failed)\.?$/;
@@ -1575,13 +1584,9 @@ async function workerInfo(ctx, seen = new Map(), own = null) {
     const testFailures = {};
     const recordFailure = (l) => {
       const laneName = l?.pending?.lane;
-      if (!laneName || l.tested?.result !== 'failed') return;
-      testFailures[laneName] = {
-        result: 'failed',
-        ...(l.tested.failed?.length ? { failed: l.tested.failed } : {}),
-        ...(l.tested.replyId ? { replyId: l.tested.replyId } : {}),
-        ...(l.tested.at ? { at: l.tested.at } : {}),
-      };
+      const evidence = normalizeTestEvidence(l?.tested);
+      if (!laneName || evidence?.result !== 'failed') return;
+      testFailures[laneName] = evidence;
     };
     recordFailure(mine);
     if (!seen.has('lanes')) seen.set('lanes', existingLanesFor(ctx));

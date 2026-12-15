@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSy
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import * as defaultBoardKinds from './board-kinds.mjs';
+const { normalizeTestEvidence } = await import(`./lanes.mjs${new URL(import.meta.url).search}`);
 
 export const SCHEDULE_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEDULE_EVERY_MS = 15_000;
@@ -52,22 +53,6 @@ function parseQueuedStartAt(body) {
   const parsed = new Date(y, mo - 1, d, h, mi, 0, 0);
   if (!Number.isFinite(parsed.getTime()) || day(parsed) !== date) throw new Error('Enter a valid local date.');
   return parsed.toISOString();
-}
-
-function normalizeTestEvidence(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  if (raw.result !== 'passed' && raw.result !== 'failed') return null;
-  const failed = raw.result === 'failed' && Array.isArray(raw.failed)
-    ? raw.failed.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
-    : [];
-  const replyId = typeof raw.replyId === 'string' && raw.replyId.trim() ? raw.replyId.trim() : null;
-  const at = typeof raw.at === 'string' && raw.at.trim() ? raw.at.trim() : null;
-  return {
-    result: raw.result,
-    ...(failed.length ? { failed } : {}),
-    ...(replyId ? { replyId } : {}),
-    ...(at ? { at } : {}),
-  };
 }
 
 export function createScheduler({
