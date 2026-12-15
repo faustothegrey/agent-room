@@ -236,6 +236,117 @@ export function createScheduler({
     return readSchedule(room).spentGrants[grantId]?.summaryId === summaryId;
   }
 
+  // ── A summary's delegated follow-up (Schedule: line) ──
+  // The first `Schedule:` line of a summary (outside quotes): null when there is none, `invalid`
+  // when it doesn't read "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".
+  function parseSummarySchedule(summary) {
+    const lines = String(summary ?? '').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('>')) continue;
+      const clean = trimmed.replace(/^[-*•]\s*/, '').replace(/[*_`]/g, '').trim();
+      if (!/^Schedule:/i.test(clean)) continue;
+      const m = /^Schedule:\s*discussions\/queue\/([^/\s\\]+\.md)\s+at\s+(now|\d{4}-\d{2}-\d{2}\s+(?:[01]\d|2[0-3]):[0-5]\d)\.?$/i.exec(clean);
+      if (!m) return { raw: clean, invalid: true };
+      const queueId = m[1];
+      const whenRaw = m[2].trim();
+      if (whenRaw.toLowerCase() === 'now') {
+        return { raw: clean, invalid: false, queueId, when: 'now', date: null, time: null };
+      }
+      const [date, time] = whenRaw.split(/\s+/);
+      return { raw: clean, invalid: false, queueId, when: `${date} ${time}`, date, time };
+    }
+    return null;
+  }
+
+  function sameLaunchDetails(a, b) {
+    if (!a || !b) return false;
+    const kindA = String(a.kind ?? '').trim().toLowerCase();
+    const kindB = String(b.kind ?? '').trim().toLowerCase();
+    if (kindA !== kindB) return false;
+    if (kindA === 'research') {
+      if (!!a.researchKind?.deep !== !!b.researchKind?.deep) return false;
+      if (!!a.researchKind?.theoretical !== !!b.researchKind?.theoretical) return false;
+    }
+    return String(a.from ?? '').trim() === String(b.from ?? '').trim()
+      && String(a.body ?? '').trim() === String(b.body ?? '').trim();
+  }
+
+  // The queued-board snapshot a summary keeps after one draft: `draftText` null (a pass or a failed
+  // turn) keeps `previous`; a draft with no valid Schedule: line clears it; a draft naming the same
+  // queue file and time as `previous` keeps `previous` (its first snapshot); any other valid line
+  // takes a new snapshot of the queued board through Queue (approved: null when it isn't there).
+  function nextDraftSnapshot(room, previous, draftText) {
+    if (draftText == null) return previous;
+    const parsed = parseSummarySchedule(draftText);
+    const lineKey = parsed && !parsed.invalid ? `${parsed.queueId}@${parsed.when}` : null;
+    if (!lineKey) return null;
+    if (previous && previous.lineKey === lineKey) return previous;
+    const cur = queue?.inspectQueuedBoard(room, parsed.queueId);
+    return {
+      lineKey,
+      queueId: parsed.queueId,
+      approved: cur ? {
+        kind: cur.kind,
+        researchKind: { deep: !!cur.researchKind?.deep, theoretical: !!cur.researchKind?.theoretical },
+        from: cur.from,
+        body: cur.body,
+      } : null,
+    };
+  }
+
+  // Whether an agreed summary's Schedule: line is accepted for this board. `grantId` is the grant
+  // captured when the summary started (undefined: use `currentGrantId`), `currentGrantId` the
+  // board's active grant now. Returns { request, queueId, title, when, grantId, summaryId } for
+  // scheduleDelegatedQueue, or a refusal: { scheduled: false, reason } (not agreed, no line),
+  // { scheduled: false, duplicate: true } (this summary already spent its grant), or
+  // { scheduled: false, ignored: true, reason, message } with the note to show. Writes nothing.
+  function delegatedScheduleRequest(room, { result, snapshot = null, grantId = undefined, currentGrantId = null, now = null } = {}) {
+    if (!result || result.outcome !== 'agreed') return { scheduled: false, reason: 'not agreed' };
+    const parsed = parseSummarySchedule(result.text);
+    if (!parsed) return { scheduled: false, reason: 'no schedule line' };
+    const board = boards.currentBoard(room);
+    const boardRef = board?.ref ?? null;
+    const summaryId = createHash('sha256').update(`${boardRef ?? ''}\n${result.text}`).digest('hex').slice(0, 16);
+    const targetGrantId = grantId !== undefined ? grantId : currentGrantId;
+    if (targetGrantId && isSummarySpent(room, targetGrantId, summaryId)) {
+      return { scheduled: false, duplicate: true };
+    }
+    const ignore = (reason, message) => ({ scheduled: false, ignored: true, reason, message: `Ignored Schedule line in summary: ${message}` });
+    if (!targetGrantId) return ignore('permission off', 'Allow one scheduled follow-up is not enabled for this board.');
+    if (currentGrantId !== targetGrantId) return ignore('grant changed', 'follow-up permission changed during the summary.');
+    if (parsed.invalid) {
+      return ignore('invalid format', `invalid format (${parsed.raw}). Expected "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".`);
+    }
+    const current = queue?.inspectQueuedBoard(room, parsed.queueId);
+    if (!current) return ignore('missing file', `discussions/queue/${parsed.queueId} was not found or is not an eligible queued board.`);
+    const fromRef = String(current.from ?? '').trim();
+    if (!(fromRef && boards.fromNamesCurrentBoard(room, fromRef))) {
+      return ignore('from mismatch', `${parsed.queueId} does not name this board in from:.`);
+    }
+    const snap = snapshot && snapshot.queueId === parsed.queueId ? snapshot.approved : null;
+    if (!snap || !sameLaunchDetails(snap, current)) {
+      return ignore('changed since draft', `${parsed.queueId} changed between the summary draft and agreement.`);
+    }
+    const startPayload = parsed.when === 'now'
+      ? { startAt: (now ?? new Date()).toISOString() }
+      : { date: parsed.date, time: parsed.time };
+    return {
+      request: {
+        queueId: parsed.queueId,
+        title: current.title,
+        ...startPayload,
+        approved: snap,
+        delegated: { board: boardRef, boardTitle: board?.title || boardRef, grantId: targetGrantId, summaryId },
+      },
+      queueId: parsed.queueId,
+      title: current.title,
+      when: parsed.when,
+      grantId: targetGrantId,
+      summaryId,
+    };
+  }
+
   function getSchedule(room) {
     const data = readSchedule(room);
     const running = runningFor(room);
@@ -905,6 +1016,9 @@ export function createScheduler({
     setFollowUpGrant,
     isGrantSpent,
     isSummarySpent,
+    parseSummarySchedule,
+    nextDraftSnapshot,
+    delegatedScheduleRequest,
     clearQueuedSchedule,
     markQueuedNeedsReapproval,
     saveSchedule,
