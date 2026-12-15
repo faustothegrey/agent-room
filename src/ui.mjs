@@ -1267,7 +1267,7 @@ async function runSummary(ctx, auto = false, extra) {
   const autoDevMode = paused ? 'paused' : (extra && ctx.autoDev?.status === 'running' ? 'running' : null);
   const summaryGrantId = activeFollowUpGrant(ctx);
   const summaryExtra = summaryGrantId
-    ? [extra, instr.SUMMARY_SCHEDULE_FOLLOW_UP].filter(Boolean).join('\n')
+    ? [extra, (ctx.instructions ?? defaultInstructions).SUMMARY_SCHEDULE_FOLLOW_UP].filter(Boolean).join('\n')
     : extra;
   let draftScheduleSnapshot = null;
   let started = 0;
