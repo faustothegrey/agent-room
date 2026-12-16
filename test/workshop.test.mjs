@@ -7,6 +7,10 @@ import * as defaultInstructions from '../src/instructions.mjs';
 import { appendToTranscript } from '../src/room.mjs';
 import { checkQuotaFloor } from '../src/usage.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
+import * as boardKinds from '../src/board-kinds.mjs';
+import * as checkpointsStore from '../src/checkpoints.mjs';
+import { createBoards } from '../src/boards.mjs';
+import { idleBoardsWorkshop } from './helpers/boards-workshop-stub.mjs';
 
 function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWork: persistWorkOverride = null } = {}) {
   let facts = { ...initialFacts };
@@ -28,6 +32,16 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWor
     rollbackReport: async () => {},
     readMerged,
     saveWorkerProgress: () => {},
+    showsBoard: (_c, owner) => facts.owner === owner,
+    startReportRound: async () => {},
+    taskRecords: (_ctx, name) => {
+      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+      return workQueues.get(name);
+    },
+    saveTaskRecords: (_h, name, opts) => {
+      if (persistWorkOverride) return persistWorkOverride(_h, name, opts);
+      persisted.push(name);
+    },
   };
 
   const workshop = createWorkshop({
@@ -43,18 +57,9 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWor
     dim: (s) => s,
     note: (_h, text, error = false) => { notes.push({ text, error }); },
     showHeader: () => {},
-    workOf: (_shop, name) => {
-      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-      return workQueues.get(name);
-    },
-    persistWork: (_h, name, opts) => {
-      if (persistWorkOverride) return persistWorkOverride(_h, name, opts);
-      persisted.push(name);
-    },
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: (_h, text) => { logs.push(text); },
-    runRound: async () => {},
     saveSettings: () => {},
     openBoard: async () => false,
     refreshQuota: async () => {},
@@ -318,6 +323,13 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
   const workQueues = new Map();
   const workshop = createWorkshop({
     boards: {
+      taskRecords: (_ctx, name) => {
+        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+        return workQueues.get(name);
+      },
+      saveTaskRecords: () => {},
+      startReportRound: async () => {},
+      showsBoard: (_c, owner) => currentFacts.owner === owner,
       boardFacts: () => ({ ...currentFacts }),
       markStarted: () => {},
       hasBoard: () => true,
@@ -337,15 +349,9 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
     dim: (s) => s,
     note: () => {},
     showHeader: () => {},
-    workOf: (_shop, name) => {
-      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-      return workQueues.get(name);
-    },
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: (_h, text) => { logFallbackCalls.push(text); },
-    runRound: async () => {},
     saveSettings: () => {},
     openBoard: async () => false,
     refreshQuota: async () => {},
@@ -444,6 +450,10 @@ test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and paus
   const notes = [];
   const workshop = createWorkshop({
     boards: {
+      taskRecords: () => ({ queued: [], running: null, interrupted: [] }),
+      saveTaskRecords: () => {},
+      startReportRound: async () => {},
+      showsBoard: (_c, owner) => owner === '2026-12-05-race',
       boardFacts: () => ({
         kind: 'sprint', roomType: 'app', isDataAnalysis: false, hasWorker: true,
         allowsAutoDev: true, started: true, name: '2026-12-05-race',
@@ -467,12 +477,9 @@ test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and paus
     dim: (s) => s,
     note: (_h, text, error = false) => { notes.push({ text, error }); },
     showHeader: () => {},
-    workOf: () => ({ queued: [], running: null, interrupted: [] }),
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: () => {},
-    runRound: async () => {},
     saveSettings: () => {},
     openBoard: async () => false,
     refreshQuota: async () => {},
@@ -529,6 +536,10 @@ function makeAutoMergeHarness({
   const catchUpCalls = [];
   const workshop = createWorkshop({
     boards: {
+      taskRecords: () => ({ queued: [], running: null, interrupted: [] }),
+      saveTaskRecords: () => {},
+      startReportRound: async () => {},
+      showsBoard: (_c, owner) => owner === '2026-12-05-fast',
       boardFacts: () => ({
         kind: 'sprint', roomType: 'app', isDataAnalysis: false, hasWorker: true,
         allowsAutoDev: true, started: true, name: '2026-12-05-fast',
@@ -552,12 +563,9 @@ function makeAutoMergeHarness({
     dim: (s) => s,
     note: (_h, text, error = false) => { notes.push({ text, error }); },
     showHeader: () => {},
-    workOf: () => ({ queued: [], running: null, interrupted: [] }),
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: () => {},
-    runRound: async () => {},
     saveSettings: () => {},
     openBoard: async () => false,
     refreshQuota: async () => {},
@@ -814,6 +822,21 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
 
     const workshop = createWorkshop({
       boards: {
+        taskRecords: (_ctx, name) => {
+          if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+          return workQueues.get(name);
+        },
+        saveTaskRecords: () => {},
+        startReportRound: async (ctx, text, { run } = {}) => {
+          reportRounds.push({ owner: facts.owner, text });
+          ctx.state.transcript.push({
+            speaker: 'Summary',
+            outcome: 'agreed',
+            text: '**Agreed**\n- Complete\n\nOutcome: FINISH',
+          });
+          if (run) await workshop.decide(ctx, run, 'agreed');
+        },
+        showsBoard: (_c, owner) => facts.owner === owner,
         boardFacts: () => ({ ...facts }),
         markStarted: () => {},
         hasBoard: () => true,
@@ -833,23 +856,9 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
       dim: (s) => s,
       note: () => {},
       showHeader: () => {},
-      workOf: (_shop, name) => {
-        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-        return workQueues.get(name);
-      },
-      persistWork: () => {},
       firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
       clock: () => '00:00',
       log: (_h, part) => { appendFileSync(facts.logPath, part); },
-      runRound: async (text, ctx, { run } = {}) => {
-        reportRounds.push({ owner: facts.owner, text });
-        ctx.state.transcript.push({
-          speaker: 'Summary',
-          outcome: 'agreed',
-          text: '**Agreed**\n- Complete\n\nOutcome: FINISH',
-        });
-        if (run) await workshop.decide(ctx, run, 'agreed');
-      },
       saveSettings: () => {},
       openBoard: async () => false,
       refreshQuota: async () => {},
@@ -989,7 +998,7 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
 // by a gate; switchToBeta changes the board facts (new owner, label and transcript) and ends A's
 // board work through Workshop's own endBoardWork, as Boards' switch does, then B gets its own
 // running auto dev.
-function makeSwitchFixture(t, { kind = 'sprint', turn }) {
+function makeSwitchFixture(t, { kind = 'sprint', turn, onRollbackReport = () => {} }) {
   const root = mkdtempSync(join(tmpdir(), 'workshop-switch-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const alphaDir = join(root, 'discussions', '2026-12-12-alpha');
@@ -1017,12 +1026,19 @@ function makeSwitchFixture(t, { kind = 'sprint', turn }) {
 
   const workshop = createWorkshop({
     boards: {
+      taskRecords: (_ctx, name) => {
+        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+        return workQueues.get(name);
+      },
+      saveTaskRecords: () => {},
+      startReportRound: async (_ctx, text) => { reportRounds.push({ owner: facts.owner, text }); },
+      showsBoard: (_c, owner) => facts.owner === owner,
       boardFacts: () => ({ ...facts }),
       markStarted: () => {},
       hasBoard: () => true,
       isWorkbenchBoard: () => facts.kind === 'workbench',
       leftBehind: async () => '',
-      rollbackReport: async () => {},
+      rollbackReport: async (...args) => { onRollbackReport(...args); },
       saveWorkerProgress: () => {},
     },
     appendTranscript: appendToTranscript,
@@ -1036,15 +1052,9 @@ function makeSwitchFixture(t, { kind = 'sprint', turn }) {
     dim: (s) => s,
     note: () => {},
     showHeader: () => {},
-    workOf: (_shop, name) => {
-      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-      return workQueues.get(name);
-    },
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: (_h, part) => { appendFileSync(facts.logPath, part); },
-    runRound: async (text) => { reportRounds.push({ owner: facts.owner, text }); },
     saveSettings: () => {},
     openBoard: async () => false,
     refreshQuota: async () => {},
@@ -1218,6 +1228,13 @@ function makeQuotaGuardHarness({
 
   const workshop = createWorkshop({
     boards: {
+      taskRecords: (_ctx, name) => {
+        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+        return workQueues.get(name);
+      },
+      saveTaskRecords: () => {},
+      startReportRound: async () => {},
+      showsBoard: (_c, owner) => owner === '2026-12-13-guard',
       boardFacts: () => ({
         kind: 'sprint',
         roomType: 'app',
@@ -1248,15 +1265,9 @@ function makeQuotaGuardHarness({
     dim: (s) => s,
     note: (_h, text, error = false) => { notes.push({ text, error }); },
     showHeader: () => {},
-    workOf: (_shop, name) => {
-      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-      return workQueues.get(name);
-    },
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: () => {},
-    runRound: async () => {},
     saveSettings: () => {},
     openBoard: async () => false,
     refreshQuota: async (_h, q) => { refreshQuotaCalls.push(q); },
@@ -1592,6 +1603,13 @@ test('workshop: onDone reports tested evidence with replyId from recordTested, a
   const place = { top: tmp, path: tmp, cwd: tmp, branch: `worker/${facts.name}`, lane: facts.name };
   const workshop = createWorkshop({
     boards: {
+      taskRecords: (_ctx, name) => {
+        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+        return workQueues.get(name);
+      },
+      saveTaskRecords: () => {},
+      startReportRound: async () => {},
+      showsBoard: (_c, owner) => facts.owner === owner,
       boardFacts: () => ({ ...facts }),
       markStarted: () => {},
       hasBoard: () => true,
@@ -1612,15 +1630,9 @@ test('workshop: onDone reports tested evidence with replyId from recordTested, a
     dim: (s) => s,
     note: (_h, msg, err) => { notes.push({ msg, err }); },
     showHeader: () => {},
-    workOf: (_shop, name) => {
-      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-      return workQueues.get(name);
-    },
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '00:00',
     log: () => {},
-    runRound: async () => {},
     saveSettings: () => {},
     openBoard: async () => false,
     refreshQuota: async () => {},
@@ -1691,4 +1703,86 @@ test('workshop: onDone reports tested evidence with replyId from recordTested, a
   const done2 = await sendAndWait('Second task');
   assert.equal(done2.error, null);
   assert.equal(done2.tested, null);
+});
+
+test('workshop: a rollback report goes to a left board\'s own transcript only when its worker was detached (a seat), and to the context when the worker was only replaced', async (t) => {
+  const reports = [];
+  const rollbackTurn = async () => 'Reverted.\nRollback ready: ' + '1'.repeat(40);
+  // Replaced without detaching (Reload, a settings change): no seat, so no left board.
+  const replaced = makeSwitchFixture(t, { turn: rollbackTurn, onRollbackReport: (_c, rollback, _e, left) => reports.push({ case: 'replaced', rollback, left }) });
+  const r1 = { name: '2026-12-12-alpha', task: 'roll back', status: 'queued', report: null, commit: null };
+  replaced.workshop.queueWork(replaced.handle, 'roll back', null, r1);
+  await replaced.enteredTurn;
+  replaced.handle.worker = { name: 'W', provider: 'claude', turn: async () => 'never' };
+  replaced.releaseTurn();
+  await replaced.handle.workQueue;
+
+  // Detached while it ran (New discussion, Resume…): its seat names the board's transcript.
+  const detached = makeSwitchFixture(t, { turn: rollbackTurn, onRollbackReport: (_c, rollback, _e, left) => reports.push({ case: 'detached', rollback, left }) });
+  const r2 = { name: '2026-12-12-alpha', task: 'roll back', status: 'queued', report: null, commit: null };
+  detached.workshop.queueWork(detached.handle, 'roll back', null, r2);
+  await detached.enteredTurn;
+  detached.workshop.boardsWorkshop.leaveBoardWorker(detached.handle, { key: 'worker:W', origin: '2026-12-12-alpha', board: { name: '2026-12-12-alpha' },
+    logPath: detached.alphaLog, brainstorm: false, workbench: false });
+  detached.releaseTurn();
+  await detached.handle.workQueue;
+
+  assert.deepEqual(reports.map((r) => [r.case, r.rollback.status, r.left]), [
+    ['replaced', 'running', null],
+    ['detached', 'running', { logPath: detached.alphaLog }],
+  ]);
+});
+
+// Boards' workshopBoards calls for the auto dev report loop, on a real Boards without ui.mjs.
+function makeReportPortBoards(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'workshop-boards-port-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const rounds = [];
+  const contexts = [];
+  const boards = createBoards({
+    boardKinds, checkpointsStore, workerFacts: {}, boardsWorkshop: idleBoardsWorkshop(),
+    siblings: () => contexts,
+    ownerOf: (c) => c.board?.name ?? 'room',
+    originLabel: (c) => c.board?.name ?? 'brainstorm',
+    runRound: async (text, ctx, opts) => { rounds.push({ text, ctx, opts }); return 'round'; },
+    note: () => {}, showHeader: () => {}, log: () => {}, toScreen: () => {},
+  });
+  const makeCtx = (name) => {
+    const c = { cwd, board: name ? { name, dir: join(cwd, 'discussions', name) } : null, state: { transcript: [], seen: new Map() }, screen: { worker: [] } };
+    contexts.push(c);
+    return c;
+  };
+  return { cwd, boards, port: boards.workshopBoards, rounds, makeCtx };
+}
+
+test('workshopBoards: showsBoard answers whether a task\'s board is still the one a context shows; startReportRound starts its Worker report round', async (t) => {
+  const { port, rounds, makeCtx } = makeReportPortBoards(t);
+  const alpha = makeCtx('2026-12-16-alpha');
+  assert.equal(port.showsBoard(alpha, '2026-12-16-alpha'), true);
+  assert.equal(port.showsBoard(alpha, '2026-12-16-beta'), false);
+  alpha.board = { name: '2026-12-16-beta', dir: '/beta' }; // switched
+  assert.equal(port.showsBoard(alpha, '2026-12-16-alpha'), false);
+
+  const run = { status: 'running' };
+  assert.equal(await port.startReportRound(alpha, 'Implemented.', { run }), 'round');
+  assert.equal(await port.startReportRound(alpha, 'Retried.'), 'round');
+  assert.deepEqual(rounds.map((r) => [r.text, r.ctx === alpha, r.opts]), [
+    ['Implemented.', true, { speaker: 'Worker report', run }],
+    ['Retried.', true, { speaker: 'Worker report', run: null }],
+  ]);
+});
+
+test('workshopBoards: taskRecords are one room-wide record per board, and saveTaskRecords writes them to the board\'s checkpoint', (t) => {
+  const { boards, port, makeCtx } = makeReportPortBoards(t);
+  const name = '2026-12-16-records';
+  const a = makeCtx(name), b = makeCtx(null);
+  const records = port.taskRecords(a, name);
+  assert.deepEqual(records, { queued: [], running: null, interrupted: [], notStarted: [] });
+  records.queued.push({ id: 'r1', task: 'implement', at: '2026-12-16T10:00:00.000Z' });
+  assert.equal(port.taskRecords(b, name), records, 'the same record from another context of the room');
+
+  port.saveTaskRecords(a, name, { strict: true });
+  const saved = boards.readCheckpoint(a, name);
+  assert.equal(saved.fresh, true);
+  assert.deepEqual(saved.work.queued, [{ id: 'r1', task: 'implement', at: '2026-12-16T10:00:00.000Z' }]);
 });

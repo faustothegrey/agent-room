@@ -455,6 +455,13 @@ test('workbench worker receives source context on first turn of first session wi
 
   const workshop = createWorkshop({
     boards: {
+      taskRecords: (_ctx, name) => {
+        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+        return workQueues.get(name);
+      },
+      saveTaskRecords: () => {},
+      startReportRound: async () => {},
+      showsBoard: (_c, owner) => owner === wbName,
       boardFacts: () => ({
         kind: 'workbench',
         roomType: 'app',
@@ -490,15 +497,9 @@ test('workbench worker receives source context on first turn of first session wi
     dim: (s) => s,
     note: () => {},
     showHeader: () => {},
-    workOf: (_shop, name) => {
-      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-      return workQueues.get(name);
-    },
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '10:00',
     log: () => {},
-    runRound: async () => {},
     saveSettings: () => {},
     openBoard: async () => true,
     refreshQuota: async () => {},

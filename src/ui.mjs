@@ -1167,11 +1167,7 @@ export async function handleLine(line, ctx, staged) {
   if (line === '/autodev') return startAutoDev(ctx);
   if (line === AUTO_DEV_REPORT) return autoDevReport(ctx);
   if (line === AUTO_DEV_MERGE) return autoDevMerge(ctx);
-  if (line === AUTO_DEV_FAILURE) {
-    const failure = ctx.workerFailures?.shift();
-    if (failure && failure.owner === ownerOf(ctx)) { ctx.state.transcript.push(failure.message); showHeader(ctx); }
-    return;
-  }
+  if (line === AUTO_DEV_FAILURE) return autoDevFailure(ctx);
   const rollback = /^\/rollback\s+(\S+)$/.exec(line);
   if (rollback) return requestRollback(ctx, rollback[1]);
   const archiveRollback = /^\/archive-rollback\s+(\S+)$/.exec(line);
@@ -1920,7 +1916,7 @@ const workshop = workshopModule.createWorkshop({
   boards: workshopBoards,
   appendTranscript: roomModule.appendToTranscript,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
-  workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
+  firstLine, clock, log, saveSettings,
   openBoard, refreshQuota, readSchedule: (...args) => readSchedule(...args),
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
@@ -1934,7 +1930,7 @@ export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorker
   retryWork, BRAINSTORM_NO_WORK, queueWork } = workshop;
 const { newShop, shopOf, laneState, lanesOf, runningTasks, queuedTasks, visibleWorker, toShop, leftovers,
   pump, dropTask, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
+  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevFailure, autoDevMerge, decide, workNotice,
   sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop } = workshop;
 
 // Lane actions receive only the narrow Boards and Workshop ports; ctx is opaque inside lanes.mjs.

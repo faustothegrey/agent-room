@@ -9,7 +9,10 @@ import { createWorkshop } from '../src/workshop.mjs';
 function makePort() {
   const notes = [];
   const workshop = createWorkshop({
-    boards: { boardFacts: () => ({}), isClosing: () => false },
+    boards: {
+      boardFacts: () => ({}), isClosing: () => false,
+      taskRecords: () => ({ queued: [], running: null, interrupted: [], notStarted: [] }), saveTaskRecords: () => {},
+    },
     appendTranscript: appendToTranscript,
     siblings: () => [],
     ownerOf: (ctx) => ctx.owner,
@@ -17,10 +20,8 @@ function makePort() {
     toScreen: () => {}, out: () => {}, red: (s) => s, bold: (s) => s, dim: (s) => s,
     note: (_ctx, text, error = false) => { notes.push({ text, error }); },
     showHeader: () => {},
-    workOf: () => ({ queued: [], running: null, interrupted: [], notStarted: [] }),
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0],
-    clock: () => '00:00', log: () => {}, runRound: async () => {}, saveSettings: () => {},
+    clock: () => '00:00', log: () => {}, saveSettings: () => {},
     openBoard: async () => false, refreshQuota: async () => {},
     defaultInstructions, defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
     real: (p) => p, git: async () => '', gitOk: async () => false, labelledCommits: async () => [],

@@ -7,7 +7,7 @@ export function createWorkshop({
   boards,
   appendTranscript,
   siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
-  workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
+  firstLine, clock, log, saveSettings,
   openBoard, refreshQuota, readSchedule = null,
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
@@ -236,7 +236,7 @@ async function pumpLane(shop, lane) {
       } catch (err) { note(t.origin, `✗ ${err.message}`, true); }
       await refreshWorker(t.origin).catch(() => {}); // lane.running is null and hold/release settled: Close actions & Worker tab see final state
       try {
-        if (report && ownerOf(t.origin) === t.owner) reportBack(t.origin, report.run, report.entry, report.retry);
+        if (report && boards.showsBoard(t.origin, t.owner)) reportBack(t.origin, report.run, report.entry, report.retry, t.owner);
       } catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
       t.done();
       // A place is free: the lanes waiting for one can start.
@@ -257,10 +257,10 @@ function dropTask(shop, t) {
   lane.tasks.splice(lane.tasks.indexOf(t), 1);
   if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was not started.'; showHeader(t.origin); }
   if (t.record) { // reported as not started when the discussion is resumed
-    const w = workOf(t.origin, t.workName);
+    const w = boards.taskRecords(t.origin, t.workName);
     w.queued = w.queued.filter((r) => r.id !== t.record.id);
     w.notStarted.push(t.record);
-    persistWork(t.origin, t.workName);
+    boards.saveTaskRecords(t.origin, t.workName);
   }
   t.origin.workPending--;
   t.origin.workSkipped = (t.origin.workSkipped ?? 0) + 1;
@@ -308,9 +308,9 @@ function cancelTask(shop, t) {
   if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was cancelled by a stop before it started.'; showHeader(t.origin); }
   if (t.run && t.origin.autoDev === t.run) t.run.waiting = false;
   if (t.record) {
-    const w = workOf(t.origin, t.workName);
+    const w = boards.taskRecords(t.origin, t.workName);
     w.queued = w.queued.filter((r) => r.id !== t.record.id);
-    persistWork(t.origin, t.workName);
+    boards.saveTaskRecords(t.origin, t.workName);
   }
   t.origin.workPending--;
   t.stopped = true;
@@ -319,7 +319,7 @@ function cancelTask(shop, t) {
 // Stop now's report in the discussion's chat too (so its agents learn it), while it is shown. A
 // round in progress takes it in its own time (as reportBack's failures).
 function stopReport(ctx, owner, logPath, text) {
-  if (ownerOf(ctx) !== owner || ctx.logPath !== logPath || ctx.stopped) return;
+  if (!boards.showsBoard(ctx, owner) || ctx.logPath !== logPath || ctx.stopped) return;
   const message = { speaker: 'agent-room', text };
   if (ctx.busy && ctx.say) {
     (ctx.workerFailures ??= []).push({ message, owner });
@@ -566,8 +566,9 @@ function pauseAutoDev(ctx, reason) {
   showHeader(ctx);
 }
 // A failure is added to the conversation without starting a round. A reply is queued as a report;
-// only a retry may report after its original run has ended or been replaced.
-function reportBack(ctx, run, entry, retry = false) {
+// only a retry may report after its original run has ended or been replaced. `owner`: the board the
+// task came from, which pumpLane found is still the one `ctx` shows.
+function reportBack(ctx, run, entry, retry, owner) {
   if (entry.error) {
     if (ctx.autoDev !== run || ctx.stopped) return;
     run.waiting = false;
@@ -577,7 +578,7 @@ function reportBack(ctx, run, entry, retry = false) {
     const message = { speaker: 'Worker report', text: `The worker's attempt failed: ${entry.text}` };
     // A turn already in progress must not mark this new message as seen before its agent received it.
     if (ctx.busy && ctx.say) {
-      (ctx.workerFailures ??= []).push({ message, owner: ownerOf(ctx) });
+      (ctx.workerFailures ??= []).push({ message, owner });
       ctx.say(AUTO_DEV_FAILURE);
     } else ctx.state.transcript.push(message);
     log(ctx, `**${message.speaker}**\n\n${message.text}\n\n`);
@@ -589,14 +590,20 @@ function reportBack(ctx, run, entry, retry = false) {
     run.waiting = false;
     if (retry && run.status === 'paused' && run.reason === 'the worker failed: Retry or Retry with…') Object.assign(run, { status: 'running', reason: null });
   }
-  (ctx.workerReports ??= []).push({ text: entry.text, run, retry, owner: ownerOf(ctx) });
+  (ctx.workerReports ??= []).push({ text: entry.text, run, retry, owner });
   showHeader(ctx);
   if (ctx.say) ctx.say(AUTO_DEV_REPORT);
 }
 async function autoDevReport(ctx) {
   const report = ctx.workerReports?.shift();
-  if (!report || report.owner !== ownerOf(ctx) || (!report.retry && ctx.autoDev !== report.run)) return;
-  await runRound(report.text, ctx, { speaker: 'Worker report', run: ctx.autoDev === report.run && report.run.status === 'running' ? report.run : null });
+  if (!report || !boards.showsBoard(ctx, report.owner) || (!report.retry && ctx.autoDev !== report.run)) return;
+  await boards.startReportRound(ctx, report.text, { run: ctx.autoDev === report.run && report.run.status === 'running' ? report.run : null });
+}
+// A failure (or Stop now's report) that waited for a turn in progress joins the conversation, if
+// the board it came from is still the one shown.
+function autoDevFailure(ctx) {
+  const failure = ctx.workerFailures?.shift();
+  if (failure && boards.showsBoard(ctx, failure.owner)) { ctx.state.transcript.push(failure.message); showHeader(ctx); }
 }
 function pauseAutoDevForMerge(ctx, run, reason) {
   if (ctx.autoDev !== run) return;
@@ -891,10 +898,10 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   const workName = f.name;
   const record = workName ? { id: randomBytes(6).toString('hex'), task: text, at: new Date().toISOString() } : null;
   if (record) {
-    const queued = workOf(ctx, workName).queued;
+    const queued = boards.taskRecords(ctx, workName).queued;
     if (retry) queued.unshift(record); else queued.push(record);
     try {
-      persistWork(ctx, workName, { strict: true });
+      boards.saveTaskRecords(ctx, workName, { strict: true });
     } catch (err) {
       const i = queued.indexOf(record);
       if (i >= 0) queued.splice(i, 1);
@@ -938,11 +945,11 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   };
   const shop = shopOf(ctx), screen = ctx.screen, label = t?.label ?? (seat ? seat.origin : originFacts.label), owner = t?.owner ?? originFacts.owner;
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
-  const record = t?.record, work = record ? workOf(ctx, t.workName) : null;
+  const record = t?.record, work = record ? boards.taskRecords(ctx, t.workName) : null;
   if (record) {
     work.queued = work.queued.filter((r) => r.id !== record.id);
     work.running = { ...record, at: new Date().toISOString(), before: null, lane: lane?.lane ?? null };
-    persistWork(ctx, t.workName);
+    boards.saveTaskRecords(ctx, t.workName);
   }
   // Stop now (stopWorker) stops only this task's programs: the worker's set, empty as it starts.
   if (t) t.programs = worker.programs ?? null;
@@ -1006,7 +1013,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const place = await refreshWorker(ctx, { prepare: true, fastForward: !rollback, place: lane });
       if (place.disabled) throw new Error(place.disabled);
       before = await git(place.path, 'rev-parse', 'HEAD');
-      if (record && work.running?.id === record.id) { work.running.before = before; persistWork(ctx, t.workName); }
+      if (record && work.running?.id === record.id) { work.running.before = before; boards.saveTaskRecords(ctx, t.workName); }
       mainAtStart = await git(place.path, 'rev-parse', 'main').catch(() => null);
       if (!recovery) {
         const file = await ownerFile(place);
@@ -1152,9 +1159,11 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       // Stopped by Quit or Restart: kept as interrupted, to report on Resume.
       else if (ctx.stopped && entry.error) work.interrupted.push(work.running);
       work.running = null;
-      persistWork(ctx, t.workName);
+      boards.saveTaskRecords(ctx, t.workName);
     }
-    if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker === ctx.worker ? null : { logPath: worker.seat.logPath ?? null });
+    // Left meanwhile (a seat): its own transcript. A worker replaced without being detached (Reload,
+    // a settings change) has no seat: the context's.
+    if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker !== ctx.worker && worker.seat ? { logPath: worker.seat.logPath ?? null } : null);
     if (stopped) stopReport(ctx, owner, started, entry.text);
     else if (run && isCurrentOwner()) {
       if (retryChanged && ctx.autoDev === run) {
@@ -1442,7 +1451,7 @@ return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTa
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
   AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
+  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevFailure, autoDevMerge, decide, workNotice,
   retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
   hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop, boardsWorkshop };
 }

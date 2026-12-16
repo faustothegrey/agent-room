@@ -2515,6 +2515,13 @@ const workshopBoards = {
     };
   },
   isClosing: (ctx, name) => isClosing(ctx, name),
+  // The auto dev report loop: is `owner` (a task's board) still the board this context shows, so
+  // its report or failure goes into this conversation? And the report's round on that board.
+  showsBoard: (ctx, owner) => ownerOf(ctx) === owner,
+  startReportRound: (ctx, text, { run = null } = {}) => runRound(text, ctx, { speaker: 'Worker report', run }),
+  // Board `name`'s worker task records (Work in flight), which Workshop updates, and saving them.
+  taskRecords: (ctx, name) => workOf(ctx, name),
+  saveTaskRecords: (ctx, name, opts) => persistWork(ctx, name, opts),
   // The rollback requested for board `name` (its record, which the rollback task updates), or null.
   rollbackOf: (ctx, name) => boardsRoomOf(ctx).rollbacks.get(name) ?? null,
   markStarted(ctx) {
