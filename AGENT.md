@@ -13,8 +13,10 @@ The owner (and User in agent-room) is Fausto; agents may address Fausto by name.
 `docs/agent-room-design-guidelines.md`; follow it when changing the code. These guidelines apply
 only to developing agent-room itself, not to the rooms and work it hosts.
 
-Current setup, behavior and the source map are in `README.md`. Remaining decisions and
-historical material are in `discussions/` (start at `discussions/README.md`).
+Current setup and the reference index are in `README.md`; current behaviour lives in
+`docs/reference/` (document behaviour changes there, not in `README.md`), and the code's domain
+maps are in `docs/maps/`. Remaining decisions and historical material are in `discussions/`
+(start at `discussions/README.md`).
 
 **Sprint and brainstorm agents** (the agents agent-room starts in a room) follow
 `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and `rulebooks/discussing.md`, joined in

@@ -1,4 +1,4 @@
--- Compile with the README commands (osacompile -s: a stay-open app). This launcher intentionally
+-- Compile with the docs/reference/Launch.md ("macOS Dock launcher") commands (osacompile -s: a stay-open app). This launcher intentionally
 -- uses this project only. It serves nothing itself: if agent-room's server (one process for all its
 -- rooms) answers on port 5566 it opens its first room's page; otherwise it starts the server with
 -- npm start, without replication (add --node Mac --peer charon=http://192.168.178.70:5566 to turn it on). Then it follows the heartbeat (/__health):

@@ -273,7 +273,7 @@ export function parseClaudeStream(stdout, now = Date.now()) {
   return permissionMode ? { result, quota, permissionMode } : { result, quota };
 }
 
-// Permission modes (README, "Providers"): how agent-room launches each CLI, and what the CLI's own
+// Permission modes (docs/reference/Providers.md, "Provider health and monitoring"): how agent-room launches each CLI, and what the CLI's own
 // configuration says (for Claude also the live `init` event's permissionMode, from a Test prompt).
 // A missing file is no local override; an unreadable one makes the mode "unknown". Only what could
 // block unattended work, compared with the launch mode, is a problem: normal yolo is not.
