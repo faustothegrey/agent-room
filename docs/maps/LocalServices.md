@@ -1,6 +1,6 @@
 # LocalServices
 
-**Promise:** Provide three independent local-only services with narrow interfaces and no coupling to board or worker internals: personal notes, a host terminal shell, and a local MCP stdio bridge.
+**Promise:** Provide three independent local-only services with no coupling to board or worker internals: personal notes, a host terminal shell and a local MCP stdio bridge.
 
 ```mermaid
 flowchart LR
@@ -16,12 +16,12 @@ flowchart LR
 
 ## Source files
 
-- `src/notes.mjs` — personal notes CRUD and tag storage outside the room folder (`test/notes.test.mjs`).
-- `src/host-shell.mjs` — loopback-only token endpoint, `node-pty` WebSocket shell, `ownHost` check, and macOS Open-in-Finder (`test/host-shell.test.mjs`).
-- `src/mcp.mjs` — local MCP JSON-RPC stdio server (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`, `list_board_queue`, `read_queued_board`) talking to the running server over `127.0.0.1` (`test/mcp.test.mjs`).
+- `src/notes.mjs` — per-room personal notes and tag storage outside the room folder.
+- `src/host-shell.mjs` — loopback-only PTY WebSocket shell and macOS Open-in-Finder helper.
+- `src/mcp.mjs` — local MCP JSON-RPC stdio server talking to the running server over loopback HTTP.
 
-## Notes
+## What remains hard to draw
 
-- Each of the three services is already orthogonal with its own test suite; they share this page only to keep the top map compact.
+- Three independent local-only services share this page only to keep the top map compact.
 
 Back to [Top map](README.md) · Details in [docs/architecture.md](../architecture.md).

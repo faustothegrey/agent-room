@@ -1,13 +1,13 @@
 # Conversation
 
-**Promise:** Run one multi-agent discussion round (turn order, unseen-message slices, `PASS` stopping, lap cap) and summary/closing-statement agreement using one authoritative prompt catalog and layered rulebooks.
+**Promise:** Run one multi-agent discussion round and summary or closing-statement agreement using one prompt catalog and layered rulebooks.
 
 ```mermaid
 flowchart LR
   RoundLoop["RoundLoop<br/>Turns, @mentions, passes & lap cap"]
   SummaryLoop["SummaryLoop<br/>Drafter rotation, agreement & format retry"]
   ClosingTurn["ClosingTurn<br/>Single-agent closing statement"]
-  TranscriptLog["TranscriptLog<br/>appendToTranscript for originating log"]
+  TranscriptLog["TranscriptLog<br/>Appends turns & reports to transcript"]
   PromptCatalog["PromptCatalog<br/>Prompt builders & displayed templates"]
   Rulebooks["Rulebooks<br/>Layered markdown per role & board kind"]
 
@@ -21,12 +21,12 @@ flowchart LR
 
 ## Source files
 
-- `src/room.mjs` — `round()`, `summary()`, `closingStatement()`, `appendToTranscript()`, `isPass()`, unseen-message tracking and lap caps.
-- `src/instructions.mjs` — prompt builders, `RULEBOOK_LAYERS`, and the read-only catalog shown in the Instructions service.
-- `rulebooks/*.md` — layered role instructions (`citizenship.md`, `group-chat.md`, `discussing.md`, `researching.md`, `analyzing.md`, `worker.md`).
+- `src/room.mjs` — discussion rounds, summary agreement, closing statements, unseen-message tracking, lap caps and transcript appends.
+- `src/instructions.mjs` — prompt builders, rulebook layering and the read-only catalog shown in the Instructions panel.
+- `rulebooks/*.md` — layered role instructions per agent role and board kind.
 
-## Notes
+## What remains hard to draw
 
-- Per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) stay in `src/room.mjs` for now rather than `src/board-kinds.mjs`.
+- Per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) live in `src/room.mjs` rather than `src/board-kinds.mjs`.
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Worker](Worker.md) · Details in [docs/architecture.md](../architecture.md).

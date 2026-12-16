@@ -84,3 +84,4 @@ pages; details stay in `docs/architecture.md`, which each page links to.
   example, modules kept apart so they can be reloaded while running). A part that is hard to draw
   is a hint, not a verdict.
 - The maps are a second description beside `docs/architecture.md` and can drift from it.
+- When a change resolves or alters a tangle, rewrite the map's short story; don't append step notes.
