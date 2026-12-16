@@ -1,6 +1,6 @@
 # RoomPage
 
-**Promise:** Bridge the server–browser boundary over HTTP and SSE (`contract.d.ts`), render board documents with diffs/tables/diagrams/charts on the server (`DocsServer`), and provide the interactive React room page (`web/`) using server-emitted `boardPolicy`.
+**Promise:** Bridge the server–browser boundary over HTTP and SSE (`contract.d.ts`), render board documents on the server, and provide the interactive React room page driven by server-emitted `boardPolicy`.
 
 ```mermaid
 flowchart LR
@@ -26,13 +26,14 @@ flowchart LR
 ## Source files
 
 - `src/contract.d.ts` — shared TypeScript contract for SSE events, room state and `BoardPolicy`.
-- `src/screen-events.mjs` — `messageView`, `roomView`, `broadcast`, `endAll`, `resetEvent` (`@ts-check`ed against `contract.d.ts`).
+- `src/screen-events.mjs` — typed room/message view shaping and live SSE broadcast helpers.
 - `src/docs.mjs`, `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-next.mjs` — reloadable HTTP facade, room input routes, file serving and Vite asset serving.
-- `src/docs-files.mjs` — file listing, Markdown diff, CSV formulas, Mermaid/Vega-Lite rendering, and reviewed-version storage.
-- `web/src/App.tsx`, `BoardQueue.tsx`, `RoomZones.tsx`, `ChatList.tsx`, `Services.tsx`, `Settings.tsx`, `Notes.tsx`, `Terminal.tsx`, `Office.tsx`, `WorkerInfoLine.tsx` — React room page (reads server-computed `room.boardPolicy` — including per-row action decisions — and keeps only labels and confirmation wording).
+- `src/docs-files.mjs` — file listing, Markdown diffs, CSV formulas, Mermaid/Vega-Lite rendering and reviewed-version storage.
+- `web/src/` — React room page and service panes reading server-computed `boardPolicy`.
 
-## What remains hard to draw cleanly
+## What remains hard to draw
 
-- `docs-files.mjs` still combines file listing, Markdown diffing, CSV formula evaluation, chart/diagram handling and reviewed-versions storage in one module. Its `boardDirs` helper lists dated folders under `discussions/` (including `archive/` and `deferred/`) without filtering by kind, and intentionally stays separate from `boards.mjs`'s `listedBoards` (which includes brainstorms and classifies rows for eligibility).
+- `src/docs-files.mjs` bundles file listing, Markdown diffing, CSV formula evaluation, chart rendering and reviewed-version storage in one module.
+- `docs-files.mjs`'s `boardDirs` lists raw `discussions/` folders without kind filtering, intentionally separate from `boards.mjs`'s `listedBoards`.
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · Details in [docs/architecture.md](../architecture.md).

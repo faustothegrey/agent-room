@@ -21,11 +21,11 @@ flowchart LR
 
 ## Source files
 
-- `src/cli.mjs` — the single non-reloaded entry module holding all parts above.
+- `src/cli.mjs` — non-reloaded entry module owning CLI flags, room hub, input queues, process lifecycle, web builds and HTTP/WebSocket listening.
 
-## Notes
+## What remains hard to draw
 
-- `cli.mjs` is never hot-reloaded; it loads `ui.mjs` with a cache-busting tag on Reload and keeps room contexts, hub state and HTTP/WebSocket listeners alive across reloads.
-- Board-creation commands bypass `InputQueue` when opening a board beside a busy one, via a predicate exported from `ui.mjs` / `boards.mjs`.
+- `src/cli.mjs` is never hot-reloaded; it loads `src/ui.mjs` with a cache-busting tag so contexts and listeners survive Reload.
+- Board-creation commands bypass `InputQueue` when opening a board beside a busy one via a predicate from `RoomWiring` / `Boards`.
 
 Back to [Top map](README.md) · Details in [docs/architecture.md](../architecture.md).

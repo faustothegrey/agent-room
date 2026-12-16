@@ -206,7 +206,8 @@ brainstorm, and a task sent before a sprint's first message, use `<repo>.worker/
 `worker/main`. A lane runs one task at a time, in the order sent; at most two tasks run at once in
 a folder (`PARALLEL_WORKERS`). Uncommitted edits left by a task hold its lane until their origin
 resolves them. agent-room's own code only adds worktrees and fast-forwards a lane with nothing of
-its own; it never merges: the User reviews and merges into `main`.
+its own; it never merges: the User reviews and merges into `main`. Worker reports task and
+rollback transitions through `workshopBoards`, while Boards owns and saves those records.
 
 **Auto dev** (`/autodev`, browser screen only) sends the latest agreed summary's instruction to
 the worker; the worker's reply opens a round as a "Worker report", and the summary that follows
@@ -214,6 +215,8 @@ ends with `Outcome:` SEND (the next instruction), FINISH or WAIT FOR USER. At mo
 cycles per start (`AUTO_DEV_CYCLES`). Anything unexpected, or the User typing, pauses it.
 
 ![The worker and auto dev: one instruction from queue to merge, and auto dev's cycle with its pause reasons](diagrams/worker-and-auto-dev.svg)
+
+<a id="board-switch"></a>**Board switch while work is in flight (verified by tests).** A task keeps the owner, label, transcript and worktree it was queued with, so work from board A that finishes after the User switches to board B: writes its prompt, reply or failure only to A's transcript (`appendToTranscript`'s origin path); puts its Worker tab entry under A's owner (`origin` and `owner` are A's, so B's Worker tab doesn't show it); starts no report round and no auto-merge on either board (`runWork` builds a report only while `isCurrentOwner()`, and `pumpLane` calls `reportBack` only if `workshopBoards.showsBoard(t.origin, t.owner)`); and on a failure offers no Retry and leaves B's own running auto dev untouched (no `retryFailure`, no pause). A's run object stays detached as it was (Boards' switch calls Workshop's `endBoardWork`, which sets `ctx.autoDev = null`; nothing resumes it). Coverage in `test/workshop.test.mjs`: "runWork keeps originating board worktree, worker session, and report destination after a board switch during lane preparation" (switch before the turn), "a worker failure that completes after a board switch …" (the worker turn held, then failed with `entry.error`, while B runs its own auto dev), "a workbench reply that completes after a board switch …" (a workbench send held at the worker turn); both switch through `endBoardWork`, and "reportBack waits until pumpLane cleanup completes … and skips after board switch" (switch after the reply, while lane cleanup is held; a synthetic owner change, seen through its fixture's `showsBoard`, that leaves the old run on the context, so it tests the owner check itself). These are the contract the shared-`ctx` refactor keeps.
 
 ## Sprints: lifecycle and storage
 

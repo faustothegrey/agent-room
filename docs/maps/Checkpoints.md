@@ -1,6 +1,6 @@
 # Checkpoints
 
-**Promise:** Save, read and list each board's saved sessions and chat, and record which boards are closed or have merged worker work, in agent-room's local state (`~/.local/state/agent-room/paused/`), using plain room roots and board keys (never `ctx`).
+**Promise:** Save, read and list each board's checkpoints, closed markers and merged-work records under `~/.local/state/agent-room/paused/` using plain room roots and board keys.
 
 ```mermaid
 flowchart LR
@@ -16,13 +16,11 @@ flowchart LR
 
 ## Source files
 
-- `src/checkpoints.mjs` — `checkpointDirectory`, `checkpointFile`, `checkpoints`, `clearCheckpointListCache`, `writeCheckpoint`, `readCheckpoint`, `closedDirectory`, `closedFile`, `closedEntries`, `closedBoards`, `setClosed`, `mergedDirectory`, `mergedFile`, `readMerged`, `writeMerged`, `recordMerged`, `clearMerged`.
+- `src/checkpoints.mjs` — path hashing and atomic file storage for checkpoints, closed markers and merged-work records.
 
-## Interface boundary
+## What remains hard to draw
 
-- Takes only plain room root paths (`root`) and board keys (`name`), plus an optional `stateDir` override for isolated tests — never `ctx` or live sessions.
-- Closed status (`closed/`) and merged-work records (`merged/`) are stored in separate directories so they survive checkpoint rewrites by detached workers.
-- Deciding what goes into a checkpoint (`captureRound`, `saveCheckpoint`) and restoring a session from one (`loadCheckpoint`) stay in [Boards](Boards.md).
-- Tested directly in `test/checkpoints.test.mjs`.
+- Closed markers and merged-work records live in separate directories so detached workers rewriting checkpoints do not overwrite them.
+- Deciding what to save and restoring live sessions stay in [Boards](Boards.md); this domain holds only disk storage.
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · Details in [docs/architecture.md](../architecture.md).

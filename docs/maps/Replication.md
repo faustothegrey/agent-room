@@ -19,10 +19,10 @@ flowchart LR
 
 ## Source files
 
-- `src/replicate.mjs` — storage, capture, publication, peer pairing, HTTP transfer endpoints, background sync, and read-only view pinning.
+- `src/replicate.mjs` — Git snapshot storage, board capture, peer pairing, HTTP bundle transfer, background sync and read-only view pinning.
 
-## Notes
+## What remains hard to draw
 
-- Replication already behaves as a self-contained lifecycle domain; its protocol crash-recovery guarantees are tested in `test/replicate.test.mjs` and `test/replication-ui.test.mjs` (mostly in `test/slow.txt`).
+- Replication runs as a self-contained lifecycle domain; its protocol and crash-recovery guarantees are covered by slow integration tests.
 
 Back to [Top map](README.md) · Details in [docs/architecture.md](../architecture.md).
