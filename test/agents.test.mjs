@@ -500,6 +500,19 @@ test('leftovers with real processes: a live group is found until it ends; a reus
   await assert.rejects(turn, /stopped/);
 });
 
+test('a timeout that fires after the program exited, before it was reaped, throws nothing', async () => {
+  // Blocking the event loop lets the program exit unreaped; the timeout then fires first (macOS: kill EPERM).
+  const uncaught = [], keep = (err) => uncaught.push(err);
+  process.on('uncaughtException', keep);
+  try {
+    const turn = run('true', [], { timeoutMs: 20 });
+    const until = Date.now() + 300; while (Date.now() < until) {}
+    await turn.catch(() => {}); // timed out, or finished if the program was reaped first
+    await new Promise((done) => setTimeout(done, 50));
+  } finally { process.off('uncaughtException', keep); }
+  assert.deepEqual(uncaught.map((err) => err.message), []);
+});
+
 
 test('agy turns resume and resend changed rulebooks, including after session serialization', async () => {
   const output = JSON.stringify({ status: 'SUCCESS', conversation_id: 'c1', response: ' hello\n',

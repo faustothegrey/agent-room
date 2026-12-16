@@ -76,7 +76,9 @@ export function run(command, args, { input = '', cwd, env, captureStderr = false
     const forget = () => { if (record && proc.pid) forgetProgram(proc.pid, record.dir); };
     procs?.add(proc);
     // Keep the group tracked even if the provider exits before its commands.
-    proc.stopGroup = (signal) => { try { process.kill(-proc.pid, signal); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
+    // Nothing left to stop: ESRCH (no group), or EPERM, which macOS gives when every member is an
+    // exited, not yet reaped process (as when a timeout fires just as the program ends).
+    proc.stopGroup = (signal) => { try { process.kill(-proc.pid, signal); } catch (e) { if (e.code !== 'ESRCH' && e.code !== 'EPERM') throw e; } };
     proc.groupAlive = () => { try { process.kill(-proc.pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
     started?.(proc);
     proc.on('close', () => { if (!proc.groupAlive()) { procs?.delete(proc); forget(); } });
