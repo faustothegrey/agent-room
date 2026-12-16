@@ -1331,3 +1331,140 @@ test('scheduled queued workbench: keeps its recorded test failure after a later 
   assert.equal(secondRun.lastRun.status, 'ran');
   assert.equal(secondRun.lastRun.tested, undefined);
 });
+
+test('activeFollowUpGrant checks agent-bearing kind, stored board grants, and unspent pending grants', (t) => {
+  const { room, scheduler } = makeQueuedFixture(t);
+  const boardRef = 'discussions/2026-12-16-source';
+  const stored = scheduler.setFollowUpGrant(room, boardRef, true);
+
+  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: false, boardRef, pendingGrant: 'pending1' }), null);
+  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef, pendingGrant: 'pending1' }), stored);
+  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: 'discussions/2026-12-16-other', pendingGrant: 'pending1' }), null);
+  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: null, pendingGrant: 'pending1' }), 'pending1');
+  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: null, pendingGrant: null }), null);
+
+  const data = scheduler.readSchedule(room);
+  data.spentGrants.pending1 = { board: boardRef, summaryId: 's1', queueId: 'q.md', at: '2026-12-16T00:00:00.000Z' };
+  data.spentGrants[stored] = { board: boardRef, summaryId: 's2', queueId: 'q2.md', at: '2026-12-16T00:01:00.000Z' };
+  scheduler.writeSchedule(room, data);
+
+  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef, pendingGrant: 'pending1' }), null);
+  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: null, pendingGrant: 'pending1' }), null);
+});
+
+test('scheduledAttention maps tasks before queued boards with status, identity, board refs and fallback titles', (t) => {
+  const { room, scheduler } = makeQueuedFixture(t);
+  const longPrompt = 'P'.repeat(130) + '\nsecond line';
+  const longBody = 'B'.repeat(130) + '\nsecond line';
+  const data = scheduler.readSchedule(room);
+  data.tasks = [
+    {
+      id: 't-ran', kind: 'research', title: 'Morning scan', board: '2026-12-16-task-board',
+      prompt: 'Prompt', time: '09:00', enabled: true,
+      lastRun: { at: '2026-12-16T09:00:00.000Z', status: 'ran', reason: null, board: '2026-12-16-run-board' },
+    },
+    {
+      id: 't-skipped', kind: 'research', title: '', board: null,
+      prompt: longPrompt, time: '10:00', enabled: true,
+      lastRun: { at: '2026-12-16T10:00:00.000Z', status: 'skipped', reason: 'low quota' },
+    },
+    {
+      id: 't-stopped', kind: 'recurring', title: '', board: '2026-12-16-recurring',
+      prompt: 'Check', time: '11:00', enabled: true,
+      lastRun: { at: '2026-12-16T11:00:00.000Z', status: 'stopped', reason: 'quota guard' },
+    },
+    {
+      id: 't-ignored', kind: 'research', title: 'No run', board: null,
+      prompt: 'Check', time: '12:00', enabled: true, lastRun: null,
+    },
+    {
+      id: 't-unknown', kind: 'research', title: 'Unknown status', board: null,
+      prompt: 'Check', time: '12:30', enabled: true,
+      lastRun: { at: '2026-12-16T12:30:00.000Z', status: 'weird', reason: null },
+    },
+  ];
+  data.queued = {
+    'q-discussion.md': {
+      appointmentId: 'a1', startAt: '2026-12-16T13:00:00.000Z', title: '',
+      approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/src', body: 'Start sprint' },
+      state: 'done', reason: null, lastProbeAt: null, lastProbeFailed: false, delegated: null,
+      lastRun: { at: '2026-12-16T13:00:00.000Z', status: 'ran', reason: null, board: 'discussions/2026-12-16-sprint' },
+    },
+    'q-brainstorm.md': {
+      appointmentId: 'a2', startAt: '2026-12-16T14:00:00.000Z', title: 'Idea session',
+      approved: { kind: 'brainstorm', researchKind: { deep: false, theoretical: false }, from: 'discussions/src', body: 'Explore' },
+      state: 'failed', reason: 'crashed', lastProbeAt: null, lastProbeFailed: false, delegated: null,
+      lastRun: { at: '2026-12-16T14:00:00.000Z', status: 'failed', reason: 'crashed', board: 'brainstorms/2026-12-16-ideas' },
+    },
+    'q-body-fallback.md': {
+      appointmentId: 'a3', startAt: '2026-12-16T15:00:00.000Z', title: '',
+      approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: 'discussions/src', body: longBody },
+      state: 'needs-reapproval', reason: 'changed', lastProbeAt: null, lastProbeFailed: false, delegated: null,
+      lastRun: { at: '2026-12-16T15:00:00.000Z', status: 'skipped', reason: 'changed' },
+    },
+    'q-no-run.md': {
+      appointmentId: 'a4', startAt: '2026-12-16T16:00:00.000Z', title: 'Pending',
+      approved: { kind: 'research', researchKind: { deep: false, theoretical: false }, from: 'discussions/src', body: 'Look' },
+      state: 'scheduled', reason: null, lastProbeAt: null, lastProbeFailed: false, delegated: null,
+      lastRun: null,
+    },
+  };
+  scheduler.writeSchedule(room, data);
+
+  assert.deepEqual(scheduler.scheduledAttention(room), [
+    {
+      identity: ['t-ran'],
+      kind: 'scheduled-done',
+      text: 'Scheduled research finished',
+      at: '2026-12-16T09:00:00.000Z',
+      boardRef: null,
+      boardName: '2026-12-16-run-board',
+      fallbackTitle: 'Morning scan',
+    },
+    {
+      identity: ['t-skipped'],
+      kind: 'scheduled-skipped',
+      text: 'Scheduled research skipped: low quota',
+      at: '2026-12-16T10:00:00.000Z',
+      boardRef: null,
+      boardName: null,
+      fallbackTitle: 'P'.repeat(117) + '…',
+    },
+    {
+      identity: ['t-stopped'],
+      kind: 'scheduled-failed',
+      text: 'Scheduled research stopped: quota guard',
+      at: '2026-12-16T11:00:00.000Z',
+      boardRef: null,
+      boardName: '2026-12-16-recurring',
+      fallbackTitle: '2026-12-16-recurring',
+    },
+    {
+      identity: ['queued', 'q-discussion.md'],
+      kind: 'scheduled-done',
+      text: 'Scheduled board finished',
+      at: '2026-12-16T13:00:00.000Z',
+      boardRef: 'discussions/2026-12-16-sprint',
+      boardName: '2026-12-16-sprint',
+      fallbackTitle: 'discussions/2026-12-16-sprint',
+    },
+    {
+      identity: ['queued', 'q-brainstorm.md'],
+      kind: 'scheduled-failed',
+      text: 'Scheduled board failed: crashed',
+      at: '2026-12-16T14:00:00.000Z',
+      boardRef: 'brainstorms/2026-12-16-ideas',
+      boardName: 'brainstorms/2026-12-16-ideas',
+      fallbackTitle: 'Idea session',
+    },
+    {
+      identity: ['queued', 'q-body-fallback.md'],
+      kind: 'scheduled-skipped',
+      text: 'Scheduled board skipped: changed',
+      at: '2026-12-16T15:00:00.000Z',
+      boardRef: null,
+      boardName: null,
+      fallbackTitle: 'B'.repeat(117) + '…',
+    },
+  ]);
+});
