@@ -7,6 +7,7 @@ import * as boardKinds from '../src/board-kinds.mjs';
 import * as checkpointsStore from '../src/checkpoints.mjs';
 import * as defaultInstructions from '../src/instructions.mjs';
 import { createBoards, newBoardsRoom } from '../src/boards.mjs';
+import { taskRecordCalls } from './helpers/task-records-stub.mjs';
 import { serializeQueuedBoardMarkdown } from '../src/queue.mjs';
 import { appendToTranscript } from '../src/room.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
@@ -145,10 +146,61 @@ test('Boards keeps closing, rollbacks and task records in one room-wide store sh
   h.ctx.boardsRoom.closing.delete(name);
   assert.equal(h.boards.workshopBoards.boardFacts(other).closing, false);
 
-  h.ctx.boardsRoom.rollbacks.set(name, { name, task: 'roll back', status: 'ready', report: 'Done', commit: 'abc' });
-  assert.equal(h.boards.workshopBoards.rollbackOf(other, name).task, 'roll back');
-  assert.equal(h.boards.workshopBoards.rollbackOf(other, 'none'), null);
+  h.ctx.boardsRoom.rollbacks.set(name, { id: 'q1', name, task: 'roll back', status: 'ready', report: 'Done', commit: 'abc' });
+  assert.deepEqual(h.boards.workshopBoards.rollbackFor(other, name, 'roll back'), { name, id: 'q1' });
+  assert.equal(h.boards.workshopBoards.rollbackFor(other, name, 'another task'), null);
+  assert.equal(h.boards.workshopBoards.rollbackFor(other, 'none', 'roll back'), null);
   assert.deepEqual(h.boards.rollbackViews(other), [{ name, status: 'ready', report: 'Done', commit: 'abc' }]);
+});
+
+test('Boards updates a rollback request only through its own token: a retry of an earlier request leaves a newer one alone, and its report still reaches its originating transcript', async (t) => {
+  const h = makeBoardsHarness(t);
+  const name = '2026-12-16-rolled';
+  h.boards.workOf(h.ctx, name); // Boards' room state exists
+  const port = h.boards.workshopBoards, rollbacks = h.ctx.boardsRoom.rollbacks;
+  const earlier = { name, id: 'a' };
+  rollbacks.set(name, { id: 'a', name, task: 'roll back', status: 'queued', report: null, commit: null });
+  port.rollbackRunning(h.ctx, earlier);
+  assert.equal(rollbacks.get(name).status, 'running');
+
+  // A newer request replaces it; the earlier one's retry runs, fails and reports.
+  const newer = { id: 'b', name, task: 'roll back', status: 'queued', report: null, commit: null };
+  rollbacks.set(name, newer);
+  port.rollbackRunning(h.ctx, earlier);
+  port.rollbackNotRun(h.ctx, earlier, 'The rollback task was not started.');
+  await port.rollbackReport(h.ctx, earlier, { text: 'Revert conflicted.', error: true });
+  assert.deepEqual(rollbacks.get(name), { id: 'b', name, task: 'roll back', status: 'queued', report: null, commit: null });
+  assert.deepEqual(h.ctx.state.transcript.at(-1), { speaker: 'Worker rollback report', text: 'Revert conflicted.' });
+  assert.match(h.notes.at(-1).text, /from an earlier request: a newer rollback request for it is unchanged/);
+  const leftLog = join(h.cwd, 'left-session.md');
+  writeFileSync(leftLog, '');
+  await port.rollbackReport(h.ctx, earlier, { text: 'Also stale.' }, { logPath: leftLog });
+  assert.match(readFileSync(leftLog, 'utf8'), /\*\*Worker rollback report\*\*\n\nAlso stale\./);
+  assert.equal(rollbacks.get(name).status, 'queued');
+
+  // The newer request's own token updates it.
+  port.rollbackRunning(h.ctx, { name, id: 'b' });
+  assert.equal(newer.status, 'running');
+  await port.rollbackReport(h.ctx, { name, id: 'b' }, { text: 'No verified commit.' });
+  assert.deepEqual([newer.status, newer.report], ['needs review', 'No verified commit.']);
+
+  // Requests and retries from before ids (kept by Reload): a record without an id matches only the
+  // entry it came from; a recovery check gives that entry an id, which its old record then carries.
+  const legacy = { name, task: 'roll back', status: 'queued', report: null, commit: null };
+  rollbacks.set(name, legacy);
+  port.rollbackRunning(h.ctx, { ...legacy });
+  port.rollbackRunning(h.ctx, { name, id: 'b' });
+  assert.equal(legacy.status, 'queued');
+  port.rollbackRunning(h.ctx, legacy);
+  assert.equal(legacy.status, 'running');
+  const token = port.rollbackFor(h.ctx, name, 'roll back');
+  assert.deepEqual(token, { name, id: legacy.id });
+  port.rollbackNotRun(h.ctx, legacy, 'The rollback task was not started.');
+  assert.equal(legacy.status, 'needs review');
+  rollbacks.set(name, { id: 'c', name, task: 'roll back', status: 'queued', report: null, commit: null });
+  port.rollbackRunning(h.ctx, legacy);
+  port.rollbackRunning(h.ctx, token);
+  assert.equal(rollbacks.get(name).status, 'queued');
 });
 
 test('newBoardsRoom adopts an earlier room\'s Boards state by reference (Reload from older code)', () => {
@@ -450,7 +502,6 @@ test('workbench worker receives source context on first turn of first session wi
 
   let continued = false;
   const prompts = [];
-  const workQueues = new Map();
   const place = { root: cwd, top: cwd, path: wbTree, cwd: wbTree, branch: `worker/${wbName}`, lane: wbName };
 
   const workshop = createWorkshop({
@@ -459,11 +510,7 @@ test('workbench worker receives source context on first turn of first session wi
       boardOwner: () => wbName,
       boardLabel: () => wbName,
       openWorkbench: async () => true,
-      taskRecords: (_ctx, name) => {
-        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-        return workQueues.get(name);
-      },
-      saveTaskRecords: () => {},
+      ...taskRecordCalls(),
       startReportRound: async () => {},
       showsBoard: (_c, owner) => owner === wbName,
       boardFacts: () => ({

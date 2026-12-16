@@ -586,9 +586,10 @@ async function requestRollback(ctx, ref) {
   if (['queued', 'running'].includes(rollbacks.get(d.name)?.status)) return note(ctx, 'Rollback is already queued or running.');
   boardsWorkshop.autoDevInput(origin, 'you requested archive with rollback');
   const task = rollbackTask(d.name);
-  const rollback = { name: d.name, task, status: 'queued', report: null, commit: null };
+  const rollback = { id: randomBytes(6).toString('hex'), name: d.name, task, status: 'queued', report: null, commit: null };
   rollbacks.set(d.name, rollback);
-  const err = boardsWorkshop.queueWork(origin, task, null, rollback);
+  // Workshop carries only the request's token; it reports the rollback's progress by it (rollbackEntry).
+  const err = boardsWorkshop.queueWork(origin, task, null, { name: d.name, id: rollback.id });
   if (typeof err === 'string') { rollbacks.delete(d.name); showHeader(origin); return; }
   showHeader(origin);
   note(ctx, `Rollback queued for [${d.name}]. Review its Worker report before confirming archive.`);
@@ -611,15 +612,31 @@ async function confirmRollbackArchive(ctx, ref) {
   return value;
 }
 
-async function rollbackReport(ctx, rollback, entry, left = null) {
-  rollback.report = entry.text;
-  rollback.status = 'needs review';
-  rollback.commit = null;
+// The rollback request a Workshop token (`{ name, id }`) names, or null: the map entry with that id,
+// so a retry never updates a newer request for the same board. A token or record without an id
+// (from before ids; Reload keeps the shared queue and this map) matches only the entry it came from.
+function rollbackEntry(ctx, token) {
+  const r = token?.name ? boardsRoomOf(ctx).rollbacks.get(token.name) : null;
+  return r && (token.id ? r.id === token.id : r === token) ? r : null;
+}
+// A rollback task that never ran (dropped or cancelled by a stop): its request needs review.
+function rollbackNotRun(ctx, token, report) {
+  const r = rollbackEntry(ctx, token);
+  if (r) Object.assign(r, { status: 'needs review', report });
+  showHeader(ctx);
+}
+// The worker's final report on a rollback task (`token`, see rollbackEntry). Its request's status
+// follows it only if it is still the board's current request; the report always goes to its
+// originating transcript.
+async function rollbackReport(ctx, token, entry, left = null) {
+  const name = token.name;
+  const rollback = rollbackEntry(ctx, token);
+  let status = 'needs review';
+  if (rollback) Object.assign(rollback, { report: entry.text, status, commit: null });
   const match = /^Rollback ready: ([0-9a-f]{40,64})$/.exec(entry.text.trim().split('\n').at(-1));
-  if (!entry.error && match && await workerFacts.isVerifiedRollbackCommit(ctx, rollback.name, match[1])) {
-    rollback.commit = match[1];
-    rollback.status = 'ready';
-  }
+  if (!entry.error && match && await workerFacts.isVerifiedRollbackCommit(ctx, name, match[1])) status = 'ready';
+  const current = !!rollback && rollbackEntry(ctx, token) === rollback; // not replaced meanwhile
+  if (current && status === 'ready') Object.assign(rollback, { commit: match[1], status });
   // It is a report, not a new round: the User decides whether to archive.
   // In its own discussion: the one in use, or, left meanwhile, that session's transcript.
   const m = { speaker: 'Worker rollback report', text: entry.text };
@@ -629,9 +646,10 @@ async function rollbackReport(ctx, rollback, entry, left = null) {
     log(ctx, `**${m.speaker}**\n\n${m.text}\n\n`);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(m) });
   }
-  note(ctx, rollback.status === 'ready'
-    ? `Review the rollback report for [${rollback.name}]; then confirm archive in Explorer (switch away from it first), or /archive-rollback ${rollback.name}. Main is still yours to merge.`
-    : `Rollback for [${rollback.name}] needs review: no verified successful report yet; archiving was not done.`);
+  note(ctx, !current ? `This rollback report for [${name}] is from an earlier request: a newer rollback request for it is unchanged.`
+    : status === 'ready'
+    ? `Review the rollback report for [${name}]; then confirm archive in Explorer (switch away from it first), or /archive-rollback ${name}. Main is still yours to merge.`
+    : `Rollback for [${name}] needs review: no verified successful report yet; archiving was not done.`);
   showHeader(ctx);
 }
 
@@ -2533,11 +2551,75 @@ const workshopBoards = {
   recordOwnerContext: (ctx, { label, brainstormId }) => siblings(ctx).find((c) => !c.stopped && (label === 'brainstorm'
     ? c.state.brainstorm && typeof brainstormId === 'string' && c.state.brainstormId === brainstormId : c.board?.name === label && existsSync(c.board.dir))) ?? null,
   startReportRound: (ctx, text, { run = null } = {}) => runRound(text, ctx, { speaker: 'Worker report', run }),
-  // Board `name`'s worker task records (Work in flight), which Workshop updates, and saving them.
-  taskRecords: (ctx, name) => workOf(ctx, name),
-  saveTaskRecords: (ctx, name, opts) => persistWork(ctx, name, opts),
-  // The rollback requested for board `name` (its record, which the rollback task updates), or null.
-  rollbackOf: (ctx, name) => boardsRoomOf(ctx).rollbacks.get(name) ?? null,
+  // ── Board `name`'s worker task records (Work in flight): one call per transition, each saved here.
+  // Workshop keeps only its own copy of a record (`{ id, task, at }`) and matches by id.
+  // Queued (a retry `first`): a strict save; if it fails, no record is left and the error is thrown.
+  taskQueued(ctx, name, record, { first = false } = {}) {
+    const w = workOf(ctx, name), copy = { ...record };
+    if (first) w.queued.unshift(copy); else w.queued.push(copy);
+    try { persistWork(ctx, name, { strict: true }); }
+    catch (err) { w.queued = w.queued.filter((r) => r !== copy); throw err; }
+  },
+  // Started, in `lane`: returns copies of its start time `at` and of every interrupted record still
+  // to tell its worker about (Stop now's included, though Resume has reported them).
+  taskStarted(ctx, name, record, { lane = null } = {}) {
+    const w = workOf(ctx, name);
+    w.queued = w.queued.filter((r) => r.id !== record.id);
+    w.running = { ...record, at: new Date().toISOString(), before: null, lane };
+    for (const r of w.interrupted) r.id ??= randomBytes(6).toString('hex'); // records saved without one
+    persistWork(ctx, name);
+    return { at: w.running.at, interrupted: w.interrupted.map((r) => ({ ...r })) };
+  },
+  // Its starting commit is known.
+  taskBase(ctx, name, id, before) {
+    const w = workOf(ctx, name);
+    if (w.running?.id !== id) return;
+    w.running.before = before;
+    persistWork(ctx, name);
+  },
+  // The worker has been told about these interrupted records (ids from taskStarted).
+  interruptedTold(ctx, name, ids) {
+    const w = workOf(ctx, name);
+    w.interrupted = w.interrupted.filter((r) => !ids.includes(r.id));
+    persistWork(ctx, name);
+  },
+  // Ended: `stopped` by the User (Stop now, already reported), `interrupted` by Quit or Restart
+  // (reported on Resume), or done.
+  taskEnded(ctx, name, id, { stopped = false, interrupted = false } = {}) {
+    const w = workOf(ctx, name);
+    if (w.running?.id !== id) return;
+    if (stopped) w.interrupted.push({ ...w.running, stopped: true, reported: true });
+    else if (interrupted) w.interrupted.push(w.running);
+    w.running = null;
+    persistWork(ctx, name);
+  },
+  // Dropped before it started (its room ended): reported as not started on Resume.
+  taskNotStarted(ctx, name, id) {
+    const w = workOf(ctx, name), r = w.queued.find((x) => x.id === id);
+    w.queued = w.queued.filter((x) => x.id !== id);
+    if (r) w.notStarted.push(r);
+    persistWork(ctx, name);
+  },
+  // Cancelled by the User's stop before it started (reported at once).
+  taskCancelled(ctx, name, id) {
+    const w = workOf(ctx, name);
+    w.queued = w.queued.filter((r) => r.id !== id);
+    persistWork(ctx, name);
+  },
+  // ── Rollback requests, by the token Workshop carries (`{ name, id }`, see rollbackEntry) ──
+  // A recovery task resolving the edits of board `name`'s rollback task `task`: that request's token, or null.
+  rollbackFor(ctx, name, task) {
+    const r = boardsRoomOf(ctx).rollbacks.get(name);
+    if (!r || r.task !== task) return null;
+    r.id ??= randomBytes(6).toString('hex'); // a request from before ids (kept by Reload)
+    return { name, id: r.id };
+  },
+  rollbackRunning(ctx, token) {
+    const r = rollbackEntry(ctx, token);
+    if (r) r.status = 'running';
+    showHeader(ctx);
+  },
+  rollbackNotRun: (ctx, token, report) => rollbackNotRun(ctx, token, report),
   markStarted(ctx) {
     ctx.agentsStarted = true;
   },
@@ -2553,7 +2635,7 @@ const workshopBoards = {
     return formatSourceContinuation(root, dir, { forWorker: true });
   },
   leftBehind: (ctx, label, record, opts) => leftBehind(ctx, label, record, opts),
-  rollbackReport: (ctx, rollback, entry, seat) => rollbackReport(ctx, rollback, entry, seat),
+  rollbackReport: (ctx, token, entry, seat) => rollbackReport(ctx, token, entry, seat),
   readMerged: (ctx, name) => readMerged(ctx, name),
   // `left`: a copy of the seat of a worker its board left meanwhile (Workshop's leaveBoardWorker).
   saveWorkerProgress(ctx, { detached, left, workerName, leftUsages }) {

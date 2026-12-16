@@ -260,13 +260,8 @@ function watchLane(shop, lane) {
 function dropTask(shop, t) {
   const lane = laneState(shop, t.lane);
   lane.tasks.splice(lane.tasks.indexOf(t), 1);
-  if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was not started.'; showHeader(t.origin); }
-  if (t.record) { // reported as not started when the discussion is resumed
-    const w = boards.taskRecords(t.origin, t.workName);
-    w.queued = w.queued.filter((r) => r.id !== t.record.id);
-    w.notStarted.push(t.record);
-    boards.saveTaskRecords(t.origin, t.workName);
-  }
+  if (t.rollback) boards.rollbackNotRun(t.origin, t.rollback, 'The rollback task was not started.');
+  if (t.record) boards.taskNotStarted(t.origin, t.workName, t.record.id); // reported as not started when the discussion is resumed
   t.origin.workPending--;
   t.origin.workSkipped = (t.origin.workSkipped ?? 0) + 1;
   t.stopped = true;
@@ -310,13 +305,9 @@ function stopWorker(ctx, mode) {
 function cancelTask(shop, t) {
   const lane = laneState(shop, t.lane);
   lane.tasks.splice(lane.tasks.indexOf(t), 1);
-  if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was cancelled by a stop before it started.'; showHeader(t.origin); }
+  if (t.rollback) boards.rollbackNotRun(t.origin, t.rollback, 'The rollback task was cancelled by a stop before it started.');
   if (t.run && t.origin.autoDev === t.run) t.run.waiting = false;
-  if (t.record) {
-    const w = boards.taskRecords(t.origin, t.workName);
-    w.queued = w.queued.filter((r) => r.id !== t.record.id);
-    boards.saveTaskRecords(t.origin, t.workName);
-  }
+  if (t.record) boards.taskCancelled(t.origin, t.workName, t.record.id);
   t.origin.workPending--;
   t.stopped = true;
   t.done();
@@ -883,6 +874,7 @@ async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onD
     return (staged || strict) ? err : undefined;
   }
 }
+// `rollback`: a rollback request's token from Boards (`{ name, id }`), never its record.
 function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, onDone = null, strict = false } = {}) {
   const f = boards.boardFacts(ctx);
   if (!f.hasWorker) {
@@ -907,13 +899,9 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   const workName = f.name;
   const record = workName ? { id: randomBytes(6).toString('hex'), task: text, at: new Date().toISOString() } : null;
   if (record) {
-    const queued = boards.taskRecords(ctx, workName).queued;
-    if (retry) queued.unshift(record); else queued.push(record);
     try {
-      boards.saveTaskRecords(ctx, workName, { strict: true });
+      boards.taskQueued(ctx, workName, record, { first: !!retry }); // a retry goes first
     } catch (err) {
-      const i = queued.indexOf(record);
-      if (i >= 0) queued.splice(i, 1);
       const reason = `Couldn't save the worker task record of ${workName}: ${err.message}`;
       if (strict) return reason;
       note(ctx, `✗ ${reason}\nThe instruction was not sent. Here it is, to send again:\n\n${text}\n`, true);
@@ -954,19 +942,17 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   };
   const shop = shopOf(ctx), screen = ctx.screen, label = t?.label ?? (seat ? seat.origin : originFacts.label), owner = t?.owner ?? originFacts.owner;
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
-  const record = t?.record, work = record ? boards.taskRecords(ctx, t.workName) : null;
-  if (record) {
-    work.queued = work.queued.filter((r) => r.id !== record.id);
-    work.running = { ...record, at: new Date().toISOString(), before: null, lane: lane?.lane ?? null };
-    boards.saveTaskRecords(ctx, t.workName);
-  }
+  const record = t?.record;
+  const startedRecord = record ? boards.taskStarted(ctx, t.workName, record, { lane: lane?.lane ?? null }) : null;
   // Stop now (stopWorker) stops only this task's programs: the worker's set, empty as it starts.
   if (t) t.programs = worker.programs ?? null;
   if (t?.programs) { t.programs.running.clear(); t.programs.stopped = !!t.stopNow; }
-  // Tasks of this discussion interrupted (or stopped) earlier: the worker is told once, with this one.
-  const told = work ? [...work.interrupted] : [];
-  if (!rollback && recovery && boards.rollbackOf(ctx, label)?.task === recovery.task) rollback = boards.rollbackOf(ctx, label);
-  if (rollback) { rollback.status = 'running'; showHeader(ctx); }
+  // Tasks of this discussion interrupted (or stopped) earlier (copies): the worker is told once, with
+  // this one, and Boards learns they were told once its worker starts.
+  const told = startedRecord?.interrupted ?? [];
+  // `rollback`: the rollback request's token (`{ name, id }`); a recovery of a rollback task's edits is one too.
+  if (!rollback && recovery) rollback = boards.rollbackFor(ctx, label, recovery.task);
+  if (rollback) boards.rollbackRunning(ctx, rollback);
   let before = null, mainAtStart = null, report = null;
   const leftUsages = [];
   const history = own.handoff ? screen.worker.filter((m) => m.owner === owner && m.speaker).map((m) =>
@@ -1022,7 +1008,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const place = await refreshWorker(ctx, { prepare: true, fastForward: !rollback, place: lane });
       if (place.disabled) throw new Error(place.disabled);
       before = await git(place.path, 'rev-parse', 'HEAD');
-      if (record && work.running?.id === record.id) { work.running.before = before; boards.saveTaskRecords(ctx, t.workName); }
+      if (record) boards.taskBase(ctx, t.workName, record.id, before);
       mainAtStart = await git(place.path, 'rev-parse', 'main').catch(() => null);
       if (!recovery) {
         const file = await ownerFile(place);
@@ -1054,7 +1040,6 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
         Number(await git(place.path, 'rev-list', '--count', 'HEAD..main')) > 0;
       const merge = isCatchUpAction ? '' : instr.workerMerge(mainBehind, rollback, place, label);
       const interrupted = instr.workerInterrupted(told);
-      if (told.length) work.interrupted = work.interrupted.filter((r) => !told.includes(r));
       const retryBrief = t?.retry ? instr.fill(instr.WORKER_RETRY, { error: t.retry.error,
         commits: t.retry.after ? (await git(place.path, 'log', '--format=%H %s', `${t.retry.after}..HEAD`).catch(() => '(could not read commits)') || '(none)') : '(the failure commit could not be determined)' }) + '\n\n' : '';
       const makeUsageLine = () => ctx.usage.agentUsageLine({
@@ -1067,6 +1052,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const prompt = `${makeUsageLine()}\n\n` + interrupted + briefWithSource + tree + commit + workbenchNote + retryBrief + leftover + merge + (history ? instr.workerHistory(history, text) : text);
       // Stopped while its worktree was prepared: its worker never starts.
       if (t?.stopNow) throw new Error('stopped by the User before the worker started');
+      if (told.length) boards.interruptedTold(ctx, t.workName, told.map((r) => r.id));
       if (t) t.turnStarted = true;
       const askedCatchUp = Boolean((mainBehind && !rollback) || isCatchUpAction);
       const formatLog = (msg, err = false) => {
@@ -1137,7 +1123,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     // A reply that came before the stop took effect is kept as it is.
     const stopped = !!(t?.stopNow && entry.error);
     if (stopped) {
-      const r = { task: text, at: work?.running?.at ?? new Date(t0).toISOString(), before, lane: t.lane ?? null };
+      const r = { task: text, at: startedRecord?.at ?? new Date(t0).toISOString(), before, lane: t.lane ?? null };
       entry.text = await boards.leftBehind(ctx, label, r, { stopped: true, preparing: !t.turnStarted, place: lane?.path ? lane : null });
     }
     if (entry.error) {
@@ -1162,14 +1148,9 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const unlabelled = subjects.filter((l) => !l.slice(l.indexOf(' ') + 1).startsWith(`[${label}]`));
       if (unlabelled.length) workNote(ctx, `✗ Commits without the [${label}] label: ${unlabelled.join(' · ')}.`, true, label, owner);
     }
-    if (record && work.running?.id === record.id) {
-      // Stopped by the User: already reported; its worker is told with the next instruction.
-      if (stopped) work.interrupted.push({ ...work.running, stopped: true, reported: true });
-      // Stopped by Quit or Restart: kept as interrupted, to report on Resume.
-      else if (ctx.stopped && entry.error) work.interrupted.push(work.running);
-      work.running = null;
-      boards.saveTaskRecords(ctx, t.workName);
-    }
+    // Stopped by the User: already reported; its worker is told with the next instruction. Stopped
+    // by Quit or Restart: kept as interrupted, to report on Resume.
+    if (record) boards.taskEnded(ctx, t.workName, record.id, { stopped, interrupted: !!(ctx.stopped && entry.error) });
     // Left meanwhile (a seat): its own transcript. A worker replaced without being detached (Reload,
     // a settings change) has no seat: the context's.
     if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker !== ctx.worker && worker.seat ? { logPath: worker.seat.logPath ?? null } : null);

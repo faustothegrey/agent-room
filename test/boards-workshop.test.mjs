@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as defaultInstructions from '../src/instructions.mjs';
 import { appendToTranscript } from '../src/room.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
+import { taskRecordCalls } from './helpers/task-records-stub.mjs';
 
 // Workshop's Boards-facing port (boardsWorkshop), tested on a real Workshop without ui.mjs. The
 // lanes are filled by hand (as queued and running tasks look), so no worker or Git runs.
@@ -12,7 +13,7 @@ function makePort() {
     boards: {
       boardFacts: () => ({}), isClosing: () => false,
       openContexts: () => [], boardOwner: (ctx) => ctx.owner, boardLabel: (ctx) => ctx.owner, showsBoard: (ctx, owner) => ctx.owner === owner,
-      taskRecords: () => ({ queued: [], running: null, interrupted: [], notStarted: [] }), saveTaskRecords: () => {},
+      ...taskRecordCalls(),
     },
     appendTranscript: appendToTranscript,
     toScreen: () => {}, out: () => {}, red: (s) => s, bold: (s) => s, dim: (s) => s,
