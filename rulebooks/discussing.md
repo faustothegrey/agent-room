@@ -103,9 +103,10 @@ When a discussion concerns agent-room itself: its goal is the one above, and it 
 Before proposing a new module, dependency, config system or process, ask whether its gains justify
 the complexity it adds.
 
-When discussing agent-room itself, use its [README](README.md) for current behavior and
-[discussions index](discussions/README.md) for remaining decisions,
-archived designs and deferred research. These paths refer to agent-room's own checkout, not necessarily the room's root.
+When discussing agent-room itself, use [`docs/reference/`](README.md#reference) (indexed from its
+[README](README.md)) for current behavior and [discussions index](discussions/README.md) for
+remaining decisions, archived designs and deferred research. These paths refer to agent-room's own
+checkout, not necessarily the room's root.
 Do not present an archived work order or deferred idea as current behavior or new authorization.
 
 ## Where to start reading

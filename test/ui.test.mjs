@@ -3131,7 +3131,7 @@ test('Quit room during a round: after the grace period the agent mid-turn is sto
     // A line queued behind it doesn't start another agent program.
     await handleLine('queued before Quit', ctx);
     assert.match(ctx.state.transcript.at(-1).text, /not started: the room is quitting/);
-    assert.equal(QUIT_GRACE_MS, 30000); // the real wait, stated in the README
+    assert.equal(QUIT_GRACE_MS, 30000); // the real wait, stated in docs/reference/Launch.md
   } finally { process.env.PATH = path; }
 });
 

@@ -7,8 +7,8 @@ It is **domain-agnostic**: a room is any folder, and the work in it can be code,
 or anything else the agents can read and write.
 
 This page describes the current design. Domain maps of the code as it is today are in
-[`docs/maps/`](maps/README.md); operating instructions are in the
-[README](../README.md); open decisions and design history are in
+[`docs/maps/`](maps/README.md); current operating behaviour is in [`docs/reference/`](../README.md#reference)
+(indexed from the [README](../README.md)); open decisions and design history are in
 [`discussions/`](../discussions/README.md).
 
 On disk (folders, saved files, storage keys), "discussion" is the old general name for a board.
@@ -39,7 +39,7 @@ One Node process serves several rooms, one per folder. Its source modules:
 |---|---|
 | `src/cli.mjs` | Arguments, the server's rooms, each room's input queue, Reload, Restart, Quit room, Shutdown. Never reloaded. |
 | `src/room.mjs` | The main loop: turns, unseen messages, passes, the summary procedure, closing statements and transcript append. |
-| `src/ui.mjs` | Room setup, command routing and screen coordination. |
+| `src/ui.mjs` | Room setup, persistent defaults, command routing, logging, launch integration and screen coordination. |
 | `src/board-kinds.mjs` | Board-kind and room-type policy table (markers, display names, rulebooks, worker/agent/summary/schedule/replication flags, the round auto-summary rule, creation, conversions, move eligibility and browser eligibility). |
 | `src/boards.mjs` | Sprint, brainstorm, research, analysis and workbench lifecycle, closing, and session capture/restore (reads worker Git/worktree facts through `lanes.mjs`'s `workerFacts` port, and worker tasks, holds and the Worker tab's log through `workshop.mjs`'s `boardsWorkshop` port); reloaded with the room. |
 | `src/checkpoints.mjs` | Local checkpoint and closed-board storage under `~/.local/state/agent-room/paused/`; reloaded with the room. |
@@ -50,15 +50,15 @@ One Node process serves several rooms, one per folder. Its source modules:
 | `src/lanes.mjs` | Worker worktrees, Git snapshots, merge/discard/catch-up actions, Boards-facing `workerFacts` port, worker information, test reports and branch diagrams; reloaded with the room. |
 | `src/agents.mjs` | Provider adapters (Claude, Codex, agy): one CLI process per turn, launch flags, sessions, usage parsing, the record of running programs. |
 | `src/docs.mjs` | Reloadable facade for screen and document routes and live events. |
-| `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-files.mjs`, `src/docs-next.mjs` | Room endpoints, document viewer and file serving, and built page assets. |
+| `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-files.mjs`, `src/docs-next.mjs` | Room endpoints, document viewer, file and library HTTP routes, terminal picker, built page assets and build version. |
 | `src/screen-events.mjs`, `src/contract.d.ts` | Live SSE event helpers, room/message view shaping and the browser–server TypeScript contract. |
 | `web/` | React and TypeScript room page, styles and component tests; Vite builds it into `web/dist/`. |
-| `src/host-shell.mjs` | The Terminal pane's shell (this computer only). |
+| `src/host-shell.mjs` | The Terminal pane's shell (this computer only): token endpoint, WebSocket, host-only checks and shell lifetime. |
 | `src/replicate.mjs` | Optional replication of boards to peer servers (`--node`, `--peer`). |
 | `src/usage.mjs` | Token totals and the optional quota meter. |
-| `src/instructions.mjs` | Prompt builders and the instruction catalog displayed in the Instructions panel. |
-| `src/mcp.mjs` | Local MCP stdio service for listing, reading, opening, and messaging boards and checking cached usage. |
-| `src/notes.mjs` | The Notes pane: the User's own notes, kept on this computer only, never replicated nor shown to agents. |
+| `src/instructions.mjs` | Prompt builders and the instruction catalog displayed in the Instructions panel (the one source the runtime and the Instructions panel both read for discussion, worker, closing-statement and title-generation prompts). |
+| `src/mcp.mjs` | Local MCP stdio service (`list_rooms`, `list_boards`, `read_board`, `open_board`, `send_message`, `get_usage`, `list_board_queue`, `read_queued_board`) for listing, reading, opening, and messaging boards, reading the board queue, and checking cached usage. |
+| `src/notes.mjs` | The Notes pane: the User's own notes, kept on this computer only, never replicated nor shown to agents; served to the room's own Host and Origin (`ownHost` in `host-shell.mjs`). |
 
 The server coordinator loads each area with the current Reload tag and binds explicit callbacks for room state and cross-area operations. Board, workshop, lane, scheduler, queue and monitor modules do not import the coordinator; shared room, workshop and server state—including timer and watcher handles—stays with the running contexts and hub. An operation already in flight can finish with the callbacks it started with.
 
@@ -82,6 +82,83 @@ flowchart LR
 ```
 
 The single Node server serves the built room page at `/__room` (and each room’s `/r/<room>/__room`); `/__next` bookmarks redirect there. `npm start` builds and watches `web/` in the background. A direct start builds when the page is missing or older than its sources; build failure leaves the server running. Open pages compare the built-asset version on the room event stream after a rebuild or Reload.
+
+## Hot reload and dev mode
+
+Edits outside `cli.mjs`, `host-shell.mjs` and `notes.mjs` can be loaded with Reload; all rulebooks are reread too. A failed load
+leaves the previous code running. `cli.mjs`, `host-shell.mjs` and `notes.mjs` changes require Restart. The browser page is built from `web/`; after a Reload, open pages refresh when the built assets changed.
+
+**Dev mode** (`--dev`, part of `npm start` and so of the Dock app) reloads by itself whenever a
+module in `src/` or a rulebook is saved, as if you had pressed Reload: the conversation continues,
+and the page refreshes only when its own code changed. Dev mode also builds the React shell in the background at startup and rebuilds it when files under `web/` change. `npm run build:web` builds it manually; direct `node src/cli.mjs` builds it before startup when the build is missing or older than the web sources. A failed build is reported and does not prevent the room from starting; without the build dependencies a missing build remains unavailable.
+
+The page uses `web/src/legacy.css` and `web/src/layout.css` for its layout: the three header zones, the services rail, the Boards panel, the discussion header with its status line (on the Worker tab the worker's state, and the closing phase), the chats and composers, and the Explorer / Document side pane.
+
+Builds write a staging directory first and swap it into `web/dist/` only on success; a build failure is reported without stopping the existing room. During the two-rename swap, an external build can briefly leave the directory absent and a request can receive a missing-build response. Old assets are not kept: an open page can receive a 404 for an old asset after a rebuild. A separate web-version field on the room event stream refreshes it after a dev rebuild or Reload when the build changed; if that signal is missed before the page connects, reload manually. Saving `cli.mjs` shows a reminder to
+Restart instead. Saving `host-shell.mjs` or `notes.mjs` also needs Restart, but the save fires a
+reload that silently leaves those two modules unchanged, with no reminder. Restart keeps dev mode. Saves by anyone count, including the worker's or another
+agent's edits to agent-room itself, and a `git merge` into the checkout the server runs from; a
+half-finished save that doesn't load leaves the previous code running.
+
+### How hot reload works
+
+agent-room is split into a part that never reloads and a part that reloads wholesale. The part
+that never reloads is `src/cli.mjs`: it owns the arguments, the server's rooms, each room's
+context (`ctx`) and input queue, and the Reload, Restart and Quit commands; changes there need
+Restart. The reloadable part is `src/ui.mjs` and the modules it loads, which Reload swaps between
+rounds.
+
+The swap works around Node's module cache. A static `import './ui.mjs'` is cached forever, so an
+edited file would keep exporting its old values. Instead `cli.mjs` loads ui.mjs with a dynamic
+import that carries a fresh query string, `await import('./ui.mjs?v=<millis>')`: the `?v=` makes
+each load a different module to the loader. The tag is `Date.now()` at every Reload (and each
+room's first load), so each reload is a fresh module. `ui.mjs`'s `load()` then imports the other
+modules with the same tag — `instructions.mjs`, `agents.mjs`, `room.mjs`, `docs.mjs`, `usage.mjs`,
+and `replicate.mjs` under `--node` — so the whole set comes in fresh together. `load()` also loads `board-kinds.mjs`, `boards.mjs`, `checkpoints.mjs`, `lanes.mjs`, `workshop.mjs`, `scheduler.mjs`, `queue.mjs` and `monitor.mjs` with the same tag. `docs.mjs` forwards its tag to `screen-events.mjs`, `docs-files.mjs`, `docs-routes.mjs`, `docs-http.mjs` and `docs-next.mjs`, so those helpers and routes reload too. The runtime path
+never uses a static import for these, because a static import of a local module stays cached and a
+reload would silently miss it.
+
+Two modules are excluded by that rule and need Restart like `cli.mjs`: `host-shell.mjs` and
+`notes.mjs`, the Terminal and My notes services. They are statically imported by `docs-routes.mjs` (and the upgrade export by `docs.mjs`) without a
+version tag, so a reloaded `docs.mjs` still resolves them to their cached instances: the tag
+applies only to the module it is written on, never to that module's own static imports.
+
+What must survive a reload is not in a module at all: it lives in each room's `ctx`, owned by
+`cli.mjs`, so it is untouched by which module version is current — the conversation state (the
+transcript and seen-message positions), the provider sessions, the transcript file path, the
+viewer server and its clients, the worker queue and worktree, and the usage totals. `load()` builds
+a fresh room on top of the existing `ctx` and returns only the parts that can change; `cli.mjs`
+merges them back with `Object.assign`. A load that fails throws before anything is merged, so the
+previous code keeps running and the rooms report the error.
+
+The agent rulebooks are not modules. They are layered `.md` files (`rulebooks/citizenship.md`,
+`rulebooks/group-chat.md` and `rulebooks/discussing.md` joined for sprint and brainstorm agents;
+`rulebooks/citizenship.md`, `rulebooks/group-chat.md` and `rulebooks/researching.md` joined for
+research board agents; `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and
+`rulebooks/analyzing.md` joined for analysis board agents; `rulebooks/citizenship.md` and
+`rulebooks/worker.md` joined for the worker)
+reread from disk with `readFileSync` on every load, so an edit to any layer is picked up by the
+same Reload with no cache-busting.
+
+The prompt templates in `instructions.mjs` need the same freshness, but the turn logic in
+`room.mjs` and `agents.mjs` calls them through a static default import. The two are bridged by a
+default-parameter pattern: `createRoom(agents, state, instr = defaultInstructions)` and
+`claudeTitle(..., instr = defaultInstructions)` take the instructions as an argument. `ui.mjs`
+loads the version-tagged copy (`const instr = await import('./instructions.mjs?v=…')`) and passes
+it in, so the prompts reload with everything else, while the static import serves only as the
+fallback for the Instructions page when no room has loaded a copy yet.
+
+Reload itself is a message through the input queue. `/reload` (and dev mode's watcher) imports the
+new `ui.mjs` once, swaps it into `cli.mjs`'s `ui`, and pushes `{ reload }` into every room's
+queue. Each room applies it between its own rounds, never mid-turn: a room busy in a discussion
+finishes the round with the code it started with, and only the next round uses the new code. The
+browser page is built separately from `web/`; Reload compares its built-asset version and refreshes
+open pages when it changes, keeping what was typed.
+
+Dev mode (`--dev`, part of `npm start`) wraps this in a watcher: `fs.watch` on `src/` for `.mjs`
+files and on `../rulebooks/` for `.md` files, debounced 300 ms so an editor's burst of save events
+collapses into one reload. A save to `cli.mjs` is not reloaded — the room prints "Restart to apply
+it" — because the one file the watcher cannot swap is itself.
 
 ## The main loop
 

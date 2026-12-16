@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// Check now's diagnostics (README, "Provider health"): what the server's own environment shows of each
+// Check now's diagnostics (docs/reference/Providers.md, "Provider health and monitoring"): what the server's own environment shows of each
 // provider's launch, and the CLI processes it can see. Names of variables only, never their values.
 export const AUTH_ENV = {
   claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CONFIG_DIR'],
@@ -181,7 +181,7 @@ function feedQuota(ctx, provider, reading) {
     .then(() => Promise.all(loadedRooms(hub).map((r) => refreshQuota(r).catch(() => null)))).catch(() => {});
 }
 
-// The monitor panel's warnings (see README, "The header"), checked once per server: each provider's
+// The monitor panel's warnings (see docs/reference/Providers.md, "Provider health and monitoring"), checked once per server: each provider's
 // login at startup and every 10 minutes, the record of programs for leftovers at startup and every
 // minute. Each room's panel shows its own part (monitorView). The timers call through the hub, so
 // after a reload they run the new code.
@@ -315,7 +315,7 @@ async function runPromptTest(ctx, provider, model, runner, parsers, { scheduled 
   updateStartupSummary(hub);
   return result;
 }
-// Capability tests (README, "Provider health"): run only on explicit click, one run at a time,
+// Capability tests (docs/reference/Providers.md, "Provider health and monitoring"): run only on explicit click, one run at a time,
 // separate from Check now, startup checks and scheduled checks. Keeps results in memory only.
 const CAPABILITY_TIMEOUT_MS = 90_000;
 async function runCapabilityTest(ctx, runner, parsers, { timeoutMs = CAPABILITY_TIMEOUT_MS, probeBaseUrl, fetchPublicIp = defaultFetchPublicIp } = {}) {
@@ -530,7 +530,7 @@ async function checkDiagnostics(hub, { run = execText, env = process.env, home =
       })]; })]);
 }
 
-// Startup diagnostics (README, "Providers"): once per server start or Restart, after the restored
+// Startup diagnostics (docs/reference/Providers.md, "Provider health and monitoring"): once per server start or Restart, after the restored
 // rooms have loaded (cli.mjs; not on Reload), everything Check now does plus one Test prompt per
 // provider with its CLI default model, in the background.
 const PROVIDERS = ['claude', 'codex', 'agy'];
