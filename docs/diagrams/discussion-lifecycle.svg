@@ -69,7 +69,7 @@
   <text x="32" y="384" font-size="11">• If in <tspan font-family="monospace">archive/</tspan> or <tspan font-family="monospace">deferred/</tspan>: moved back to <tspan font-family="monospace">discussions/&lt;name&gt;/</tspan> first</text>
   <text x="32" y="401" font-size="11">• <tspan font-family="monospace">loadCheckpoint()</tspan> validates version, root, transcript file &amp; provider session IDs:</text>
   <text x="42" y="416" font-size="10.5" fill="#444">– Restores same CLI sessions, chat, <tspan font-family="monospace">seen</tspan> map, token totals &amp; same <tspan font-family="monospace">session-*.md</tspan> file</text>
-  <text x="42" y="431" font-size="10.5" fill="#444">– Reattaches live worker if still running (<tspan font-family="monospace">reattachWorker</tspan>); else restores worker session</text>
+  <text x="42" y="431" font-size="10.5" fill="#444">– Reattaches live worker if still running (<tspan font-family="monospace">resumeBoardWorker</tspan>); else restores worker session</text>
   <text x="42" y="446" font-size="10.5" fill="#444">– Adds <tspan font-family="monospace">state.restored</tspan> notice to each agent's next prompt ("restored from checkpoint…")</text>
   <text x="42" y="461" font-size="10.5" fill="#444">– If transcript file grew after checkpoint (<tspan font-family="monospace">logBytes</tspan>): warns User with line number</text>
   <text x="42" y="476" font-size="10.5" fill="#444">– <tspan font-family="monospace">reportWork()</tspan> reports any interrupted or unstarted worker tasks in chat &amp; Worker tab</text>

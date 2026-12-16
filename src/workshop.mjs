@@ -6,18 +6,23 @@ import { join } from 'node:path';
 export function createWorkshop({
   boards,
   appendTranscript,
-  siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
-  workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
-  openBoard, refreshQuota, readSchedule = null,
+  toScreen, out, red, bold, dim, note, showHeader,
+  firstLine, clock, log, saveSettings,
+  refreshQuota, readSchedule = null,
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
   checkMergeTreeClean = null, mergeReadiness = null, catchUpWithBranch = null, mergeLane = null,
 }) {
+// Boards' answers Workshop asks everywhere: the board a context shows (its owner, and its label in
+// tasks and notes) and the folder's open contexts (opaque handles), all through workshopBoards.
+const ownerOf = (ctx) => boards.boardOwner(ctx);
+const originLabel = (ctx) => boards.boardLabel(ctx);
+const siblings = (ctx) => boards.openContexts(ctx);
 // The folder's workshop: its lanes (each with its own queue and hold), the discussions' directories
 // a running task writes to, and the Worker tab's log.
 function newShop(log) {
-  return { lanes: new Map(), writing: new Set(), contexts: 0, log };
+  return { lanes: new Map(), writing: new Set(), log };
 }
 function shopOf(ctx) {
   if (ctx.shop) {
@@ -43,10 +48,10 @@ const lanesOf = (shop) => [...(shop.lanes?.values() ?? [])];
 const runningTasks = (shop) => lanesOf(shop).map((l) => l.running).filter(Boolean);
 const queuedTasks = (shop) => lanesOf(shop).flatMap((l) => l.tasks);
 // Room-wide messages are retained only for contexts open when they were emitted.
-const visibleWorker = (ctx, m) => m.owner === ownerOf(ctx) || (m.room && m.recipients?.includes(ownerOf(ctx)));
+const visibleWorker = (ctx, m) => boards.showsBoard(ctx, m.owner) || (m.room && m.recipients?.includes(ownerOf(ctx)));
 const toShop = (ctx, event) => { for (const c of siblings(ctx)) if (c.screen && visibleWorker(c, event.message)) toScreen(c, event); };
 function workNote(ctx, text, error = false, origin = null, owner = ownerOf(ctx), room = false) {
-  const view = { note: text, error, ...(origin && { origin }), ...(room ? { room: true, recipients: siblings(ctx).map(ownerOf) } : { owner }) };
+  const view = { note: text, error, ...(origin && { origin }), ...(room ? { room: true, recipients: siblings(ctx).map((c) => ownerOf(c)) } : { owner }) };
   shopOf(ctx).log.push(view);
   toShop(ctx, { type: 'work', message: view });
   out(ctx, error ? red(text) : text);
@@ -107,11 +112,10 @@ async function recordedOwner(ctx, place) {
   try {
     if (place.disabled) return { origin: null };
     const r = JSON.parse(readFileSync(await ownerFile(place), 'utf8'));
-    if (r.version !== 1 || r.root !== real(ctx.cwd) || typeof r.label !== 'string' ||
+    if (r.version !== 1 || r.root !== real(boards.boardFacts(ctx).root) || typeof r.label !== 'string' ||
         typeof r.task !== 'string' || !r.task.trim() || typeof r.before !== 'string' ||
         !/^[0-9a-f]{40,64}$/.test(r.before) || !await gitOk(place.path, 'cat-file', '-e', `${r.before}^{commit}`)) return { origin: null };
-    const origin = siblings(ctx).find((c) => !c.stopped && (r.label === 'brainstorm'
-      ? c.state.brainstorm && typeof r.brainstormId === 'string' && c.state.brainstormId === r.brainstormId : c.board?.name === r.label && existsSync(c.board.dir)));
+    const origin = boards.recordOwnerContext(ctx, { label: r.label, brainstormId: r.brainstormId });
     const exists = r.label !== 'brainstorm' && boards.hasBoard(ctx, r.label);
     const owner = r.label === 'brainstorm' ? (typeof r.brainstormId === 'string' ? `brainstorm:${r.brainstormId}` : null) : r.label;
     return origin || exists ? { origin: origin ?? null, owner, label: r.label, task: r.task, before: r.before } : { origin: null };
@@ -150,11 +154,12 @@ function rememberCommits(shop, commits) {
   for (const c of commits) if (!ids.has(c.id)) { completed.push(c); ids.add(c.id); }
 }
 function workNotice(ctx) {
-  if (!ctx.board || ctx.state.brainstorm) return; // a brainstorm sends no work
+  const f = boards.boardFacts(ctx);
+  if (!f.name) return; // a brainstorm sends no work
   const shop = shopOf(ctx), reported = shop.reported ??= new Map();
-  if (!reported.has(originLabel(ctx))) reported.set(originLabel(ctx), new Set());
-  const seen = reported.get(originLabel(ctx));
-  const pending = (shop.completed ?? []).filter((c) => c.origin !== originLabel(ctx) && !seen.has(c.id));
+  if (!reported.has(f.label)) reported.set(f.label, new Set());
+  const seen = reported.get(f.label);
+  const pending = (shop.completed ?? []).filter((c) => c.origin !== f.label && !seen.has(c.id));
   if (!pending.length) return;
   const text = `Work finished elsewhere: ${pending.map((c) => `[${c.origin}] ${c.id} (${c.files.join(', ') || 'no files changed'})`).join(' · ')}`;
   const m = { speaker: 'agent-room', text };
@@ -236,7 +241,7 @@ async function pumpLane(shop, lane) {
       } catch (err) { note(t.origin, `✗ ${err.message}`, true); }
       await refreshWorker(t.origin).catch(() => {}); // lane.running is null and hold/release settled: Close actions & Worker tab see final state
       try {
-        if (report && ownerOf(t.origin) === t.owner) reportBack(t.origin, report.run, report.entry, report.retry);
+        if (report && boards.showsBoard(t.origin, t.owner)) reportBack(t.origin, report.run, report.entry, report.retry, t.owner);
       } catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
       t.done();
       // A place is free: the lanes waiting for one can start.
@@ -257,10 +262,10 @@ function dropTask(shop, t) {
   lane.tasks.splice(lane.tasks.indexOf(t), 1);
   if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was not started.'; showHeader(t.origin); }
   if (t.record) { // reported as not started when the discussion is resumed
-    const w = workOf(shop, t.workName);
+    const w = boards.taskRecords(t.origin, t.workName);
     w.queued = w.queued.filter((r) => r.id !== t.record.id);
     w.notStarted.push(t.record);
-    persistWork(t.origin, t.workName);
+    boards.saveTaskRecords(t.origin, t.workName);
   }
   t.origin.workPending--;
   t.origin.workSkipped = (t.origin.workSkipped ?? 0) + 1;
@@ -308,9 +313,9 @@ function cancelTask(shop, t) {
   if (t.rollback) { t.rollback.status = 'needs review'; t.rollback.report = 'The rollback task was cancelled by a stop before it started.'; showHeader(t.origin); }
   if (t.run && t.origin.autoDev === t.run) t.run.waiting = false;
   if (t.record) {
-    const w = workOf(shop, t.workName);
+    const w = boards.taskRecords(t.origin, t.workName);
     w.queued = w.queued.filter((r) => r.id !== t.record.id);
-    persistWork(t.origin, t.workName);
+    boards.saveTaskRecords(t.origin, t.workName);
   }
   t.origin.workPending--;
   t.stopped = true;
@@ -319,7 +324,7 @@ function cancelTask(shop, t) {
 // Stop now's report in the discussion's chat too (so its agents learn it), while it is shown. A
 // round in progress takes it in its own time (as reportBack's failures).
 function stopReport(ctx, owner, logPath, text) {
-  if (ownerOf(ctx) !== owner || ctx.logPath !== logPath || ctx.stopped) return;
+  if (!boards.showsBoard(ctx, owner) || boards.boardFacts(ctx).logPath !== logPath || ctx.stopped) return;
   const message = { speaker: 'agent-room', text };
   if (ctx.busy && ctx.say) {
     (ctx.workerFailures ??= []).push({ message, owner });
@@ -566,8 +571,9 @@ function pauseAutoDev(ctx, reason) {
   showHeader(ctx);
 }
 // A failure is added to the conversation without starting a round. A reply is queued as a report;
-// only a retry may report after its original run has ended or been replaced.
-function reportBack(ctx, run, entry, retry = false) {
+// only a retry may report after its original run has ended or been replaced. `owner`: the board the
+// task came from, which pumpLane found is still the one `ctx` shows.
+function reportBack(ctx, run, entry, retry, owner) {
   if (entry.error) {
     if (ctx.autoDev !== run || ctx.stopped) return;
     run.waiting = false;
@@ -577,7 +583,7 @@ function reportBack(ctx, run, entry, retry = false) {
     const message = { speaker: 'Worker report', text: `The worker's attempt failed: ${entry.text}` };
     // A turn already in progress must not mark this new message as seen before its agent received it.
     if (ctx.busy && ctx.say) {
-      (ctx.workerFailures ??= []).push({ message, owner: ownerOf(ctx) });
+      (ctx.workerFailures ??= []).push({ message, owner });
       ctx.say(AUTO_DEV_FAILURE);
     } else ctx.state.transcript.push(message);
     log(ctx, `**${message.speaker}**\n\n${message.text}\n\n`);
@@ -589,14 +595,20 @@ function reportBack(ctx, run, entry, retry = false) {
     run.waiting = false;
     if (retry && run.status === 'paused' && run.reason === 'the worker failed: Retry or Retry with…') Object.assign(run, { status: 'running', reason: null });
   }
-  (ctx.workerReports ??= []).push({ text: entry.text, run, retry, owner: ownerOf(ctx) });
+  (ctx.workerReports ??= []).push({ text: entry.text, run, retry, owner });
   showHeader(ctx);
   if (ctx.say) ctx.say(AUTO_DEV_REPORT);
 }
 async function autoDevReport(ctx) {
   const report = ctx.workerReports?.shift();
-  if (!report || report.owner !== ownerOf(ctx) || (!report.retry && ctx.autoDev !== report.run)) return;
-  await runRound(report.text, ctx, { speaker: 'Worker report', run: ctx.autoDev === report.run && report.run.status === 'running' ? report.run : null });
+  if (!report || !boards.showsBoard(ctx, report.owner) || (!report.retry && ctx.autoDev !== report.run)) return;
+  await boards.startReportRound(ctx, report.text, { run: ctx.autoDev === report.run && report.run.status === 'running' ? report.run : null });
+}
+// A failure (or Stop now's report) that waited for a turn in progress joins the conversation, if
+// the board it came from is still the one shown.
+function autoDevFailure(ctx) {
+  const failure = ctx.workerFailures?.shift();
+  if (failure && boards.showsBoard(ctx, failure.owner)) { ctx.state.transcript.push(failure.message); showHeader(ctx); }
 }
 function pauseAutoDevForMerge(ctx, run, reason) {
   if (ctx.autoDev !== run) return;
@@ -836,34 +848,38 @@ async function retryWork(ctx, id, settings = null) {
 
 const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
 async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onDone = null } = {}) {
+  // The workbench's facts (its folder, transcript, closing): read again once a first send opened it.
+  let f = boards.boardFacts(ctx);
   const blocked = () => ctx.stopped ? 'This room is ending'
-    : ctx.board && shopOf(ctx).closing?.has(ctx.board.name) ? 'This workbench is closing'
+    : f.dir && f.closing ? 'This workbench is closing'
     : ctx.screen.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0] : null;
   const refuse = (reason) => (staged || strict) ? reason : note(ctx, `✗ ${reason} The instruction was not sent.`, true);
   const reason = blocked();
   if (reason) return refuse(reason);
   let moved = false;
-  if (!ctx.logPath) {
+  if (!f.logPath) {
     if (!ctx.openingWorkbench) {
-      moved = !!staged && !ctx.board;
-      ctx.openingWorkbench = openBoard(ctx, text, moved ? staged.folder : undefined).finally(() => { ctx.openingWorkbench = null; });
+      moved = !!staged && !f.dir;
+      ctx.openingWorkbench = boards.openWorkbench(ctx, text, moved ? staged.folder : undefined).finally(() => { ctx.openingWorkbench = null; });
     }
     const ok = await ctx.openingWorkbench;
-    if (!ok || !ctx.logPath) return (staged || strict) ? "Couldn't create the workbench folder or transcript." : undefined;
+    f = boards.boardFacts(ctx);
+    if (!ok || !f.logPath) return (staged || strict) ? "Couldn't create the workbench folder or transcript." : undefined;
     const afterOpening = blocked();
     if (afterOpening) {
-      if (moved) staged.removeFrom(join(ctx.board.dir, 'files'));
+      if (moved) staged.removeFrom(join(f.dir, 'files'));
       return refuse(afterOpening);
     }
   }
+  const files = () => join(f.dir, 'files');
   let placed = false;
   if (staged && !moved) {
-    try { text = staged.placeIn(join(ctx.board.dir, 'files')); placed = true; }
+    try { text = staged.placeIn(files()); placed = true; }
     catch (err) { return refuse(`Couldn't save the attachments: ${err.message}`); }
   }
   const err = queueWork(ctx, text, null, null, null, { onDone, strict: !!(staged || strict) });
   if (typeof err === 'string') {
-    if (moved || placed) staged.removeFrom(join(ctx.board.dir, 'files'));
+    if (moved || placed) staged.removeFrom(files());
     return (staged || strict) ? err : undefined;
   }
 }
@@ -878,7 +894,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
     const msg = `${f.kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint}`;
     return strict ? msg : note(ctx, `✗ ${msg} The instruction was not sent.`, true);
   }
-  if (f.name && shopOf(ctx).closing?.has(f.name)) {
+  if (f.name && f.closing) {
     return strict ? 'This sprint is closing.' : note(ctx, '✗ This sprint is closing; the instruction was not sent.', true);
   }
   if (ctx.screen?.workerInfo?.disabled) {
@@ -891,10 +907,10 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   const workName = f.name;
   const record = workName ? { id: randomBytes(6).toString('hex'), task: text, at: new Date().toISOString() } : null;
   if (record) {
-    const queued = workOf(shop, workName).queued;
+    const queued = boards.taskRecords(ctx, workName).queued;
     if (retry) queued.unshift(record); else queued.push(record);
     try {
-      persistWork(ctx, workName, { strict: true });
+      boards.saveTaskRecords(ctx, workName, { strict: true });
     } catch (err) {
       const i = queued.indexOf(record);
       if (i >= 0) queued.splice(i, 1);
@@ -938,18 +954,18 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   };
   const shop = shopOf(ctx), screen = ctx.screen, label = t?.label ?? (seat ? seat.origin : originFacts.label), owner = t?.owner ?? originFacts.owner;
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
-  const record = t?.record, work = record ? workOf(shop, t.workName) : null;
+  const record = t?.record, work = record ? boards.taskRecords(ctx, t.workName) : null;
   if (record) {
     work.queued = work.queued.filter((r) => r.id !== record.id);
     work.running = { ...record, at: new Date().toISOString(), before: null, lane: lane?.lane ?? null };
-    persistWork(ctx, t.workName);
+    boards.saveTaskRecords(ctx, t.workName);
   }
   // Stop now (stopWorker) stops only this task's programs: the worker's set, empty as it starts.
   if (t) t.programs = worker.programs ?? null;
   if (t?.programs) { t.programs.running.clear(); t.programs.stopped = !!t.stopNow; }
   // Tasks of this discussion interrupted (or stopped) earlier: the worker is told once, with this one.
   const told = work ? [...work.interrupted] : [];
-  if (!rollback && recovery && shop.rollbacks?.get(label)?.task === recovery.task) rollback = shop.rollbacks.get(label);
+  if (!rollback && recovery && boards.rollbackOf(ctx, label)?.task === recovery.task) rollback = boards.rollbackOf(ctx, label);
   if (rollback) { rollback.status = 'running'; showHeader(ctx); }
   let before = null, mainAtStart = null, report = null;
   const leftUsages = [];
@@ -1006,7 +1022,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const place = await refreshWorker(ctx, { prepare: true, fastForward: !rollback, place: lane });
       if (place.disabled) throw new Error(place.disabled);
       before = await git(place.path, 'rev-parse', 'HEAD');
-      if (record && work.running?.id === record.id) { work.running.before = before; persistWork(ctx, t.workName); }
+      if (record && work.running?.id === record.id) { work.running.before = before; boards.saveTaskRecords(ctx, t.workName); }
       mainAtStart = await git(place.path, 'rev-parse', 'main').catch(() => null);
       if (!recovery) {
         const file = await ownerFile(place);
@@ -1152,9 +1168,11 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       // Stopped by Quit or Restart: kept as interrupted, to report on Resume.
       else if (ctx.stopped && entry.error) work.interrupted.push(work.running);
       work.running = null;
-      persistWork(ctx, t.workName);
+      boards.saveTaskRecords(ctx, t.workName);
     }
-    if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker === ctx.worker ? null : worker.seat);
+    // Left meanwhile (a seat): its own transcript. A worker replaced without being detached (Reload,
+    // a settings change) has no seat: the context's.
+    if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker !== ctx.worker && worker.seat ? { logPath: worker.seat.logPath ?? null } : null);
     if (stopped) stopReport(ctx, owner, started, entry.text);
     else if (run && isCurrentOwner()) {
       if (retryChanged && ctx.autoDev === run) {
@@ -1173,7 +1191,9 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   }
   // Its worker session and briefing, in its own discussion's checkpoint: the one in use, or the one
   // left meanwhile (saveLeftWorker).
-  boards.saveWorkerProgress(ctx, { worker, detached: worker !== ctx.worker, leftUsages });
+  // `left`: a copy of the seat of a worker its board left meanwhile (see leaveBoardWorker).
+  const left = worker !== ctx.worker && worker.seat ? { ...worker.seat } : null;
+  boards.saveWorkerProgress(ctx, { worker, detached: worker !== ctx.worker, left, workerName: worker.name, leftUsages });
   showHeader(ctx);
   await refreshWorker(ctx).catch(() => {}); // the tab's checks are current when the task counts as done
   refreshQuota(ctx).catch(() => {});
@@ -1189,9 +1209,8 @@ function hasWorkerTask(ctx) {
       || queuedTasks(shop).some((t) => t.owner === owner)));
 }
 function isOngoing(ctx) {
-  const shop = ctx.shop;
   return !!ctx.busy || hasWorkerTask(ctx)
-    || !!(shop && ctx.board && !ctx.state.brainstorm && shop.closing?.has(ctx.board.name));
+    || boards.boardClosing(ctx);
 }
 function isWorkMerged(ctx, name) {
   if (!name) return false;
@@ -1274,7 +1293,7 @@ const laneActionsWorkshop = {
       },
     };
   },
-  isBoardClosing: (ctx, name) => (shopOf(ctx).closing ??= new Map()).has(name),
+  isBoardClosing: (ctx, name) => boards.isClosing(ctx, name),
   boardTasks: (ctx, name) => {
     const shop = shopOf(ctx);
     return [...runningTasks(shop), ...queuedTasks(shop)]
@@ -1328,11 +1347,120 @@ const laneActionsWorkshop = {
   workNote: (ctx, text, error, label, owner) => workNote(ctx, text, error, label, owner),
 };
 
+// Narrow Boards-facing port owned by Workshop: plain facts about tasks, holds and the Worker tab's
+// log, and the operations Boards starts (queueing, notes, recovery, rollback confirmation with the
+// pump paused). It never hands out the shop, a lane, a task list or a Map/Set to mutate.
+const taskCopies = (entries) => entries.map((m) => ({ ...m }));
+const allTasks = (shop) => [...runningTasks(shop), ...queuedTasks(shop)];
+const boardsWorkshop = {
+  workNote: (ctx, text, error, origin, owner, room) => workNote(ctx, text, error, origin, owner, room),
+  queueWork: (ctx, text, run, rollback, retry, opts) => queueWork(ctx, text, run, rollback, retry, opts),
+  autoDevInput: (ctx, reason) => autoDevInput(ctx, reason),
+  workerHold: (ctx) => workerHold(ctx),
+  recoverWorkerOwner: (ctx, name) => recoverWorkerOwner(ctx, name),
+  // A worker task is writing into `dir` (a board's folder): /move waits.
+  isWriting: (ctx, dir) => shopOf(ctx).writing.has(dir),
+  // A lane is held by unresolved edits whose origin label is `label`.
+  isHeldBy: (ctx, label) => lanesOf(shopOf(ctx)).some((l) => l.blockedBy?.label === label),
+  // A task running or queued that belongs to board `name` by owner, lane or task record.
+  hasBoardTask: (ctx, name) => allTasks(shopOf(ctx)).some((t) => t.owner === name || t.lane === name || t.workName === name),
+  // A task of `owner` running (`running: true`) or running or queued.
+  hasOwnerTask: (ctx, owner, { running = false } = {}) =>
+    (running ? runningTasks(shopOf(ctx)) : allTasks(shopOf(ctx))).some((t) => (t.owner ?? ownerOf(t.origin)) === owner),
+  // A task sent from the open context `handle` that belongs to another board than `owner`.
+  hasTaskFromOther: (ctx, handle, owner) => allTasks(shopOf(ctx)).some((t) => t.origin === handle && t.owner !== owner),
+  // A saved task record's live state: 'running', 'queued' or null (neither).
+  taskRecordState(ctx, id) {
+    const shop = shopOf(ctx);
+    if (runningTasks(shop).some((t) => t.record?.id === id)) return 'running';
+    return queuedTasks(shop).some((t) => t.record?.id === id) ? 'queued' : null;
+  },
+  // The worker name working for `owner` now, or null.
+  runningWorkerName: (ctx, owner) => runningTasks(shopOf(ctx)).find((t) => t.owner === owner)?.worker.name ?? null,
+  // ── A worker session per board (Workshop alone writes the worker and auto dev fields on ctx) ──
+  // The board this context shows is ending (New, Resume, Start fresh, Close, a conversion): its auto
+  // dev run ends, and what its worker failed, sent or made ready is forgotten.
+  endBoardWork(ctx) {
+    Object.assign(ctx, { retryFailure: null, autoDev: null, autoDevSent: [], workDispatchedLen: 0, workReady: false });
+  },
+  // This context leaves its board: the worker agent, its session and briefing go with that board as
+  // its seat, so the tasks already sent to it finish there (their reports go to that board), and the
+  // context gets a new agent on a fresh session. `left`: the board left ({ key, origin, board,
+  // logPath, brainstorm, workbench }). The old session object is never changed (a running task uses it).
+  leaveBoardWorker(ctx, { key, ...left }) {
+    const old = ctx.worker;
+    if (!old) return;
+    old.seat = { id: ctx.workerSeat ?? null, key, session: ctx.sessions?.get(key) ?? null, ...left,
+      briefed: ctx.workerBriefed ?? null, tree: ctx.workerTree ?? null, label: ctx.workerLabel ?? null, handoff: !!ctx.workerHandoff };
+    const session = {};
+    ctx.sessions?.set(key, session);
+    ctx.worker = ctx.makeWorker ? ctx.makeWorker(session) : { ...old, seat: undefined };
+    boardsWorkshop.startWorkerFresh(ctx);
+  },
+  // This context starts a board afresh with the worker it has: not briefed yet, a new seat.
+  startWorkerFresh(ctx) {
+    Object.assign(ctx, { workerBriefed: null, workerTree: null, workerLabel: null, workerHandoff: false, workerSeat: randomBytes(6).toString('hex') });
+  },
+  // This context resumes a board from its checkpoint: the saved briefing and seat come back, and, if
+  // that seat's worker is still busy with the board's tasks, the very same agent and session (with
+  // the briefing it has since) rather than a copy of the session from the checkpoint.
+  resumeBoardWorker(ctx, { briefed = null, tree = null, label = null, handoff = false, seat = null } = {}) {
+    Object.assign(ctx, { workerBriefed: briefed, workerTree: tree, workerLabel: label, workerHandoff: !!handoff, workerSeat: seat ?? randomBytes(6).toString('hex') });
+    const busy = seat ? allTasks(shopOf(ctx)).map((t) => t.worker).find((w) => w?.seat?.id === seat) : null;
+    if (!busy) return false;
+    const s = busy.seat;
+    delete busy.seat;
+    ctx.worker = busy;
+    ctx.sessions?.set(s.key, s.session ?? {});
+    Object.assign(ctx, { workerBriefed: s.briefed, workerTree: s.tree, workerLabel: s.label, workerHandoff: s.handoff, workerSeat: s.id });
+    return true;
+  },
+  // The worker's briefing and seat, as a checkpoint saves them (a seat is given if it has none yet).
+  workerProgress(ctx) {
+    ctx.workerSeat ??= randomBytes(6).toString('hex');
+    return { briefed: ctx.workerBriefed ?? null, tree: ctx.workerTree ?? null, label: ctx.workerLabel ?? null, handoff: !!ctx.workerHandoff, seat: ctx.workerSeat };
+  },
+  // Merge or Discard removed the board's worktree: its worker session (`key`) and briefing are forgotten.
+  forgetWorkerSession(ctx, key) {
+    const ws = ctx.sessions?.get(key);
+    if (ws) for (const k of Object.keys(ws)) delete ws[k];
+    ctx.workerBriefed = false;
+    ctx.workerTree = null;
+    ctx.workerLabel = null;
+    if (ctx.workerDir) ctx.workerDir.path = null;
+  },
+  // Settles when the tasks `owner` has in flight now have finished.
+  ownerTasksFinished: (ctx, owner) => Promise.all(allTasks(shopOf(ctx)).filter((t) => t.owner === owner && t.finished).map((t) => t.finished)).then(() => {}),
+  // The texts of `owner`'s queued tasks waiting behind another origin's unresolved edits.
+  queuedBehindHold: (ctx, owner) => lanesOf(shopOf(ctx)).flatMap((l) =>
+    l.blockedBy ? l.tasks.filter((t) => t.owner === owner && l.blockedBy.owner !== t.owner).map((t) => t.text) : []),
+  // Copies of the Worker tab's entries with this origin label (or owner).
+  workerLog: (ctx, { origin, owner } = {}) =>
+    taskCopies(shopOf(ctx).log.filter((m) => (origin === undefined || m.origin === origin) && (owner === undefined || m.owner === owner))),
+  // Saved Worker tab entries of `origin` come back, unless the tab still has some.
+  restoreWorkerLog(ctx, origin, entries) {
+    const log = shopOf(ctx).log;
+    if (!entries.length || log.some((m) => m.origin === origin)) return;
+    log.push(...entries.map((m) => ({ ...m, owner: origin })));
+  },
+  // A context built beside the others (Close's or a scheduled run's) shows the shared Worker tab.
+  shareWorkerTab(ctx) { ctx.screen.worker = shopOf(ctx).log; },
+  // Runs `fn` while no worker task can start: refused ({ busy: true }) while board `name`'s lane
+  // has work or another confirmation runs. The pump resumes afterwards, also when `fn` throws.
+  async withPumpPaused(ctx, name, fn) {
+    const shop = shopOf(ctx), lane = laneState(shop, name);
+    if (lane.running || lane.tasks.length || lane.pumping || shop.confirming) return { busy: true };
+    shop.confirming = true;
+    try { return { busy: false, value: await fn() }; }
+    finally { shop.confirming = false; pump(shop).catch((err) => note(ctx, `✗ ${err.message}`, true)); }
+  },
+};
+
 return { newShop, shopOf, laneState, workerLane, lanesOf, runningTasks, queuedTasks, visibleWorker,
   toShop, workNote, workerHold, PARALLEL_WORKERS, recoverWorkerOwner, leftovers, pump, dropTask, stopWorker,
   AUTO_DEV_CYCLES, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, summaryInstruction,
   summaryOutcome, summarySteps, summaryHasNextStep, checkSummary, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
+  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevFailure, autoDevMerge, decide, workNotice,
   retryWork, BRAINSTORM_NO_WORK, sendWorkbenchInstruction, queueWork,
-  hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop };
+  hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop, boardsWorkshop };
 }

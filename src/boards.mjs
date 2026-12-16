@@ -6,16 +6,28 @@ import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync
 import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 
+// Boards' own room-wide state, shared by every context open in the folder (by reference, so it
+// survives Reload): the boards closing (Close waiting or writing), rollbacks requested, each board's
+// worker task records (Work in flight), and the count of contexts opened beside. `seed` adopts a
+// room's earlier state (ui.mjs passes what older code kept in the workshop).
+export function newBoardsRoom(seed = {}) {
+  return { closing: seed.closing ?? new Map(), rollbacks: seed.rollbacks ?? new Map(), work: seed.work ?? new Map(), contexts: seed.contexts ?? 0 };
+}
+
 export function createBoards({
   boardKinds, checkpointsStore, workerFacts, queueModule = defaultQueue,
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule, siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
-  toScreen, showHeader, runRound, refreshWorker, laneOf, workerHold,
-  plural, shopOf, laneState, lanesOf, runningTasks, queuedTasks,
-  workNote, queueWork, pump, autoDevInput, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
-  recoverWorkerOwner, startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
+  toScreen, showHeader, runRound, refreshWorker, laneOf, boardsWorkshop,
+  plural, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
+  startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
   broadcastSchedule, persistFollowUpGrant = null, pageOf, modelLabel, currentSettings, saveClosed,
 }) {
+// This folder's Boards state (see newBoardsRoom): the context's own, a sibling's, or a new one.
+function boardsRoomOf(ctx) {
+  return ctx.boardsRoom ??= siblings(ctx).find((c) => c !== ctx && c.boardsRoom)?.boardsRoom ?? newBoardsRoom();
+}
+const isClosing = (ctx, name) => boardsRoomOf(ctx).closing.has(name);
 const SECTIONS = ['archive', 'deferred'];
 const DATED = /^\d{4}-\d{2}-\d{2}-/;
 
@@ -444,7 +456,7 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
   const parent = join(ctx.cwd, 'discussions');
   const d = boardRef(parent, ref ?? '');
   if (!d) return note(ctx, `✗ No board "${ref}" in ${parent}.`, true), null;
-  if (shopOf(ctx).closing?.has(d.name)) return note(ctx, `✗ ${d.name} is closing.`, true), null;
+  if (isClosing(ctx, d.name)) return note(ctx, `✗ ${d.name} is closing.`, true), null;
   const target = to === 'active' ? null : to;
   if (to !== 'active' && !SECTIONS.includes(to)) return note(ctx, '✗ Move it to active, archive or deferred.', true), null;
   if (d.section === target) return { name: d.name }; // already there
@@ -454,12 +466,11 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
   const closedCheck = canMoveBoard({ kind, to, closed, current: false, open: false });
   if (!closedCheck.allowed && closedCheck.code === 'not-closed')
     return note(ctx, `✗ ${d.name} must be closed before it can be moved to ${target}/.`, true), null;
-  await recoverWorkerOwner(ctx);
+  await boardsWorkshop.recoverWorkerOwner(ctx);
   const currentCheck = canMoveBoard({ kind, to, closed, current: ctx.board?.dir === from, open: false });
   if (!currentCheck.allowed && currentCheck.code === 'current')
     return note(ctx, `✗ ${d.name} is the board in use in this room: it can't move now.`, true), null;
-  const shop = shopOf(ctx);
-  if (target === 'archive' && shop.rollbacks?.has(d.name) && !rollbackConfirmed)
+  if (target === 'archive' && boardsRoomOf(ctx).rollbacks.has(d.name) && !rollbackConfirmed)
     return note(ctx, '✗ Review the rollback report and use its explicit archive confirmation; the sprint has not been archived.', true), null;
   if (target === 'deferred') {
     let unmerged;
@@ -470,11 +481,11 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
       return note(ctx, `✗ ${d.name} can't be deferred: commits on ${branch} are not merged into main: ${commits.join(', ')}.`, true), null;
     }
   }
-  if (shop.writing?.has(from)) return note(ctx, `✗ A worker task is still writing to ${d.name}; try again when it finishes.`, true), null;
+  if (boardsWorkshop.isWriting(ctx, from)) return note(ctx, `✗ A worker task is still writing to ${d.name}; try again when it finishes.`, true), null;
   // Open in another context of this folder: it can move between its rounds, unless it holds worker edits.
   const open = siblings(ctx).find((c) => c !== ctx && c.board?.dir === from);
-  if (open && workerHold(open)) return note(ctx, `✗ ${d.name} can't move: ${workerHold(open)}.`, true), null;
-  if (!open && lanesOf(shop).some((l) => l.blockedBy?.label === d.name)) return note(ctx, `✗ ${d.name} can't move: its worker edits are unresolved.`, true), null;
+  if (open && boardsWorkshop.workerHold(open)) return note(ctx, `✗ ${d.name} can't move: ${boardsWorkshop.workerHold(open)}.`, true), null;
+  if (!open && boardsWorkshop.isHeldBy(ctx, d.name)) return note(ctx, `✗ ${d.name} can't move: its worker edits are unresolved.`, true), null;
   if (open?.busy) return note(ctx, `✗ ${d.name} is in the middle of a round; try again when it ends.`, true), null;
   const dest = join(parent, target ?? '', d.name);
   if (existsSync(dest)) return note(ctx, `✗ There is already a sprint ${d.name} in ${target ?? 'discussions'}/.`, true), null;
@@ -571,34 +582,33 @@ async function requestRollback(ctx, ref) {
   }
   if (origin.stopped || origin.screen.workerInfo?.disabled)
     return note(ctx, '✗ This sprint\'s worker must be enabled before requesting rollback.', true);
-  const shop = shopOf(origin), rollbacks = shop.rollbacks ??= new Map();
+  const rollbacks = boardsRoomOf(origin).rollbacks;
   if (['queued', 'running'].includes(rollbacks.get(d.name)?.status)) return note(ctx, 'Rollback is already queued or running.');
-  autoDevInput(origin, 'you requested archive with rollback');
+  boardsWorkshop.autoDevInput(origin, 'you requested archive with rollback');
   const task = rollbackTask(d.name);
   const rollback = { name: d.name, task, status: 'queued', report: null, commit: null };
   rollbacks.set(d.name, rollback);
-  const err = queueWork(origin, task, null, rollback);
+  const err = boardsWorkshop.queueWork(origin, task, null, rollback);
   if (typeof err === 'string') { rollbacks.delete(d.name); showHeader(origin); return; }
   showHeader(origin);
   note(ctx, `Rollback queued for [${d.name}]. Review its Worker report before confirming archive.`);
 }
 async function confirmRollbackArchive(ctx, ref) {
-  const shop = shopOf(ctx);
+  const rollbacks = boardsRoomOf(ctx).rollbacks;
   const d = boardRef(join(ctx.cwd, 'discussions'), ref);
-  const rollback = d && shop.rollbacks?.get(d.name);
+  const rollback = d && rollbacks.get(d.name);
   if (!rollback || rollback.status !== 'ready') return note(ctx, '✗ No successful rollback report awaiting archive confirmation.', true);
-  const lane = laneState(shop, d.name); // its own lane, where its rollback ran
-  if (lane.running || lane.tasks.length || lane.pumping || shop.confirming)
-    return note(ctx, '✗ Wait for this sprint\'s worker queue to be idle before confirming archive.', true);
-  shop.confirming = true;
-  try {
+  // Its own lane, where its rollback ran, must be idle; no task starts while it is confirmed.
+  const { busy, value } = await boardsWorkshop.withPumpPaused(ctx, d.name, async () => {
     if (!await workerFacts.laneUnchangedAtCommit(ctx, d.name, rollback.commit))
       return note(ctx, '✗ The worker state changed since the rollback report. Resolve it and request a fresh rollback report before archiving.', true);
     if (await moveBoard(ctx, ref, 'archive', { rollbackConfirmed: true })) {
-      shop.rollbacks.delete(d.name);
+      rollbacks.delete(d.name);
       showHeader(ctx);
     }
-  } finally { shop.confirming = false; pump(shop).catch((err) => note(ctx, `✗ ${err.message}`, true)); }
+  });
+  if (busy) return note(ctx, '✗ Wait for this sprint\'s worker queue to be idle before confirming archive.', true);
+  return value;
 }
 
 async function rollbackReport(ctx, rollback, entry, left = null) {
@@ -851,10 +861,9 @@ function saveCheckpoint(ctx, { rethrow = false } = {}) {
     writeCheckpoint(ctx, keyOf(ctx), ctx.state.brainstorm ? { ...base, brainstorm: true, sessions: r.sessions, ...rest } : {
       ...base, ...(ctx.state.workbench && { workbench: true }), ...(ctx.state.research && { research: true }), ...(ctx.state.analysis && { analysis: true }), workerSpec: ctx.workerSpec,
       sessions: [...r.sessions, [worker, ctx.sessions.get(worker) ?? {}]], ...rest,
-      worker: shopOf(ctx).log.filter((m) => m.origin === originLabel(ctx)),
-      workerBriefed: ctx.workerBriefed ?? null, workerTree: ctx.workerTree ?? null,
-      workerLabel: ctx.workerLabel ?? null, workerHandoff: !!ctx.workerHandoff, workerSeat: ctx.workerSeat ??= randomBytes(6).toString('hex'),
-      work: workOf(shopOf(ctx), d.name),
+      worker: boardsWorkshop.workerLog(ctx, { origin: originLabel(ctx) }),
+      ...savedWorkerProgress(boardsWorkshop.workerProgress(ctx)),
+      work: workOf(ctx, d.name),
     });
     ctx.checkpointError = null;
   } catch (err) {
@@ -865,14 +874,14 @@ function saveCheckpoint(ctx, { rethrow = false } = {}) {
 }
 // ── Work in flight (part of each checkpoint) ──
 // The worker tasks a discussion queued, the one running, and those a stop or crash cut off, by
-// discussion name, in the folder's workshop (shop.work), so a task keeps its own discussion's
+// discussion name, in Boards' room-wide state (newBoardsRoom), so a task keeps its own discussion's
 // record even if its context moves on. Saved in that discussion's checkpoint at each change.
 // A task is recorded when queued, and as running in runWork's first step, before anything else.
 // Resume and Restart report what was interrupted or never started (reportWork).
-const workOf = (shop, name) => {
-  shop.work ??= new Map();
-  if (!shop.work.has(name)) shop.work.set(name, { queued: [], running: null, interrupted: [], notStarted: [] });
-  return shop.work.get(name);
+const workOf = (ctx, name) => {
+  const work = boardsRoomOf(ctx).work;
+  if (!work.has(name)) work.set(name, { queued: [], running: null, interrupted: [], notStarted: [] });
+  return work.get(name);
 };
 function cleanWork(w) {
   const list = (x) => (Array.isArray(x) ? x.filter((r) => r && typeof r.task === 'string') : []);
@@ -885,7 +894,7 @@ function cleanWork(w) {
 // small one, as Start fresh leaves: it starts from the handoff, and holds only this record.
 // Brainstorms have no name, so their tasks are never recorded.
 function persistWork(ctx, name, { strict = false } = {}) {
-  const shop = shopOf(ctx), w = workOf(shop, name);
+  const w = workOf(ctx, name);
   const owner = siblings(ctx).find((c) => isBoard(c, name) && c.lastRound && saveable(c));
   if (owner) return saveCheckpoint(owner, { rethrow: strict });
   try {
@@ -904,12 +913,11 @@ function persistWork(ctx, name, { strict = false } = {}) {
 // On Resume or Restart: a running task with no live run was interrupted; a queued one that is no
 // longer queued was never started.
 function restoreWork(ctx, name, saved) {
-  const shop = shopOf(ctx);
-  shop.work ??= new Map();
-  if (!shop.work.has(name)) shop.work.set(name, cleanWork(saved));
-  const w = shop.work.get(name);
-  if (w.running && !runningTasks(shop).some((t) => t.record?.id === w.running.id)) { w.interrupted.push(w.running); w.running = null; }
-  const live = (r) => queuedTasks(shop).some((t) => t.record?.id === r.id);
+  const work = boardsRoomOf(ctx).work;
+  if (!work.has(name)) work.set(name, cleanWork(saved));
+  const w = work.get(name);
+  if (w.running && boardsWorkshop.taskRecordState(ctx, w.running.id) !== 'running') { w.interrupted.push(w.running); w.running = null; }
+  const live = (r) => boardsWorkshop.taskRecordState(ctx, r.id) === 'queued';
   w.notStarted.push(...w.queued.filter((r) => !live(r)));
   w.queued = w.queued.filter(live);
   return w;
@@ -949,7 +957,7 @@ async function reportWork(ctx, name, saved) {
   for (const r of w.notStarted) lines.push(`Not started: [${name}] "${firstLine(r.task)}" was still queued when the room stopped. Nothing was re-sent; send it again if still wanted.`);
   w.notStarted = [];
   if (!lines.length) return;
-  for (const line of lines) workNote(ctx, `✗ ${line}`, true);
+  for (const line of lines) boardsWorkshop.workNote(ctx, `✗ ${line}`, true);
   const m = { speaker: 'agent-room', text: lines.join('\n\n') };
   ctx.state.transcript.push(m);
   log(ctx, `**${m.speaker}**\n\n${m.text}\n\n`);
@@ -1005,21 +1013,21 @@ async function loadCheckpoint(ctx, saved, name, brainstorm = false, directory = 
   const next = { ...ctx, agentSpecs: saved.agentSpecs, workerSpec, sessions, state };
   const loaded = await loadRoom(next, `?resume=${Date.now()}`);
   return () => {
-    const label = name, shop = shopOf(ctx);
+    const label = name;
     Object.assign(ctx, loaded, {
       board: { ...saved.discussion, dir }, agentSpecs: saved.agentSpecs, workerSpec,
       sessions, state, logPath, pendingLog: '', totals: saved.totals ?? {},
-      workerBriefed: saved.workerBriefed ?? null, workerTree: saved.workerTree ?? null,
-      workerLabel: saved.workerLabel ?? null, workerHandoff: !!saved.workerHandoff, workerSeat: saved.workerSeat ?? randomBytes(6).toString('hex'),
-      agentsStarted: true, autoDev: null, autoDevSent: [], workDispatchedLen: 0, workReady: false, freshSummary: null,
+      agentsStarted: true, freshSummary: null,
       lastRound: { sessions: saved.sessions.filter(([key]) => !String(key).startsWith('worker:')), state: saved.state, totals: saved.totals ?? {}, doc: saved.doc ?? null },
     });
-    const busy = leftWorker(ctx, saved.workerSeat); // its worker, still at work since it was left
-    if (busy) reattachWorker(ctx, busy);
+    boardsWorkshop.endBoardWork(ctx);
+    // Its worker's briefing, or its very worker, still at work since it was left.
+    boardsWorkshop.resumeBoardWorker(ctx, { briefed: saved.workerBriefed ?? null, tree: saved.workerTree ?? null,
+      label: saved.workerLabel ?? null, handoff: !!saved.workerHandoff, seat: saved.workerSeat ?? null });
     Object.assign(ctx.screen, { transcript: state.transcript, doc: saved.doc ?? null, thinking: null, status: null });
     // Its own part of the Worker tab, unless the tab (shared by the folder's discussions) still has it.
     const own = Array.isArray(saved.worker) ? saved.worker.filter((m) => m?.origin === label) : [];
-    if (own.length && !shop.log.some((m) => m.origin === label)) shop.log.push(...own.map((m) => ({ ...m, owner: label })));
+    boardsWorkshop.restoreWorkerLog(ctx, label, own);
     // What can be detected of a round cut off after the checkpoint: the transcript grew since.
     const size = logSize(ctx);
     if (typeof saved.logBytes === 'number' && size > saved.logBytes) {
@@ -1046,57 +1054,35 @@ async function leaveSession(ctx, why) {
 // ── A worker session per discussion ──
 // The worker session belongs to its discussion (or brainstorm). When that session ends in a
 // context (New discussion, Resume, Start fresh, New brainstorm, Close), the agent, its session and
-// its briefing go with it as its seat: the tasks already sent to it finish there, their reports go
-// to that discussion's transcript and checkpoint (saveLeftWorker), and nothing waits. The context
-// gets a new agent on a fresh session; Resume then puts the discussion's own back (reattachWorker).
-// The old session object is never changed (reset would change it under a running task).
+// its briefing go with it as its seat (Workshop's leaveBoardWorker): the tasks already sent to it
+// finish there, their reports go to that discussion's transcript and checkpoint (saveLeftWorker),
+// and nothing waits. The context gets a new agent on a fresh session; Resume then puts the
+// discussion's own back (Workshop's resumeBoardWorker).
 function detachWorker(ctx) {
-  const old = ctx.worker;
-  if (!old) return;
-  const key = `worker:${parseSpec(ctx.workerSpec ?? 'claude:Worker', true).name}`;
-  old.seat = { id: ctx.workerSeat ?? null, key, session: ctx.sessions?.get(key) ?? null, origin: originLabel(ctx),
-    board: ctx.board ?? null, logPath: ctx.logPath ?? null, brainstorm: !!ctx.state.brainstorm, workbench: !!ctx.state.workbench,
-    briefed: ctx.workerBriefed ?? null, tree: ctx.workerTree ?? null, label: ctx.workerLabel ?? null, handoff: !!ctx.workerHandoff };
-  const session = {};
-  ctx.sessions?.set(key, session);
-  ctx.worker = ctx.makeWorker ? ctx.makeWorker(session) : { ...old, seat: undefined };
-  ctx.workerBriefed = ctx.workerTree = ctx.workerLabel = null;
-  ctx.workerHandoff = false;
-  ctx.workerSeat = randomBytes(6).toString('hex');
+  boardsWorkshop.leaveBoardWorker(ctx, { key: `worker:${parseSpec(ctx.workerSpec ?? 'claude:Worker', true).name}`,
+    origin: originLabel(ctx), board: ctx.board ?? null, logPath: ctx.logPath ?? null,
+    brainstorm: !!ctx.state.brainstorm, workbench: !!ctx.state.workbench });
 }
-// A left discussion's worker, still busy with its tasks, whose checkpoint names its seat.
-function leftWorker(ctx, id) {
-  if (!id) return null;
-  const shop = shopOf(ctx);
-  return [...runningTasks(shop), ...queuedTasks(shop)].map((t) => t.worker).find((w) => w?.seat?.id === id) ?? null;
-}
-// Resume of a discussion whose worker is still busy there: the same agent and session come back
-// (and the briefing it has since), rather than a copy of the session from the checkpoint.
-function reattachWorker(ctx, worker) {
-  const s = worker.seat;
-  delete worker.seat;
-  ctx.worker = worker;
-  ctx.sessions?.set(s.key, s.session ?? {});
-  Object.assign(ctx, { workerBriefed: s.briefed, workerTree: s.tree, workerLabel: s.label, workerHandoff: s.handoff, workerSeat: s.id });
-}
+// The worker fields a checkpoint keeps, from Workshop's workerProgress.
+const savedWorkerProgress = (p) => ({ workerBriefed: p.briefed, workerTree: p.tree, workerLabel: p.label, workerHandoff: p.handoff, workerSeat: p.seat });
 // A task of a discussion left meanwhile has ended: its worker session, briefing, Worker-tab entries
 // and task records go into that discussion's checkpoint, only if it is still the checkpoint of that
-// session (not one Start fresh replaced, nor a later session's).
-function saveLeftWorker(ctx, worker, usages = []) {
-  const s = worker.seat, d = s.board;
+// session (not one Start fresh replaced, nor a later session's). `s`: a copy of its worker's seat.
+function saveLeftWorker(ctx, s, workerName, usages = []) {
+  const d = s.board;
   if (!d || s.brainstorm || !s.id) return;
   const saved = readCheckpoint(ctx, d.name);
   if (!saved || saved.invalid || saved.fresh || saved.workerSeat !== s.id) return;
-  const shop = shopOf(ctx), kept = Array.isArray(saved.worker) ? saved.worker : [];
+  const kept = Array.isArray(saved.worker) ? saved.worker : [];
   const known = new Set(kept.map((m) => JSON.stringify(m)));
   const list = Array.isArray(usages) ? usages : (usages ? [usages] : []);
   try {
     writeCheckpoint(ctx, d.name, { ...saved,
       sessions: [...(saved.sessions ?? []).filter(([k]) => k !== s.key), [s.key, s.session ?? {}]],
       workerBriefed: s.briefed, workerTree: s.tree, workerLabel: s.label, workerHandoff: s.handoff,
-      ...(list.length && { totals: { ...(saved.totals ?? {}), [worker.name]: list.reduce((tot, u) => ctx.usage.addUsage(tot, u), saved.totals?.[worker.name]) } }),
-      worker: [...kept, ...shop.log.filter((m) => m.origin === s.origin && !known.has(JSON.stringify(m)))],
-      work: workOf(shop, d.name) });
+      ...(list.length && { totals: { ...(saved.totals ?? {}), [workerName]: list.reduce((tot, u) => ctx.usage.addUsage(tot, u), saved.totals?.[workerName]) } }),
+      worker: [...kept, ...boardsWorkshop.workerLog(ctx, { origin: s.origin }).filter((m) => !known.has(JSON.stringify(m)))],
+      work: workOf(ctx, d.name) });
   } catch (err) { note(ctx, `✗ Couldn't save ${d.name}'s worker session in its checkpoint: ${err.message}`, true); }
 }
 
@@ -1132,7 +1118,7 @@ function peekBoard(ctx, ref) {
   }
   const d = boardRef(parent, ref);
   if (!d) return note(ctx, `✗ No board "${ref}" in ${parent}.`, true);
-  if (shopOf(ctx).closing?.has(d.name)) return note(ctx, `✗ ${d.name} is closing.`, true);
+  if (isClosing(ctx, d.name)) return note(ctx, `✗ ${d.name} is closing.`, true);
   if (!closedBoards(ctx).includes(d.name)) return note(ctx, `✗ ${d.name} is not closed. Peek is for closed boards: the open ones are already on screen.`, true);
   const saved = readCheckpoint(ctx, d.name);
   const transcript = Array.isArray(saved?.state?.transcript) ? saved.state.transcript : [];
@@ -1153,7 +1139,7 @@ function peekBoard(ctx, ref) {
   const peekWorker = hasWorker ? (() => {
     const kept = Array.isArray(saved?.worker) ? saved.worker : [];
     const known = new Set(kept.map((m) => JSON.stringify(m)));
-    const extra = shopOf(ctx).log.filter((m) => m.origin === d.name && !known.has(JSON.stringify(m)));
+    const extra = boardsWorkshop.workerLog(ctx, { origin: d.name }).filter((m) => !known.has(JSON.stringify(m)));
     return [...kept, ...extra];
   })() : null;
   ctx.screen.peek = { name: d.name, ref: refKey, path, kind, title: saved?.discussion?.title ?? d.name,
@@ -1175,7 +1161,7 @@ async function resumeBoard(ctx, ref, { loadRoom = load } = {}) {
   // A discussion is a folder named <date>-<title>; other folders there are the room's own material.
   const d = boardRef(parent, ref);
   if (!d) return note(ctx, `✗ No sprint "${ref}" in ${parent} (sprints are folders named <date>-<title>).`, true);
-  if (shopOf(ctx).closing?.has(d.name)) return note(ctx, `✗ ${d.name} is closing.`, true);
+  if (isClosing(ctx, d.name)) return note(ctx, `✗ ${d.name} is closing.`, true);
   const open = siblings(ctx).find((c) => c !== ctx && isBoard(c, d.name));
   if (open) return goto(ctx, open);
   if (isBoard(ctx, d.name)) return note(ctx, `${d.name} is the board in use here.`);
@@ -1203,17 +1189,14 @@ async function resumeBoard(ctx, ref, { loadRoom = load } = {}) {
       ...(isRes && { research: true }),
       ...(isAn && { analysis: true }),
       ...(saved?.fromResearch && { fromResearch: true, summary: checkpointSummary(saved) }),
-      fresh: true, fromClosed: true, agentSpecs: next.agentSpecs, workerSpec: next.workerSpec, work: saved?.work ?? workOf(shopOf(ctx), name) };
+      fresh: true, fromClosed: true, agentSpecs: next.agentSpecs, workerSpec: next.workerSpec, work: saved?.work ?? workOf(ctx, name) };
     writeCheckpoint(ctx, name, freshSaved);
     setClosed(ctx, name, false);
     Object.assign(ctx, loaded, { state, sessions, agentSpecs: next.agentSpecs, workerSpec: next.workerSpec,
-      freshSummary: null, lastRound: null, agentsStarted: false, workerBriefed: null, workerTree: null,
-      workerLabel: null, workerHandoff: false, workerSeat: randomBytes(6).toString('hex') });
+      freshSummary: null, lastRound: null, agentsStarted: false });
+    boardsWorkshop.startWorkerFresh(ctx);
     ctx.screen.transcript = state.transcript;
-    if (isWb && savedWorker.length) {
-      const shop = shopOf(ctx);
-      if (!shop.log.some((m) => m.origin === name)) shop.log.push(...savedWorker.map((m) => ({ ...m, owner: name })));
-    }
+    if (isWb) boardsWorkshop.restoreWorkerLog(ctx, name, savedWorker);
     switchTo(ctx, { name, dir, title: freshSaved.discussion.title, continued: true, ...(freshSaved.fromResearch && { fromResearch: true }) });
     ctx.freshSummary = checkpointSummary(freshSaved);
     ctx.closedBriefing = !isWb;
@@ -1240,10 +1223,7 @@ async function resumeBoard(ctx, ref, { loadRoom = load } = {}) {
   if (isWb) {
     ctx.state.workbench = true;
     const savedWorker = Array.isArray(saved?.worker) ? saved.worker : [];
-    if (savedWorker.length) {
-      const shop = shopOf(ctx);
-      if (!shop.log.some((m) => m.origin === name)) shop.log.push(...savedWorker.map((m) => ({ ...m, owner: name })));
-    }
+    boardsWorkshop.restoreWorkerLog(ctx, name, savedWorker);
   }
   if (isRes) ctx.state.research = true;
   if (isAn) ctx.state.analysis = true;
@@ -1315,7 +1295,7 @@ async function startFresh(ctx, ref) {
   if (ref.startsWith(`${BRAINSTORMS}/`)) return freshBrainstorm(ctx, ref);
   const d = boardRef(parent, ref);
   if (!d) return note(ctx, `✗ No sprint "${ref}" in ${parent} (sprints are folders named <date>-<title>).`, true);
-  if (shopOf(ctx).closing?.has(d.name)) return note(ctx, `✗ ${d.name} is closing.`, true);
+  if (isClosing(ctx, d.name)) return note(ctx, `✗ ${d.name} is closing.`, true);
   const open = siblings(ctx).find((c) => c !== ctx && isBoard(c, d.name));
   if (open) { open.say?.(`/fresh ${d.name}`); return goto(ctx, open); } // it starts afresh there
   if (multi(ctx) && !fresh(ctx) && !isBoard(ctx, d.name)) return besideWith(ctx, (next) => startFresh(next, ref));
@@ -1331,7 +1311,7 @@ async function startFresh(ctx, ref) {
   await leaveSession(ctx, `starting the ${isRes ? 'research board' : isAn ? 'analysis board' : 'sprint'} ${name} afresh`); // saves its checkpoint first
   const summary = checkpointSummary(readCheckpoint(ctx, name));
   writeCheckpoint(ctx, name, { version: 1, root: realpathSync(ctx.cwd), at: new Date().toISOString(),
-    discussion: { name, title: name }, ...(isRes && { research: true }), ...(isAn && { analysis: true }), fresh: true, summary, work: workOf(shopOf(ctx), name) });
+    discussion: { name, title: name }, ...(isRes && { research: true }), ...(isAn && { analysis: true }), fresh: true, summary, work: workOf(ctx, name) });
   if (isRes) ctx.state.research = true;
   if (isAn) ctx.state.analysis = true;
   if (isNoWorker || wasNoWorker) await defaultsForNew(ctx, { reloadAgents: true });
@@ -1492,12 +1472,8 @@ async function convertBrainstormToNoWorker(ctx, ref, target) {
       lastRound: null,
       freshSummary: summary,
       agentsStarted: false,
-      retryFailure: null,
-      autoDev: null,
-      autoDevSent: [],
-      workDispatchedLen: 0,
-      workReady: false,
     });
+    boardsWorkshop.endBoardWork(open);
     open.screen.transcript = nextState.transcript;
     Object.assign(open.screen, { doc: null, thinking: null, status: null, peek: null });
     wire(open);
@@ -1581,7 +1557,8 @@ async function convertResearchTo(ctx, ref, target) {
     for (const agent of open.room.agents) agent.reset?.();
     detachWorker(open);
     Object.assign(open, loaded, { state, sessions, agentSpecs, workerSpec, logPath: null, pendingLog: '', lastRound: null,
-      freshSummary: summary, agentsStarted: false, retryFailure: null, autoDev: null, autoDevSent: [], workDispatchedLen: 0, workReady: false });
+      freshSummary: summary, agentsStarted: false });
+    boardsWorkshop.endBoardWork(open);
     open.screen.transcript = state.transcript;
     Object.assign(open.screen, { doc: null, thinking: null, status: null, peek: null });
     wire(open);
@@ -1709,23 +1686,21 @@ async function deleteResearch(ctx, ref) {
   if (!noWorker && !d.section) {
     return note(ctx, `✗ ${d.name} is active: archive or defer it before deleting it. Nothing was deleted.`, true);
   }
-  const shop = shopOf(ctx);
+  const rollbacks = boardsRoomOf(ctx).rollbacks;
   const refusal = () => {
     if (!existsSync(dir)) return `✗ No board "${ref}" in ${parent}.`;
-    if (shop.closing?.has(d.name)) return `✗ ${d.name} is closing.`;
+    if (isClosing(ctx, d.name)) return `✗ ${d.name} is closing.`;
     if (!closedBoards(ctx).includes(d.name) || siblings(ctx).some((c) => !c.stopped && isBoard(c, d.name))) {
       return `✗ ${d.name} is open: close it before deleting it. Nothing was deleted.`;
     }
     const queueBlock = queueDeleteRefusal(ctx.cwd, dir, d.name);
     if (queueBlock) return queueBlock;
     if (!noWorker) {
-      const rollback = shop.rollbacks?.get(d.name);
+      const rollback = rollbacks.get(d.name);
       if (rollback && ['queued', 'running'].includes(rollback.status)) {
         return `✗ ${d.name} has a rollback ${rollback.status}: wait for it to finish before deleting it. Nothing was deleted.`;
       }
-      const hasWorkerTask = [...runningTasks(shop), ...queuedTasks(shop)]
-        .some((t) => t.owner === d.name || t.lane === d.name || t.workName === d.name);
-      if (hasWorkerTask) {
+      if (boardsWorkshop.hasBoardTask(ctx, d.name)) {
         return `✗ ${d.name} has a worker task running or queued: wait for it to finish before deleting it. Nothing was deleted.`;
       }
     }
@@ -1752,7 +1727,7 @@ async function deleteResearch(ctx, ref) {
   try { unlinkSync(checkpointFile(ctx, d.name)); } catch (err) { if (err.code !== 'ENOENT') note(ctx, `✗ Couldn't remove ${d.name}'s checkpoint: ${err.message}`, true); }
   setClosed(ctx, d.name, false);
   clearMerged(ctx, d.name);
-  shop.rollbacks?.delete(d.name);
+  rollbacks.delete(d.name);
   checkpointsStore.clearCheckpointListCache();
   for (const c of siblings(ctx)) {
     if (!c.screen) continue;
@@ -1797,11 +1772,7 @@ function endSession(ctx, why, onReset = null) {
   state.research = false;
   state.analysis = false;
   delete state.researchKind;
-  ctx.retryFailure = null;
-  ctx.autoDev = null; // Resume, Start fresh, New discussion and New brainstorm end an auto dev run
-  ctx.autoDevSent = [];
-  ctx.workDispatchedLen = 0;
-  ctx.workReady = false;
+  boardsWorkshop.endBoardWork(ctx); // Resume, Start fresh, New discussion and New brainstorm end an auto dev run
   Object.assign(screen, { doc: null, thinking: null, status: null, peek: null });
   ctx.logPath = null;
   ctx.pendingLog = '';
@@ -1817,7 +1788,7 @@ function switchTo(ctx, next) {
   if (was && was.dir !== next?.dir) ctx.previous = { name: was.name, title: was.title };
   if (next && ctx.previous?.name === next.name) ctx.previous = null; // went back to it
   ctx.board = next;
-  ctx.screen.working = runningTasks(shopOf(ctx)).find((t) => t.owner === ownerOf(ctx))?.worker.name ?? null;
+  ctx.screen.working = boardsWorkshop.runningWorkerName(ctx, ownerOf(ctx));
   showHeader(ctx);
   toScreen(ctx, ctx.docs.resetEvent(ctx.screen)); // open pages start over with the empty chat
 }
@@ -1914,9 +1885,9 @@ async function newAnalysis(ctx) {
 // Sends this context's pages to another one (the window switches discussion).
 const goto = (ctx, target) => toScreen(ctx, { type: 'goto', url: pageOf(target) });
 async function openBeside(ctx) {
-  const shop = shopOf(ctx);
+  const room = boardsRoomOf(ctx);
   let tag;
-  do tag = `d${++shop.contexts}`; while (ctx.hub.rooms.has(`${baseKey(ctx)}#${tag}`));
+  do tag = `d${++room.contexts}`; while (ctx.hub.rooms.has(`${baseKey(ctx)}#${tag}`));
   const launch = roomDefaults(ctx);
   const { ctx: next } = await ctx.hub.addRoom(ctx.cwd, { agents: launch.agents, worker: launch.worker, context: tag });
   next.creationOrigin = ctx;
@@ -1940,7 +1911,7 @@ async function openBoardInNewContext(ctx, ref) {
     const parent = join(ctx.cwd, 'discussions');
     const d = boardRef(parent, inner);
     if (!d) throw Object.assign(new Error(`No board "${ref}" in ${parent}.`), { status: 404 });
-    if (shopOf(ctx).closing?.has(d.name)) throw Object.assign(new Error(`${d.name} is closing.`), { status: 409 });
+    if (isClosing(ctx, d.name)) throw Object.assign(new Error(`${d.name} is closing.`), { status: 409 });
     resumeArg = inner;
     targetName = d.name;
     isBrain = false;
@@ -2026,7 +1997,7 @@ async function newAnalysisBeside(ctx) {
 // one open ends its session instead, leaving an empty room, as New discussion does in the terminal.
 async function closeBoard(ctx) {
   if (!ctx.state.brainstorm && ctx.board) return closeNamedBoard(ctx, ctx.board.name);
-  const hold = workerHold(ctx);
+  const hold = boardsWorkshop.workerHold(ctx);
   if (hold) return note(ctx, `✗ This can't be closed yet: ${hold}.`, true);
   const others = siblings(ctx).filter((c) => c !== ctx);
   const roomType = readRoomType(ctx.cwd);
@@ -2058,7 +2029,7 @@ function cancelCreation(ctx) {
 }
 
 function cancelClose(ctx, name) {
-  const c = shopOf(ctx).closing?.get(name);
+  const c = boardsRoomOf(ctx).closing.get(name);
   if (!c?.waiting) return false;
   c.cancelled = true;
   c.wake?.();
@@ -2070,7 +2041,8 @@ async function closingContext(ctx, d) {
   const dir = join(ctx.cwd, 'discussions', d.section ?? '', d.name);
   const state = { transcript: [], seen: new Map(), ...(isWorkbenchDir(dir) && { workbench: true }), ...(isResearchDir(dir) && { research: true }), ...(!isResearchDir(dir) && isAnalysisDir(dir) && { analysis: true }) };
   const shadow = { ...ctx, state, board: null, sessions: new Map(), programs: { running: new Set(), stopping: false },
-    screen: { clients: new Set(), transcript: state.transcript, worker: shopOf(ctx).log }, lastRound: null, logPath: null, checkpointError: null };
+    screen: { clients: new Set(), transcript: state.transcript, worker: [] }, lastRound: null, logPath: null, checkpointError: null };
+  boardsWorkshop.shareWorkerTab(shadow);
   const saved = readCheckpoint(ctx, d.name);
   if (saved && !saved.fresh) {
     const apply = await loadCheckpoint(shadow, saved, d.name, false, dir);
@@ -2093,16 +2065,14 @@ async function pendingWorkLine(ctx, name) {
 async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, skipPush = false } = {}) {
   const d = boardRef(join(ctx.cwd, 'discussions'), name);
   if (!d) { const msg = `No board "${name}".`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
-  const shop = shopOf(ctx), closing = shop.closing ??= new Map();
+  const closing = boardsRoomOf(ctx).closing;
   if (closing.has(d.name)) { const msg = `${d.name} is already closing.`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
   if (closedBoards(ctx).includes(d.name)) { const msg = `${d.name} is already closed.`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
   const opened = siblings(ctx).find((c) => !c.stopped && isBoard(c, d.name));
-  const blockedQueued = () => lanesOf(shop).flatMap((l) =>
-    l.blockedBy ? l.tasks.filter((t) => t.owner === d.name && l.blockedBy.owner !== t.owner) : []);
   const checkBlocked = () => {
-    const blocked = blockedQueued();
+    const blocked = boardsWorkshop.queuedBehindHold(ctx, d.name);
     if (!blocked.length) return;
-    const names = blocked.map((t) => `"${firstLine(t.text)}"`).join(', ');
+    const names = blocked.map((text) => `"${firstLine(text)}"`).join(', ');
     throw new Error(`${blocked.length} worker ${blocked.length === 1 ? 'task is' : 'tasks are'} queued behind unresolved edits: remove them from the queue first (${names}).`);
   };
   const c = { waiting: true, cancelled: false, wake: null };
@@ -2110,12 +2080,11 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, s
   showHeader(ctx);
   try {
     checkBlocked();
-    const tasks = [...runningTasks(shop), ...queuedTasks(shop)].filter((t) => t.owner === d.name && t.finished);
-    let finished = !tasks.length;
-    Promise.all(tasks.map((t) => t.finished)).then(() => { finished = true; c.wake?.(); });
-    const pending = () => [...runningTasks(shop), ...queuedTasks(shop)].some((t) => t.owner === d.name);
+    let finished = !boardsWorkshop.hasOwnerTask(ctx, d.name);
+    boardsWorkshop.ownerTasksFinished(ctx, d.name).then(() => { finished = true; c.wake?.(); });
+    const pending = () => boardsWorkshop.hasOwnerTask(ctx, d.name);
     while ((!finished || pending()) && !c.cancelled) {
-      if (!runningTasks(shop).some((t) => t.owner === d.name)) checkBlocked();
+      if (!boardsWorkshop.hasOwnerTask(ctx, d.name, { running: true })) checkBlocked();
       await new Promise((resolve) => { c.wake = resolve; setTimeout(resolve, 100); });
     }
     c.wake = null;
@@ -2125,13 +2094,13 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, s
     showHeader(ctx);
     const target = opened ?? await closingContext(ctx, d);
     const workbench = !!target.state?.workbench || isWorkbenchDir(target.board?.dir);
-    if (runningTasks(shop).some((t) => (t.owner ?? ownerOf(t.origin)) === ownerOf(target))) {
+    if (boardsWorkshop.hasOwnerTask(ctx, ownerOf(target), { running: true })) {
       throw new Error('This can\'t be closed yet: a worker task from it is running.');
     }
     if (target.checkpointError) throw new Error(`The latest checkpoint could not be saved: ${target.checkpointError}`);
     let writer = null, statement = null;
     if (!workbench) {
-      const reports = shop.log.filter((m) => m.owner === d.name && m.speaker).map((m) => `${m.speaker}: ${m.html ?? m.text ?? ''}`).join('\n\n');
+      const reports = boardsWorkshop.workerLog(ctx, { owner: d.name }).filter((m) => m.speaker).map((m) => `${m.speaker}: ${m.html ?? m.text ?? ''}`).join('\n\n');
       // Written by the worker's provider and model as set for this discussion, not by its discussion
       // agents (`closingAgent`: a stand-in for tests).
       if (!target.closingStatement) throw new Error('No agent is available to write the closing statement: Reload or Restart, then close again.');
@@ -2170,7 +2139,7 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, s
       if (checkpoint) {
         const keptWorker = Array.isArray(checkpoint.worker) ? checkpoint.worker : [];
         const knownWorker = new Set(keptWorker.map((m) => JSON.stringify(m)));
-        const mergedWorker = [...keptWorker, ...shop.log.filter((m) => m.origin === d.name && !knownWorker.has(JSON.stringify(m)))];
+        const mergedWorker = [...keptWorker, ...boardsWorkshop.workerLog(ctx, { origin: d.name }).filter((m) => !knownWorker.has(JSON.stringify(m)))];
         writeCheckpoint(ctx, d.name, {
           ...checkpoint,
           ...(workbench && { workbench: true }),
@@ -2210,7 +2179,7 @@ async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, s
     if (opened) {
       target.lastRound = null;
       const others = siblings(target).filter((x) => x !== target);
-      const foreignWork = [...runningTasks(shop), ...queuedTasks(shop)].some((t) => t.origin === target && t.owner !== d.name);
+      const foreignWork = boardsWorkshop.hasTaskFromOther(ctx, target, d.name);
       if (others.length && multi(target) && !target.replicaOwner && !foreignWork) closeContext(target, others[0]);
       else {
         if (others.length && multi(target)) goto(target, others[0]);
@@ -2296,7 +2265,6 @@ function inspectResearchBoard(ctx, boardName) {
 }
 
 async function runScheduledResearchBoard(ctx, { board, title, prompt, researchKind, loadRoom = load, onBoardCreated, onFirstTurn, beforeLap }) {
-  const shop = shopOf(ctx);
   let runCtx = null;
   let createdBeside = false;
   try {
@@ -2320,8 +2288,9 @@ async function runScheduledResearchBoard(ctx, { board, title, prompt, researchKi
     } else {
       const state = { transcript: [], seen: new Map(), research: true }, sessions = new Map();
       runCtx = { ...ctx, state, sessions, board: null, programs: { running: new Set(), stopping: false },
-        screen: { clients: new Set(), transcript: state.transcript, worker: shop.log }, lastRound: null, logPath: null,
+        screen: { clients: new Set(), transcript: state.transcript, worker: [] }, lastRound: null, logPath: null,
         checkpointError: null, hub: null, noScreen: true };
+      boardsWorkshop.shareWorkerTab(runCtx);
       Object.assign(runCtx, await loadRoom(runCtx, `?sched=${Date.now()}`), { state, sessions, usage: ctx.usage });
       wire(runCtx);
       if (board) {
@@ -2500,15 +2469,7 @@ const laneActionsBoards = {
   countOtherActiveRounds: (ctx, name) => siblings(ctx).filter((c) => !c.stopped && c.board?.name !== name && !!c.screen?.thinking).length,
   clearWorkerSession(ctx, name) {
     const opened = siblings(ctx).find((c) => !c.stopped && isBoard(c, name));
-    if (opened) {
-      const wName = parseSpec(opened.workerSpec ?? 'claude', true).name;
-      const ws = opened.sessions?.get(`worker:${wName}`);
-      if (ws) for (const k of Object.keys(ws)) delete ws[k];
-      opened.workerBriefed = false;
-      opened.workerTree = null;
-      opened.workerLabel = null;
-      if (opened.workerDir) opened.workerDir.path = null;
-    }
+    if (opened) boardsWorkshop.forgetWorkerSession(opened, `worker:${parseSpec(opened.workerSpec ?? 'claude', true).name}`);
     const cp = readCheckpoint(ctx, name);
     if (cp && !cp.invalid && Array.isArray(cp.sessions)) {
       writeCheckpoint(ctx, name, { ...cp, sessions: cp.sessions.filter(([k]) => !String(k).startsWith('worker:')) });
@@ -2520,6 +2481,10 @@ const laneActionsBoards = {
   recordMerged: (ctx, name, entry) => recordMerged(ctx, name, entry),
   clearMerged: (ctx, name) => clearMerged(ctx, name),
 };
+
+// The header's view of Boards' room-wide state: each closing board's phase, and the rollbacks.
+const closingStates = (ctx) => Object.fromEntries([...boardsRoomOf(ctx).closing.entries()].map(([name, c]) => [name, c.waiting ? 'waiting' : 'writing']));
+const rollbackViews = (ctx) => [...boardsRoomOf(ctx).rollbacks.values()].map(({ name, status, report, commit }) => ({ name, status, report, commit }));
 
 // Narrow Workshop-facing port owned by Boards: returns plain board facts (never a live mutable
 // board object) for the summary -> queued-task handoff, runWork, and worker recovery.
@@ -2546,8 +2511,33 @@ const workshopBoards = {
       owner: ownerOf(ctx),
       label: originLabel(ctx),
       enabledAgents,
+      closing: !!name && isClosing(ctx, name),
     };
   },
+  isClosing: (ctx, name) => isClosing(ctx, name),
+  // The auto dev report loop: is `owner` (a task's board) still the board this context shows, so
+  // its report or failure goes into this conversation? And the report's round on that board.
+  showsBoard: (ctx, owner) => ownerOf(ctx) === owner,
+  // The board a context shows: its owner (Worker tab entries, tasks, holds) and its label (task
+  // and commit labels), and the folder's open contexts (handles Workshop treats as opaque).
+  boardOwner: (ctx) => ownerOf(ctx),
+  boardLabel: (ctx) => originLabel(ctx),
+  openContexts: (ctx) => siblings(ctx),
+  // Is the board this context shows closing (Close waiting or writing)?
+  boardClosing: (ctx) => !!(ctx.board && !ctx.state.brainstorm && isClosing(ctx, ctx.board.name)),
+  // A workbench's first instruction opens it (its folder, from `folder` when attachments were staged
+  // there, and transcript). Resolves to whether it opened.
+  openWorkbench: (ctx, text, folder) => openBoard(ctx, text, folder),
+  // Lane recovery: the open context of the board a worktree's owner record names (its label, or the
+  // brainstorm's id), or null.
+  recordOwnerContext: (ctx, { label, brainstormId }) => siblings(ctx).find((c) => !c.stopped && (label === 'brainstorm'
+    ? c.state.brainstorm && typeof brainstormId === 'string' && c.state.brainstormId === brainstormId : c.board?.name === label && existsSync(c.board.dir))) ?? null,
+  startReportRound: (ctx, text, { run = null } = {}) => runRound(text, ctx, { speaker: 'Worker report', run }),
+  // Board `name`'s worker task records (Work in flight), which Workshop updates, and saving them.
+  taskRecords: (ctx, name) => workOf(ctx, name),
+  saveTaskRecords: (ctx, name, opts) => persistWork(ctx, name, opts),
+  // The rollback requested for board `name` (its record, which the rollback task updates), or null.
+  rollbackOf: (ctx, name) => boardsRoomOf(ctx).rollbacks.get(name) ?? null,
   markStarted(ctx) {
     ctx.agentsStarted = true;
   },
@@ -2565,11 +2555,12 @@ const workshopBoards = {
   leftBehind: (ctx, label, record, opts) => leftBehind(ctx, label, record, opts),
   rollbackReport: (ctx, rollback, entry, seat) => rollbackReport(ctx, rollback, entry, seat),
   readMerged: (ctx, name) => readMerged(ctx, name),
-  saveWorkerProgress(ctx, { worker, detached, leftUsages }) {
+  // `left`: a copy of the seat of a worker its board left meanwhile (Workshop's leaveBoardWorker).
+  saveWorkerProgress(ctx, { detached, left, workerName, leftUsages }) {
     if (!detached) saveCheckpoint(ctx);
-    else if (worker?.seat) saveLeftWorker(ctx, worker, leftUsages);
+    else if (left) saveLeftWorker(ctx, left, workerName, leftUsages);
   },
 };
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews };
 }

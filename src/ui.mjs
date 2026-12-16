@@ -304,6 +304,16 @@ export async function load(ctx, v) {
   const screen = ctx.screen ?? { clients: new Set(), transcript: ctx.state.transcript, doc: null, thinking: null, worker: shop?.log ?? [], working: shop && runningTasks(shop).some((t) => t.origin === ctx) ? wName : null };
   const roomShop = shop ?? newShop(screen.worker);
   roomShop.launchDefaults ??= { agents: ctx.agentSpecs, worker: ctx.workerSpec };
+  // Boards' room-wide state (closing, rollbacks, task records, contexts opened beside), shared by the
+  // folder's contexts like the workshop. A room built by earlier code kept it in the workshop: its
+  // Maps are adopted by reference, so an operation of that code still running sees the same ones.
+  // The adopted Maps are put back on that workshop too, so a sibling of that code still running
+  // during the Reload shares them even if it had none yet (`contexts` is a number: copied, not shared).
+  let boardsRoom = ctx.boardsRoom ?? siblings(ctx).find((r) => r !== ctx && r.boardsRoom)?.boardsRoom;
+  if (!boardsRoom) {
+    boardsRoom = boardsModule.newBoardsRoom({ closing: shop?.closing, rollbacks: shop?.rollbacks, work: shop?.work, contexts: shop?.contexts });
+    if (shop) { shop.closing ??= boardsRoom.closing; shop.rollbacks ??= boardsRoom.rollbacks; shop.work ??= boardsRoom.work; }
+  }
   const usageLine = (agent) => usage.agentUsageLine({
     total: ctx.totals?.[agent.name],
     provider: agent.provider,
@@ -317,6 +327,7 @@ export async function load(ctx, v) {
   return { room: createRoom(agents, ctx.state, instr, usageLine), worker, docs, lanes, workshopModule, boardsModule, monitorModule, schedulerModule, queueModule, usage, replicate, totals: ctx.totals ?? {}, screen, findLeftovers, recordedPids,
     permissions: { read: readPermissionConfig, report: permissionReport },
     shop: roomShop,
+    boardsRoom,
     testPrompt,
     testCapabilities,
     // A new worker agent on `session` (detachWorker), as this load made ctx.worker.
@@ -506,11 +517,11 @@ function header(ctx) {
     transcript: ctx.logPath ? relative(ctx.cwd, ctx.logPath).split(sep).join('/') : null,
     checkpoints: checkpoints(ctx), // the saved discussions, for Explorer's Resume (see "Checkpoints")
     closedBoards: closed,
-    closingBoards: Object.fromEntries([...(shopOf(ctx).closing?.entries() ?? [])].map(([name, c]) => [name, c.waiting ? 'waiting' : 'writing'])),
+    closingBoards: closingStates(ctx),
     busyWorkers: [...new Set([...runningTasks(shopOf(ctx)), ...queuedTasks(shopOf(ctx))].map((t) => t.owner).filter(Boolean))],
     back: ctx.previous ?? null, // the discussion before the last switch, until the next one starts
     code: ctx.code ?? null, // the version this process runs (see codeInfo)
-    rollbacks: [...(shopOf(ctx).rollbacks?.values() ?? [])].map(({ name, status, report, commit }) => ({ name, status, report, commit })),
+    rollbacks: rollbackViews(ctx),
     multi: isMulti, open }); // the folder's open discussions (see openList)
 }
 // The Worker tab's stop buttons: while this discussion's worker runs an instruction (see stopWorker).
@@ -533,7 +544,7 @@ export function sessionView(ctx) {
 function boardStateView(ctx) {
   const waiting = waitingState(ctx);
   const hold = workerHold(ctx);
-  const closing = !!(ctx.shop && ctx.board && !ctx.state.brainstorm && ctx.shop.closing?.has(ctx.board.name));
+  const closing = !!(ctx.board && !ctx.state.brainstorm && isClosing(ctx, ctx.board.name));
   const working = isOngoing(ctx) || !!ctx.screen.working || !!ctx.screen.thinking || !!ctx.screen.busy;
   let state, reason;
   if (working) {
@@ -1156,11 +1167,7 @@ export async function handleLine(line, ctx, staged) {
   if (line === '/autodev') return startAutoDev(ctx);
   if (line === AUTO_DEV_REPORT) return autoDevReport(ctx);
   if (line === AUTO_DEV_MERGE) return autoDevMerge(ctx);
-  if (line === AUTO_DEV_FAILURE) {
-    const failure = ctx.workerFailures?.shift();
-    if (failure && failure.owner === ownerOf(ctx)) { ctx.state.transcript.push(failure.message); showHeader(ctx); }
-    return;
-  }
+  if (line === AUTO_DEV_FAILURE) return autoDevFailure(ctx);
   const rollback = /^\/rollback\s+(\S+)$/.exec(line);
   if (rollback) return requestRollback(ctx, rollback[1]);
   const archiveRollback = /^\/archive-rollback\s+(\S+)$/.exec(line);
@@ -1739,7 +1746,7 @@ async function setupReplica(ctx) {
       if (snapshot && board && lines[board]?.commit !== snapshot.commit) await R.publishCapture(r.s, { ...snapshot, board });
     }
   }
-  r.canSend = (name) => !isWorkbenchName(ctx, name) && !r.state.reopening?.has(name) && !shopOf(ctx).closing?.has(name) && closedBoards(ctx).includes(name);
+  r.canSend = (name) => !isWorkbenchName(ctx, name) && !r.state.reopening?.has(name) && !isClosing(ctx, name) && closedBoards(ctx).includes(name);
   r.changed = () => { for (const c of all()) pushReplica(c); };
   r.onReceived = (p) => { for (const c of all()) note(c, `Received ${p.node}'s ${p.kind} ${p.round} of "${p.title}".`); r.changed(); };
   r.onSent = (x) => { if (x.late) R.lineRound(r.s, x.acked).then((n) => note(ctx, `Round ${n} sent to ${x.peer} ✓`), () => {}); };
@@ -1887,15 +1894,12 @@ const boards = boardsModule.createBoards({
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule: (...args) => readSchedule(...args), siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
   toScreen, showHeader, runRound, refreshWorker: (...args) => refreshWorker(...args),
-  laneOf: (...args) => laneOf(...args), workerHold: (...args) => workerHold(...args),
-  plural, shopOf: (...args) => shopOf(...args),
-  laneState: (...args) => laneState(...args), lanesOf: (...args) => lanesOf(...args),
-  runningTasks: (...args) => runningTasks(...args), queuedTasks: (...args) => queuedTasks(...args),
-  workNote: (...args) => workNote(...args), queueWork: (...args) => queueWork(...args),
-  pump: (...args) => pump(...args),
-  autoDevInput: (...args) => autoDevInput(...args), cleanupMergedOnClose: (...args) => cleanupMergedOnClose(...args),
+  laneOf: (...args) => laneOf(...args),
+  // Workshop's narrow Boards-facing port, resolved when called (Workshop is built after Boards).
+  boardsWorkshop: new Proxy({}, { get: (_, name) => (...args) => workshop.boardsWorkshop[name](...args) }),
+  plural, cleanupMergedOnClose: (...args) => cleanupMergedOnClose(...args),
   pushMergedOnClose: (...args) => pushMergedOnClose(...args),
-  refreshQuota, pushReplica, recoverWorkerOwner: (...args) => recoverWorkerOwner(...args),
+  refreshQuota, pushReplica,
   startThinking, stopThinking, setScreenThinking, when, describe,
   writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args),
   persistFollowUpGrant: (c, boardRef, grantId) => {
@@ -1905,15 +1909,15 @@ const boards = boardsModule.createBoards({
   modelLabel, currentSettings, saveClosed,
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({
   boards: workshopBoards,
   appendTranscript: roomModule.appendToTranscript,
-  siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
-  workOf, persistWork, firstLine, clock, log, runRound, saveSettings,
-  openBoard, refreshQuota, readSchedule: (...args) => readSchedule(...args),
+  toScreen, out, red, bold, dim, note, showHeader,
+  firstLine, clock, log, saveSettings,
+  refreshQuota, readSchedule: (...args) => readSchedule(...args),
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),
@@ -1926,7 +1930,7 @@ export const { workerLane, workNote, workerHold, PARALLEL_WORKERS, recoverWorker
   retryWork, BRAINSTORM_NO_WORK, queueWork } = workshop;
 const { newShop, shopOf, laneState, lanesOf, runningTasks, queuedTasks, visibleWorker, toShop, leftovers,
   pump, dropTask, AUTO_DEV_REPORT, AUTO_DEV_FAILURE, AUTO_DEV_MERGE, autoDevTask, pausedTask, autoDevOffer, autoDevView,
-  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevMerge, decide, workNotice,
+  startAutoDev, autoDevInput, autoDevRoundOutcome, pauseAutoDev, finishAutoDev, autoDevReport, autoDevFailure, autoDevMerge, decide, workNotice,
   sendWorkbenchInstruction, hasWorkerTask, isOngoing, waitingState, waitingAttention, laneActionsWorkshop } = workshop;
 
 // Lane actions receive only the narrow Boards and Workshop ports; ctx is opaque inside lanes.mjs.
@@ -2064,7 +2068,7 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
     onRefused?.();
     throw new Error('This board is no longer accepting messages.');
   }
-  if (targetCtx.board && shopOf(targetCtx).closing?.has(targetCtx.board.name)) {
+  if (targetCtx.board && isClosing(targetCtx, targetCtx.board.name)) {
     onRefused?.();
     throw new Error('This board is closing.');
   }

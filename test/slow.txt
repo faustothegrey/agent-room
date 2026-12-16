@@ -148,3 +148,5 @@ finished state: pending merge stays work ready live and is not finished after re
 finished state: agreed FINISH whose work was discarded is not finished
 header() exposes continuedFrom across open, paused, closed/archived/deferred/converted, moved, and unavailable sources
 recordTested and workerInfo: Failed: lines and replyId are recorded, kept across main moves, optional when omitted, and ignored on pass
+analysis board: .analysis marker, analyzing rulebook, 10 laps, no auto-summary, no worker, Close and Delete
+room.md room types: app vs data-analysis gating, first-prompt room.md context, newRoom checkbox, and brainstorm/research to analysis conversions

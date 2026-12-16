@@ -6,20 +6,16 @@ import { join } from 'node:path';
 import test from 'node:test';
 import * as boardKinds from '../src/board-kinds.mjs';
 import * as checkpointsStore from '../src/checkpoints.mjs';
-import { createBoards } from '../src/boards.mjs';
+import { createBoards, newBoardsRoom } from '../src/boards.mjs';
+import { idleBoardsWorkshop } from './helpers/boards-workshop-stub.mjs';
 import { clock, createLaneActions, ensureWorktree, pad, plural, workerPlace } from '../src/lanes.mjs';
 
 function makeBoardsHarness(t, workerFactsOverrides = {}, extraDeps = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'boards-wf-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const notes = [];
-  const shop = { lanes: new Map(), writing: new Set(), contexts: 0, log: [], rollbacks: new Map(), closing: new Map() };
-  const laneMap = new Map();
-  const getLane = (name) => {
-    const key = name ?? '';
-    if (!laneMap.has(key)) laneMap.set(key, { name: name ?? null, tasks: [], running: null, blockedBy: null, pumping: false });
-    return laneMap.get(key);
-  };
+  // Rollback confirmation pauses the pump through the port: `pump.paused` is true while it runs.
+  const pump = { paused: false };
   const workerFacts = {
     unmergedCommits: async () => [],
     laneUnchangedAtCommit: async () => true,
@@ -66,23 +62,18 @@ function makeBoardsHarness(t, workerFactsOverrides = {}, extraDeps = {}) {
     runRound: async () => ({}),
     refreshWorker: async () => ({}),
     laneOf: () => null,
-    workerHold: () => null,
+    boardsWorkshop: idleBoardsWorkshop({
+      async withPumpPaused(_ctx, _name, fn) {
+        pump.paused = true;
+        try { return { busy: false, value: await fn() }; } finally { pump.paused = false; }
+      },
+    }),
     plural,
-    shopOf: () => shop,
-    laneState: (_s, name) => getLane(name),
-    lanesOf: () => [...laneMap.values()],
-    runningTasks: () => [],
-    queuedTasks: () => [],
-    workNote: () => {},
-    queueWork: () => {},
-    pump: async () => {},
-    autoDevInput: () => {},
     cleanupMergedOnClose: async () => null,
     pushMergedOnClose: async () => null,
     ...extraDeps,
     refreshQuota: async () => {},
     pushReplica: () => {},
-    recoverWorkerOwner: async () => true,
     startThinking: () => {},
     stopThinking: () => {},
     setScreenThinking: () => {},
@@ -106,8 +97,9 @@ function makeBoardsHarness(t, workerFactsOverrides = {}, extraDeps = {}) {
     docs: { messageView: (m) => m, resetEvent: () => ({ type: 'reset' }) },
     workerSpec: 'claude:Worker',
     closingStatement: async () => 'Closing summary.',
+    boardsRoom: newBoardsRoom(),
   };
-  return { cwd, ctx, shop, notes, boards };
+  return { cwd, ctx, room: ctx.boardsRoom, pump, notes, boards };
 }
 
 test('boards moveBoard defer: refuses own-branch commits, worker/main commits, and failed git check; allows when clean', async (t) => {
@@ -170,7 +162,7 @@ test('boards rollbackReport and confirmRollbackArchive use workerFacts and refus
   checkpointsStore.setClosed(h.cwd, name, true);
 
   const rollback = { name, task: 'rollback', status: 'running', report: null, commit: null };
-  h.shop.rollbacks.set(name, rollback);
+  h.room.rollbacks.set(name, rollback);
 
   // Unverified commit stays needs review
   await h.boards.rollbackReport(h.ctx, rollback, { text: `Done.\nRollback ready: ${sha}` });
@@ -193,10 +185,10 @@ test('boards rollbackReport and confirmRollbackArchive use workerFacts and refus
   unchanged = true;
   await h.boards.confirmRollbackArchive(h.ctx, name);
   assert.equal(existsSync(join(h.cwd, 'discussions', 'archive', name)), true);
-  assert.equal(h.shop.rollbacks.has(name), false);
+  assert.equal(h.room.rollbacks.has(name), false);
 });
 
-test('boards confirmRollbackArchive and rollbackReport propagate HEAD-check errors and reset shop.confirming', async (t) => {
+test('boards confirmRollbackArchive and rollbackReport propagate HEAD-check errors and resume the paused pump', async (t) => {
   const name = '2026-12-05-rollback-head-err';
   const sha = 'b'.repeat(40);
   const headErr = new Error('git rev-parse: not a git repository');
@@ -208,7 +200,7 @@ test('boards confirmRollbackArchive and rollbackReport propagate HEAD-check erro
   checkpointsStore.setClosed(h.cwd, name, true);
 
   const rollback = { name, task: 'rollback', status: 'running', report: null, commit: null };
-  h.shop.rollbacks.set(name, rollback);
+  h.room.rollbacks.set(name, rollback);
 
   await assert.rejects(
     () => h.boards.rollbackReport(h.ctx, rollback, { text: `Done.\nRollback ready: ${sha}` }),
@@ -223,7 +215,7 @@ test('boards confirmRollbackArchive and rollbackReport propagate HEAD-check erro
     () => h.boards.confirmRollbackArchive(h.ctx, name),
     (err) => err === headErr,
   );
-  assert.equal(h.shop.confirming, false);
+  assert.equal(h.pump.paused, false);
   assert.equal(existsSync(join(h.cwd, 'discussions', name)), true);
   assert.equal(existsSync(join(h.cwd, 'discussions', 'archive', name)), false);
 });

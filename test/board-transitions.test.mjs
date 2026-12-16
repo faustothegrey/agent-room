@@ -6,11 +6,12 @@ import test from 'node:test';
 import * as boardKinds from '../src/board-kinds.mjs';
 import * as checkpointsStore from '../src/checkpoints.mjs';
 import * as defaultInstructions from '../src/instructions.mjs';
-import { createBoards } from '../src/boards.mjs';
+import { createBoards, newBoardsRoom } from '../src/boards.mjs';
 import { serializeQueuedBoardMarkdown } from '../src/queue.mjs';
 import { appendToTranscript } from '../src/room.mjs';
 import { createWorkshop } from '../src/workshop.mjs';
 import { clock, pad, plural } from '../src/lanes.mjs';
+import { idleBoardsWorkshop } from './helpers/boards-workshop-stub.mjs';
 
 function makeBoardsHarness(t, { dataAnalysis = false, cwd: existingCwd = null } = {}) {
   const cwd = existingCwd ?? mkdtempSync(join(tmpdir(), 'board-transitions-'));
@@ -19,7 +20,6 @@ function makeBoardsHarness(t, { dataAnalysis = false, cwd: existingCwd = null } 
     writeFileSync(join(cwd, 'room.md'), '---\ntype: data-analysis\n---\n\nData room.\n');
   }
   const notes = [];
-  const shop = { lanes: new Map(), writing: new Set(), contexts: 0, log: [], rollbacks: new Map(), closing: new Map() };
   const contexts = [];
   const rooms = new Map();
 
@@ -98,22 +98,12 @@ function makeBoardsHarness(t, { dataAnalysis = false, cwd: existingCwd = null } 
     runRound: async () => ({}),
     refreshWorker: async () => ({}),
     laneOf: () => null,
-    workerHold: () => null,
+    boardsWorkshop: idleBoardsWorkshop(),
     plural,
-    shopOf: () => shop,
-    laneState: () => ({ tasks: [], running: null, blockedBy: null, pumping: false }),
-    lanesOf: () => [],
-    runningTasks: () => [],
-    queuedTasks: () => [],
-    workNote: () => {},
-    queueWork: () => {},
-    pump: async () => {},
-    autoDevInput: () => {},
     cleanupMergedOnClose: async () => null,
     pushMergedOnClose: async () => null,
     refreshQuota: async () => {},
     pushReplica: () => {},
-    recoverWorkerOwner: async () => true,
     startThinking: () => {},
     stopThinking: () => {},
     setScreenThinking: () => {},
@@ -138,6 +128,39 @@ function writeQueued(root, filename, fields) {
   writeFileSync(file, serializeQueuedBoardMarkdown(fields));
   return file;
 }
+
+test('Boards keeps closing, rollbacks and task records in one room-wide store shared by sibling contexts', async (t) => {
+  const h = makeBoardsHarness(t);
+  const { ctx: other } = await h.ctx.hub.addRoom(h.cwd, { context: 'd1' });
+  const name = '2026-12-16-shared';
+  h.boards.workOf(h.ctx, name).queued.push({ id: 'r1', task: 'implement' });
+  assert.deepEqual(h.boards.workOf(other, name).queued, [{ id: 'r1', task: 'implement' }]);
+  assert.equal(other.boardsRoom, h.ctx.boardsRoom);
+
+  h.ctx.boardsRoom.closing.set(name, { waiting: true });
+  assert.equal(h.boards.workshopBoards.isClosing(other, name), true);
+  assert.deepEqual(h.boards.closingStates(other), { [name]: 'waiting' });
+  other.board = { name, dir: join(h.cwd, 'discussions', name) };
+  assert.equal(h.boards.workshopBoards.boardFacts(other).closing, true);
+  h.ctx.boardsRoom.closing.delete(name);
+  assert.equal(h.boards.workshopBoards.boardFacts(other).closing, false);
+
+  h.ctx.boardsRoom.rollbacks.set(name, { name, task: 'roll back', status: 'ready', report: 'Done', commit: 'abc' });
+  assert.equal(h.boards.workshopBoards.rollbackOf(other, name).task, 'roll back');
+  assert.equal(h.boards.workshopBoards.rollbackOf(other, 'none'), null);
+  assert.deepEqual(h.boards.rollbackViews(other), [{ name, status: 'ready', report: 'Done', commit: 'abc' }]);
+});
+
+test('newBoardsRoom adopts an earlier room\'s Boards state by reference (Reload from older code)', () => {
+  const closing = new Map(), rollbacks = new Map(), work = new Map();
+  const adopted = newBoardsRoom({ closing, rollbacks, work, contexts: 3 });
+  assert.equal(adopted.closing, closing);
+  assert.equal(adopted.rollbacks, rollbacks);
+  assert.equal(adopted.work, work);
+  assert.equal(adopted.contexts, 3);
+  const fresh = newBoardsRoom();
+  assert.deepEqual([fresh.closing.size, fresh.rollbacks.size, fresh.work.size, fresh.contexts], [0, 0, 0, 0]);
+});
 
 test('brainstorm conversions (sprint, research, analysis) all write .from-brainstorm', async (t) => {
   // 1. convertBrainstorm -> sprint
@@ -432,6 +455,17 @@ test('workbench worker receives source context on first turn of first session wi
 
   const workshop = createWorkshop({
     boards: {
+      openContexts: () => [],
+      boardOwner: () => wbName,
+      boardLabel: () => wbName,
+      openWorkbench: async () => true,
+      taskRecords: (_ctx, name) => {
+        if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
+        return workQueues.get(name);
+      },
+      saveTaskRecords: () => {},
+      startReportRound: async () => {},
+      showsBoard: (_c, owner) => owner === wbName,
       boardFacts: () => ({
         kind: 'workbench',
         roomType: 'app',
@@ -457,9 +491,6 @@ test('workbench worker receives source context on first turn of first session wi
       saveWorkerProgress: () => {},
     },
     appendTranscript: appendToTranscript,
-    siblings: () => [],
-    ownerOf: () => wbName,
-    originLabel: () => wbName,
     toScreen: () => {},
     out: () => {},
     red: (s) => s,
@@ -467,17 +498,10 @@ test('workbench worker receives source context on first turn of first session wi
     dim: (s) => s,
     note: () => {},
     showHeader: () => {},
-    workOf: (_shop, name) => {
-      if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
-      return workQueues.get(name);
-    },
-    persistWork: () => {},
     firstLine: (s) => String(s ?? '').split('\n', 1)[0].trim(),
     clock: () => '10:00',
     log: () => {},
-    runRound: async () => {},
     saveSettings: () => {},
-    openBoard: async () => true,
     refreshQuota: async () => {},
     defaultInstructions,
     defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
