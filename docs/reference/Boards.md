@@ -4,15 +4,9 @@ This file covers sprints, brainstorms, workbenches, research and analysis boards
 
 ## Sprints and saved files
 
-The root is the folder the agents work in (`--cwd`, or the directory you launched from).
-Opening a room creates no sprint records there.
+The room root is the folder the agents work in (`--cwd`, or the directory you launched from). Opening a room creates no board records there.
 
-Your first message asks Claude for a short title, using no tools or saved session.
-Only after the title attempt does agent-room create the sprint folder (under `discussions/`) and transcript,
-then send the message to the discussion agents with their writing path. Title generation has
-30 seconds; an error or timeout uses a date-and-time folder name. Occupied names get `-2`,
-`-3`, and so on. If folder or transcript creation fails, the message is shown for you to resend
-and is not delivered to the agents.
+Your first message asks Claude for a short title (using no tools or saved session; 30-second timeout, falling back to a date-and-time name on error or timeout; occupied names get `-2`, `-3`, …). Only after the title attempt does agent-room create the folder under `discussions/` and its transcript, then send the message to the discussion agents with their writing path. If folder or transcript creation fails, the message stays for you to resend and is not delivered to the agents.
 
 ```text
 <root>/
@@ -29,226 +23,90 @@ and is not delivered to the agents.
     deferred/                  # postponed sprints, moved here whole
 ```
 
-**Archive and deferred.** Each local sprint row's **`⋯`** menu in **Boards** has **Archive** and **Defer**
-actions (or `/move <folder-name> archive|deferred`), which move the whole sprint, documents and
-transcripts, into `discussions/archive/` or `discussions/deferred/`; **Make active**
-(`/move archive/<folder-name> active`) moves it back. `archive/` and `deferred/` are created when
-first needed, and listed in the folded **Archived · Deferred** section of **Boards**.
-Archive and Defer require a closed sprint, with the reason in a tooltip. Make active leaves it
-closed until Resume. Closed sprints and workbenches in `discussions/archive/` and
-`discussions/deferred/` also offer **Delete** in their **`⋯`** menu (two clicks, or
-`/delete archive/<folder-name>` / `/delete deferred/<folder-name>`), removing the folder, its
-checkpoint and any finished rollback entry from this room (previous Git commits and copies already
-received by peers may still contain it); Delete refuses if a `worker/<name>` branch or worktree
-exists (make the board active to use **Merge and Close** or **Close and Discard** first), if a
-worker task or rollback is running or queued, or if any queued board in `discussions/queue/` still
-links to the board (including ambiguous `from:` references). Active sprints offer no Delete. New sprint names also
-skip names already taken in `archive/` and `deferred/`.
+- Worker turns and other log entries before the first discussion message remain in memory until that message creates the transcript; a worker-only session therefore has no saved transcript if the room ends before a discussion starts.
+- Peeking at a closed board (or choosing **Peek files**) does not switch the active board; clicking an active row, **Continue**, **Resume**, or **Start fresh** does.
+- Display-title editing is not available yet; see [remaining decisions](../../discussions/archive/2026-11-02-discussions-and-folders/discussions.md).
+- `/pause`, `/reopen`, `/continue`, and `/autosummary` are no longer commands: they answer with a hint instead of reaching the agents.
 
-**Sessions.** The word has two meanings here. A **provider session** is one continuous
-conversation with an agent's or the worker's CLI (Claude Code, Codex): what was said, read and
-replied in it, as the provider keeps it (it may compact older turns). The provider stores it on
-this machine (Claude Code under `~/.claude/projects/`, Codex in its own folder); agent-room keeps
-only its ID, in the sprint's checkpoint (below). Continue on a paused sprint hands the same
-IDs back, so the conversation continues with its memory. Close drops the IDs; Resume then starts
-new sessions from the closing statement. Start fresh also starts new sessions. Each sprint has its own agent sessions
-and its own worker session, which works in that sprint's own worktree (see
-[The worker's worktrees](Worker.md#the-workers-worktrees)). Separate sessions and worktrees keep memories
-and uncommitted work apart, not files: every agent and worker can still read the whole root. A
-**sprint session** is the stretch of a sprint recorded in one transcript
-(`transcripts/session-<date>-<time>.md`): Resume and Restart continue it; a fresh start (the first
-message, Start fresh, or Resume without a checkpoint) begins a new one.
+### Archive, defer and delete
 
-**Several open sprints** (on the screen). A folder can have
-several sprints open at once, each with its own agents' sessions, chat and auto dev, and its
-own worker session, worktree and queue (below): their worker tasks run at the same time, at most
-two at once. You can switch sprint while one waits for its worker task: the window shows one
-sprint, the one what you type goes to, and the task's report still goes back to its own. One window shows one of them; **Boards** highlights the one on screen and shows each row's state (`ongoing`, `closed`, `not started`, `waiting for input`, `ready for auto dev`, `work ready`, `finished`, or `idle`). Clicking an open row (or choosing **Continue** in its **`⋯`** menu) shows an open one as
-it is, during a round too: its agents carry on, nothing is restarted. An open sprint that hasn't started (no message
-yet) shows **Go to** in its menu instead, which only shows it. The **+🏃**, **+🔧**, **+📊**, **+🔬** and **+💡** icons (in their section headers in **Boards**, or `/new`, `/workbench`, `/analysis`, `/research` and `/brainstorm`) run right away without waiting for a round or summary in progress on the board on screen: they open the new board beside it while the old board's round and summary finish on their own (reusing an unstarted board in place only when it is not busy). Continue, Resume
-and Start fresh open any other sprint or brainstorm beside the open ones; several brainstorms
-can be open at once. **Close** (in **Actions ▾** and each row's **`⋯`** menu in **Boards**, or `/close`) is labelled **Close with pending work** when the sprint's worker branch has commits not in main or uncommitted edits, and also works on a paused
-sprint's row. When the sprint has a worker worktree or branch that is already merged (no commits outside the room's current branch) and clean (no tracked edits, no untracked files and no Git operation in progress), plain **Close** cleans up the worktree and branch automatically under the room-wide lock (`git worktree remove --force`, `git branch -d`, clearing the lane's hold and saved worker session) and appends `Worker worktree and branch removed (already merged).` to `closing-statement.md`. This cleanup treats every gitignored file in a merged worker worktree (including `.worker-notes/` and `node_modules/`) as transient and removes it with the worktree. If cleanup fails partway or another merge/discard holds the lock, the sprint still closes and reports what was and wasn't removed in the room and in the closing statement. Whenever a board (sprint or workbench, whether plain **Close** or **Close with pending work**) has recorded merged work whose commit is not yet on the remote tracking branch, Close pushes the room branch non-interactively (with a 60-second time limit, never force-pushing) to its configured upstream or `origin`, skipping the push if the recorded commit is already upstream (for example, pushed by another board's Close) and clearing the record. If the push fails, Close still closes and reports plainly in the room notice and in `closing-statement.md` (for sprints) that the room branch still needs pushing and why. Otherwise, **Close with pending work** keeps the worker branch and worktree exactly as they are (branch, commits, uncommitted, untracked and ignored files) for rework later. It refuses new worker instructions and waits for its queued and running tasks;
-while Close runs, its row in **Boards** (in the active or archived/deferred list) and, when it is on screen, its header status show **closing · waiting for worker** while waiting for worker tasks (with **Cancel close** offered only during this waiting phase), then **closing · writing statement** until Close ends. Tasks queued behind an unresolved-edits hold can never start, so Close refuses at once and names them instead of waiting. A one-off
-agent with the provider and model set in that sprint's **Worker · provider & model** panel
-(not the discussion agents, nor the worker's own session) then reads the sprint's notes and
-transcripts and writes a closing statement pointing to `pending-instructions.md` (the system messages name its provider and model, when it starts and when the sprint is closed; its format — non-empty, not `PASS`, and naming `pending-instructions.md` — is checked and retried once in the same session if needed, logging `Format check: …`, and Close fails if the retry is still wrong, keeping the previous statement); when the branch has pending work, agent-room appends `Worker work pending on <node or host>: \`worker/<name>\`, N commits not in main, uncommitted edits: yes/no, worktree \`<path>\`.` to `closing-statement.md`. agent-room writes the one
-current `closing-statement.md`, ends the sessions and marks the sprint closed. Unresolved worker
-edits do not prevent Close: the worktree's queue hold stays as it is, and resuming the sprint later finds the edits still there. (For **Merge and Close** and **Close and Discard**, see [Merge and Close](Worker.md#merge-and-close).) If Close fails or is cancelled, the sprint stays open or paused and
-can be retried. **Quit room** ends the room, and Restart brings back every open sprint and
-brainstorm from its checkpoint (not empty ones). Only closed sprints replicate; replication sends the closing statement (including any pending-work line) but never the worker branch or worktree. Each sprint keeps its own worker settings and
-session. In the terminal one sprint is open at
-a time, as described next: its one input can't switch between sprints.
+- Each local sprint row's **`⋯`** menu in **Boards** offers **Archive** and **Defer** (or `/move <folder-name> archive|deferred`), moving the whole board into `discussions/archive/` or `discussions/deferred/` (created when first needed, listed under **Archived · Deferred**). **Make active** (`/move archive/<folder-name> active`) moves it back while leaving it closed until Resume.
+- Archive and Defer require a closed sprint (reason shown in a tooltip). New sprint names also skip names already taken in `archive/` and `deferred/`.
+- Closed sprints and workbenches in `discussions/archive/` and `discussions/deferred/` offer **Delete** (two clicks, or `/delete archive/<folder-name>` / `/delete deferred/<folder-name>`), removing the folder, its checkpoint, and any finished rollback entry from this room (previous Git commits and copies already received by peers may still contain it). Active sprints offer no Delete.
+- **Delete** refuses if:
+  - a `worker/<name>` branch or worktree exists (make the board active to use **Merge and Close** or **Close and Discard** first);
+  - a worker task or rollback is running or queued; or
+  - any queued board in `discussions/queue/` still links to the board (including ambiguous `from:` references).
 
-**New sprint** in the terminal (`/new`) works between rounds. It ends this
-room's session the way Resume does (below; its checkpoint is kept). Nothing is created yet: your
-next message gets a title and creates the new sprint's folder, as in a fresh room.
+### Sessions
 
-**Each sprint keeps its own worker session**, in the terminal too. When a sprint's session
-ends here (New sprint, Resume, Start fresh, New brainstorm), nothing waits for its worker:
-its tasks still running or queued finish in that sprint's own worktree and worker session, their
-reports go to its transcript, Worker-tab entries and checkpoint, and the Worker tab gets a marker
-line. The sprint you switch to gets its own worker session: the one its checkpoint saved
-(Resume; the very same one if its tasks are still running), or a fresh one (New sprint, Start
-fresh, or a Resume from a closing statement or pending handoff). A brainstorm's worker session is never carried into a sprint,
-nor a sprint's into a brainstorm. In the terminal one room still runs one worker task at a
-time, so a task you send after switching starts when the earlier sprint's task has ended. Close
-instead waits for the sprint's own queued and running tasks before ending its worker session.
-After Start fresh, a task still running from the earlier session reports to that session's
-transcript (in the same folder) and the Worker tab, not to the fresh session; it doesn't replace
-the fresh session's worker in the checkpoint. Its token usage isn't counted in any sprint's
-totals.
+"Session" has two meanings:
 
-**+💡** (in the Brainstorms header of **Boards**, or `/brainstorm`) starts a conversation with
-the same agents, turns and `PASS` rules. Its first message gets a title from Claude and a folder,
-as a sprint's does, but under `brainstorms/` at the root: `brainstorms/<date>-<title>/`, holding
-`transcripts/`, `drawings/` if the agents draw, and `files/` if you attach files. A name is never one already taken in
-`discussions/` (`archive/` and `deferred/` included) or in `brainstorms/archive/` and `brainstorms/deferred/`, nor a sprint's one taken in `brainstorms/` (`archive/` and `deferred/` included).
-It saves checkpoints like a sprint (below), under the key `brainstorms/<name>` in every section and with no worker
-part, so Resume (`/resume brainstorms/<name>`), Close and Restart work as for sprints. The agents
-are told it is a brainstorm: they write nothing except drawings in its `drawings/`, may read the
-project, and propose turning it into a sprint when something else tangible is wanted. A
-brainstorm sends no work: while one is shown, the Worker tab says "Turn this brainstorm into a
-sprint to send work." and refuses instructions; there is no auto dev or automatic
-summary (manual **Summarize** works), and the lap cap is 20. Brainstorms are not replicated to
-peers. Typing in a room with no board still starts a sprint.
+- **Provider session:** one continuous conversation with an agent's or worker's CLI (Claude Code under `~/.claude/projects/`, Codex in its own folder, etc.; the provider may compact older turns). Agent-room stores only its ID in the board's checkpoint. Continue hands the same IDs back; Close drops them so Resume starts fresh from `closing-statement.md`; Start fresh also starts new sessions. Each sprint has its own agent sessions and worker session (in its own worktree; see [The worker's worktrees](Worker.md#the-workers-worktrees)). Separate sessions and worktrees isolate memories and uncommitted work, not files: every agent and worker can still read the whole root.
+- **Board session:** the stretch recorded in one transcript (`transcripts/session-<date>-<time>.md`). Resume and Restart continue it; a fresh start (first message, Start fresh, or Resume without a checkpoint) begins a new one.
 
-**Archive and defer (brainstorms).** A closed brainstorm's **`⋯`** menu in **Boards** offers **Archive**
-and **Defer** (or `/move brainstorms/<name> archive|deferred`), moving the whole folder into
-`brainstorms/archive/` or `brainstorms/deferred/` (created when first needed) while keeping its
-checkpoint under `brainstorms/<name>`; open brainstorms cannot be moved. Archived and deferred
-brainstorms are listed in the folded **Archived · Deferred** section (labelled `archived brainstorm`
-or `deferred brainstorm`); clicking one peeks read-only (chat and files), and its **`⋯`** menu offers
-**Resume**, **Peek files**, **Peek chat & files**, **Make active** (`/move brainstorms/archive/<name> active`),
-the other of **Archive** / **Defer**, **Start fresh**, and **Delete** (make it active first before
-**Turn into a sprint**). `/resume` and `/fresh` on `brainstorms/archive/<name>` or
-`brainstorms/deferred/<name>` make it active first; `/peek` peeks in place; `/delete` removes the
-folder and checkpoint.
+### Multiple open boards
 
-**Turn into a sprint** (in an active brainstorm row's **`⋯`** menu in **Boards** or in **Actions ▾**, two clicks; `/convert
-brainstorms/<name>`) moves `brainstorms/<name>/` to `discussions/<name>/`, never over an existing
-folder (checked as it moves: then nothing moves), and its checkpoint to the sprint's key. The
-agents keep their sessions: each is told once, in its next prompt, the new folder and that the
-sprint rules apply from then on (an open one carries on at once; a closed one, at its Resume).
-The worker starts fresh at the sprint's first task. **Start fresh** on a brainstorm (`/fresh
-brainstorms/<name>`) starts new agent sessions briefed from its latest summary (marked when it
-wasn't agreed) or, with none, pointed at its `transcripts/` to read first, as the source that a
-summary may leave details out of. **Delete** (`/delete brainstorms/<name>`, or in `archive/` / `deferred/`) refuses an open brainstorm.
+- On the screen, a folder can have several boards (sprints and brainstorms) open at once, each with its own agent sessions, chat, auto dev, worker session, worktree, and queue (at most two worker tasks run at once in a folder). Switching boards while one waits for its worker sends the task's report back to its own board.
+- Clicking an open row (or **Continue** in `⋯`) shows it as it is, even during a round, without restarting anything. An unstarted open board shows **Go to** in its menu. For row state labels, see [Row states and warnings](RoomPage.md#row-states-and-warnings).
+- The **+🏃**, **+🔧**, **+📊**, **+🔬**, and **+💡** icons (or `/new`, `/workbench`, `/analysis`, `/research`, `/brainstorm`) open a new board beside the current one right away without waiting for an in-progress round or summary (reusing an unstarted board in place only when it is not busy). Continue, Resume, and Start fresh likewise open beside already-open boards.
+- **Quit room** ends the room, and Restart brings back every open non-empty sprint and brainstorm from its checkpoint.
+- Only closed non-workbench boards replicate; replication sends the closing statement (including any pending-work line) but never the worker branch or worktree.
 
-**Turn a research board into a sprint** (its active Boards row’s **`⋯`** menu or **Actions ▾**, two clicks; `/convert discussions/<name>`) keeps the folder and its documents, removes `.research`, and ends the research sessions. The same agents start fresh under the sprint rulebooks, pointed to the research notes, transcripts and latest summary. It is refused while a round or summary is running. Recurring scheduled tasks linked to the board are turned off and reported. Archived or deferred research must be made active first.
+### Closing a board
 
-**New workbench** (**+🔧** in the Sprints header of **Boards**, **New workbench** in **Actions ▾**, or `/workbench`) opens a workbench for one small fix. Its first message gets a title from Claude, creates `discussions/<date>-<title>/` with a `.workbench` marker file inside it (so closed, archived and deferred workbenches stay recognised, and show 🔧 in **Boards**), and goes straight to the worker as its first instruction, never as a discussion round. Later messages go straight to the worker. Use **📎 Attach** on any instruction, including the first. The files are saved in the workbench’s `files/` folder before the instruction is queued. If the first message contains only files, their names supply the title prompt. Each workbench instruction includes a short prompt paragraph asking the worker to keep the change and its commits small, say what to check on screen, and say plainly when a request is big enough to need a sprint instead. A workbench shows only the **Worker** chat (no **Discussion** tab, discussion-members panel, **Summarize**, or Auto dev). **Close**, **Merge**, **Merge and Close** (or **Catch up with `<branch>`**), and **Close and Discard** keep all their existing checks and worktree/branch handling, skip only the closing-statement agent, and write no `closing-statement.md`. **Resume** on a closed workbench works without `closing-statement.md` and restores its worker conversation. Workbenches are never replicated to peers.
+**Close** (in **Actions ▾**, each row's **`⋯`** menu, or `/close`) is labelled **Close with pending work** when the sprint's worker branch has unmerged commits or uncommitted edits, and also works on a paused sprint's row. For **Merge and Close** and **Close and Discard**, see [Merge and Close](Worker.md#merge-and-close).
 
-**Every sprint saves itself.** After every round (with or without its summary), every
-`/summary` and every worker task, and when its session ends (Close, New sprint, Quit room,
-Restart), agent-room saves the sprint's checkpoint on this machine: the provider session IDs
-of its agents and its worker, its chat and unread-message positions, its own entries in the Worker
-tab, its provider/model choices and usage totals. The discussion part is as of the end of its
-latest round. Checkpoints are private local files under `~/.local/state/agent-room/paused/`,
-separated by root folder; they are not replicated to peers. Close removes the saved provider IDs;
-the closed flag is persisted separately. Sprints from before this flag, and open sprints
-left behind by a restart, are paused. **Boards** rows show `ongoing`, `closed`, `not started`,
-`waiting for input`, `ready for auto dev`, `work ready` (in memory only; `idle` after a restart), `finished` (survives restarts when the last agreed summary is `Outcome: FINISH` and the work is merged), or `idle`, as appropriate; archived and deferred rows also show `closed` when applicable.
+- **Waiting for worker:** Close refuses new worker instructions and waits for queued and running tasks. While waiting, the row and header show **closing · waiting for worker** (offering **Cancel close** only during this phase), then **closing · writing statement**. Tasks queued behind an unresolved-edits hold can never start, so Close refuses at once and names them instead of waiting.
+- **Already-merged cleanup:** if the worker worktree or branch is already merged (no commits outside the room's current branch) and clean (no tracked edits, no untracked files, no Git operation in progress), plain **Close** removes them automatically under the room-wide lock (`git worktree remove --force`, `git branch -d`, clearing the lane hold and saved worker session; treating all gitignored files including `.worker-notes/` and `node_modules/` as transient) and appends `Worker worktree and branch removed (already merged).` to `closing-statement.md`. If cleanup fails partway or another merge/discard holds the lock, Close still finishes and reports what was and wasn't removed.
+- **Pushing merged work:** whenever a sprint or workbench (plain **Close** or **Close with pending work**) has recorded merged work whose commit is not yet on the remote tracking branch, Close pushes the room branch non-interactively (60-second limit, never force-pushing) to its configured upstream or `origin`, skipping the push if the commit is already upstream and clearing the record. If pushing fails, Close still finishes and reports plainly in the room notice and `closing-statement.md` (for sprints) that the branch still needs pushing and why.
+- **Pending work:** **Close with pending work** leaves the worker branch and worktree intact (branch, commits, uncommitted, untracked, and ignored files) for later rework. Unresolved worker edits do not prevent Close (the queue hold stays intact for Resume).
+- **Closing statement:** a one-off agent using the sprint's **Worker · provider & model** (neither discussion agents nor the worker's own session) reads the notes and transcripts and writes `closing-statement.md` pointing to `pending-instructions.md` (system messages name its provider and model on start and close; its format — non-empty, not `PASS`, naming `pending-instructions.md` — is checked and retried once in the same session, logging `Format check: …`; Close fails if the retry is still wrong, keeping the previous statement). When the branch has pending work, agent-room appends `Worker work pending on <node or host>: \`worker/<name>\`, N commits not in main, uncommitted edits: yes/no, worktree \`<path>\`.` to `closing-statement.md`. Agent-room then ends the sessions and marks the sprint closed.
+- If Close fails or is cancelled, the sprint stays open or paused and can be retried.
 
-**Continue** / **Resume** (in a board row's **`⋯`** menu in **Boards**, or **Resume** in the peek banner, or `/resume <folder-name>`), for
-any sprint not on screen, works between rounds. Clicking an active row switches directly; the menu action reads **Continue** for open or paused sprints and **Resume** for closed sprints (and closed brainstorms; open brainstorms show **Go to**):
-- open in another board of this folder: it is only shown, as it is (during a round too, from its row);
-- paused with a checkpoint: it continues there, with the same agent and worker sessions and its chat;
-- closed: it clears the closed flag and starts new agent and worker sessions, with the closing
-  statement in each agent's first prompt; if it is absent, a pending `handoff.md` is used instead;
-- without one: no title is requested and your next message starts a fresh session from its
-  closing statement or pending handoff and notes, in a new session transcript;
-- an archived or deferred one (`/resume archive/<folder-name>`) is first moved back to the active
-  sprints.
+### Terminal mode and per-sprint worker sessions
 
-The button's tooltip says which case applies. On the screen it opens beside the open boards;
-in the terminal the session in use ends first, without waiting for its worker tasks (see above; its
-checkpoint is saved; the chat clears, and the discussion agents get fresh CLI sessions; the worker
-continues the resumed sprint's own session). A checkpoint that can't be used (invalid,
-or a provider session missing) is kept, the room stays as it was, and the error suggests Start
-fresh. Continuing a paused sprint needs the providers' original local session
-storage; if a provider cannot resume its session, its turn fails without a silent fresh start.
-This is native session continuation, subject to provider context compaction and changes to files,
-models or rulebooks.
+- In terminal mode, only one sprint is open at a time (its single input cannot switch sprints) and `/new` works between rounds, ending the current session (keeping its checkpoint) so your next message starts a new sprint.
+- **Each sprint keeps its own worker session** (in terminal mode too). When a session ends via New sprint, Resume, Start fresh, or New brainstorm, running or queued worker tasks finish in that sprint's own worktree and worker session, reporting to its transcript, Worker-tab entries, and checkpoint (with a marker line in the Worker tab). The sprint you switch to gets its saved worker session (Resume; the same one if tasks are still running) or a fresh one (New sprint, Start fresh, or Resume from a closing statement or pending handoff). A brainstorm's worker session is never carried into a sprint, nor vice versa.
+- In terminal mode, one room runs one worker task at a time, so a task sent after switching starts once the earlier sprint's task ends.
+- After **Start fresh**, a task still running from the earlier session reports to that earlier session's transcript and the Worker tab without replacing the fresh session's worker in the checkpoint; its token usage is not counted in any sprint's totals.
 
-**What a Resume or Restart reports.** Quit room and Restart let the round in progress end first (or
-fail, after 30 seconds), so it is in the checkpoint. After a crash, a round may have been cut off:
-when the transcript file grew after the checkpoint, Resume says so, with the line where the part
-missing from the restored chat starts, and marks the transcript. An unchanged transcript doesn't
-prove nothing was lost (a provider may have recorded part of a turn that was never logged), so every
-restore also tells each agent, in its next prompt only, that it was restored from the checkpoint of
-that time and that any turns it remembers after that are not in the room's record. A Claude session
-whose first turn never completed gets a new ID.
+### Brainstorms, workbenches and conversions
 
-The checkpoint also records each worker task: when it is queued, and as soon as it starts (then
-with its branch's commit at that moment). After Quit, Restart or a crash, Resume reports in the
-Worker tab and, as one agent-room message, in the chat, each task that was interrupted, with what
-the worktree shows now: uncommitted edits (the queue holds as usual), commits made before the reply
-was lost, nothing left in the worktree, or "Result unknown: … Check the worktree" when it stopped
-before its starting commit was recorded. A task still queued is reported as not started; nothing is
-re-sent. The next instruction from that discussion tells the worker, once, that its previous
-instruction was interrupted. A task from a discussion that has no full checkpoint yet (after Start
-fresh, or a Resume from its closing statement or pending handoff, before the first message) is recorded in a small checkpoint
-that holds these records; the discussion still starts from that statement or handoff. What remains
-unrecorded: tasks sent before a new discussion's first message, which names and creates it (a
-brainstorm sends none).
+- **Brainstorms** (**+💡** or `/brainstorm`): use the same agents, turns, and `PASS` rules, with folders under `brainstorms/<date>-<title>/` (`transcripts/`, `drawings/`, `files/`). Names never collide across `discussions/` or `brainstorms/` (including `archive/` and `deferred/`). Checkpoints are saved under `brainstorms/<name>` with no worker part. Agents write nothing except drawings in `drawings/`, may read the project, and propose turning the brainstorm into a sprint when tangible output is needed. Brainstorms send no worker tasks (the Worker tab says "Turn this brainstorm into a sprint to send work." and refuses instructions), have no auto dev or automatic summary (manual **Summarize** works), use a 20-lap cap, and are not replicated. Typing in a room with no board still starts a sprint (in app rooms).
+  - **Archive and defer (brainstorms):** a closed brainstorm's `⋯` menu offers **Archive** and **Defer** (`/move brainstorms/<name> archive|deferred`), moving the folder into `brainstorms/archive/` or `brainstorms/deferred/` while keeping its checkpoint under `brainstorms/<name>` (open brainstorms cannot be moved). In **Archived · Deferred**, clicking peeks read-only and `⋯` offers **Resume**, **Peek files**, **Peek chat & files**, **Make active** (`/move brainstorms/archive/<name> active`), the other of **Archive** / **Defer**, **Start fresh**, and **Delete** (make active first to convert). `/resume` and `/fresh` on archived/deferred brainstorms make them active first; `/peek` peeks in place; `/delete` refuses an open brainstorm.
+  - **Start fresh on a brainstorm** (`/fresh brainstorms/<name>`): starts new agent sessions briefed from its latest summary (marked when not agreed) or, with none, pointed at its `transcripts/` to read first.
+- **Turn brainstorm into a sprint** (`⋯` or **Actions ▾**, two clicks; `/convert brainstorms/<name>`): moves `brainstorms/<name>/` to `discussions/<name>/` (never overwriting an existing folder) and moves its checkpoint. Agents keep their sessions and are told once in their next prompt of the new folder and sprint rules (immediately if open, at Resume if closed); the worker starts fresh at the first task.
+- **Turn research board into a sprint** (`⋯` or **Actions ▾**, two clicks; `/convert discussions/<name>`): keeps the folder and documents, removes `.research`, ends the research sessions, and starts the same agents fresh under the sprint rulebooks pointed at the research notes, transcripts, and latest summary. Refused while a round or summary is running; recurring scheduled tasks linked to the board are turned off and reported. Archived or deferred research must be made active first.
+- **Workbenches** (**+🔧**, **New workbench** in **Actions ▾**, or `/workbench`): for one small fix. The first message gets a title from Claude (or from attached filenames if files-only), creates `discussions/<date>-<title>/` with a `.workbench` marker, and goes straight to the worker as its first instruction (later messages also go straight to the worker; **📎 Attach** works on any instruction, saving into `files/` before queuing). Each instruction includes a short prompt asking the worker to keep changes and commits small, say what to check on screen, and say plainly if a request needs a sprint instead. Workbenches show only the **Worker** chat (no Discussion tab, discussion-members panel, Summarize, or Auto dev), keep all Close/Merge/Discard checks while skipping the closing-statement agent (no `closing-statement.md`), resume closed worker conversations without `closing-statement.md`, and are never replicated.
 
-**Start fresh** (in a row's **`⋯`** menu; two clicks; `/fresh
-<folder-name>`) discards the saved sessions and chat: new agent and worker sessions start from the
-closing statement (or pending handoff if there is no statement) and notes, briefed with the checkpoint's latest summary, marked when it wasn't agreed (none
-without a checkpoint). Until the fresh session's first round, a small checkpoint holds only that
-summary, so a Restart or Resume in between still briefs with it. Old conversations are not replayed.
+### Checkpoints, Continue, Resume and Start fresh
 
-`/pause`, `/reopen`, `/continue` and `/autosummary` are no longer commands: they answer with a
-hint instead of reaching the agents.
+- **Checkpoints:** after every round, `/summary`, and worker task, and when a session ends (Close, New sprint, Quit room, Restart), agent-room saves a local checkpoint under `~/.local/state/agent-room/paused/` (separated by root folder, not replicated): agent and worker provider session IDs, chat and unread-message positions, Worker-tab entries, provider/model choices, and usage totals (discussion state is as of the latest round). Close removes the saved provider IDs; the closed flag is persisted separately. Sprints from before this flag and open sprints left behind by a restart are treated as paused.
+- **Continue / Resume** (row `⋯` menu, **Resume** in the peek banner, or `/resume <folder-name>`): works between rounds for any board not on screen. Clicking an active row switches directly; the menu reads **Continue** for open/paused sprints and **Resume** for closed sprints and closed brainstorms (open brainstorms show **Go to**):
+  - **Open in another board:** shown as it is (during a round too, from its row).
+  - **Paused with checkpoint:** continues with the same agent and worker sessions and chat.
+  - **Closed:** clears the closed flag and starts new agent and worker sessions with `closing-statement.md` in each agent's first prompt (or a pending `handoff.md` if absent).
+  - **Without a checkpoint:** requests no title; your next message starts a fresh session from its closing statement (or pending handoff) and notes in a new transcript.
+  - **Archived or deferred** (`/resume archive/<folder-name>`): moved back to active first.
+  - The tooltip names which case applies. On screen it opens beside open boards; in terminal mode the current session ends first (saving its checkpoint without waiting for its worker tasks). An unusable checkpoint (invalid or missing provider session) is kept, the room stays as it was, and the error suggests **Start fresh**. Continuing requires the providers' original local session storage (failing without a silent fresh start if unresumable) and is subject to provider context compaction and changes to files, models, or rulebooks.
+- **Start fresh** (row `⋯` menu, two clicks; `/fresh <folder-name>`): discards saved sessions and chat; starts new agent and worker sessions from `closing-statement.md` (or pending `handoff.md`) and notes, briefed with the checkpoint's latest summary (marked when not agreed; none without a checkpoint). Until the first round, a small checkpoint holds only that summary so an intervening Restart or Resume still briefs with it. Old conversations are not replayed.
 
+### Interrupted worker tasks and recovery
 
-Peeking at a closed board (or choosing **Peek files**) does not switch the one in use; clicking an active row, **Continue**, **Resume**, or **Start fresh** does. Display-title
-editing is not available yet; see [remaining decisions](../../discussions/2026-11-02-discussions-and-folders/discussions.md).
+- **Discussion rounds on Resume or Restart:** Quit room and Restart let an in-progress round finish first (or fail after 30 seconds) so it is saved in the checkpoint. After a crash, if the transcript grew after the checkpoint, Resume notes the line where the missing part starts and marks the transcript. Because an unchanged transcript does not prove nothing was lost, every restore also tells each agent (in its next prompt only) that it was restored from that checkpoint time and any later turns it remembers are not in the room's record. A Claude session whose first turn never completed gets a new ID.
+- **Worker tasks on Resume or Restart:** the checkpoint records each worker task when queued and as soon as it starts (with its branch's starting commit). After Quit, Restart, or a crash, Resume reports each interrupted task in the Worker tab and as one agent-room message in the chat, stating what the worktree shows now: uncommitted edits (holding the queue as usual), commits made before the reply was lost, nothing left in the worktree, or "Result unknown: … Check the worktree" when it stopped before its starting commit was recorded.
+- Queued tasks are reported as not started and are never re-sent. The next instruction from that board tells the worker once that its previous instruction was interrupted.
+- A task from a board without a full checkpoint yet (after Start fresh, or Resume from a closing statement or pending handoff before the first message) is recorded in a small checkpoint so these recovery records survive; the discussion still starts from that statement or handoff. Tasks sent before a new board's first message (which names and creates it) remain unrecorded.
 
-Worker turns and other log entries before the first discussion message remain in memory until
-that message creates the transcript. A worker-only session therefore has no saved transcript
-if the room ends before a discussion starts.
+### Switching and opening rooms
 
-**Switch room…** lists this server's rooms, showing their root folders, active discussions and
-how many room pages are open on each. Each room appears twice:
-under **Switch this tab to**, which opens it in the current tab (the room you leave keeps running
-with its conversation intact), and under **Open in new window**, which opens it in a new browser
-window and leaves this one on its own room, so several rooms can be worked on side by side.
-The current room is disabled and marked "(current)"; any other room with a page already open is
-disabled and marked "(open in another window)", so the chooser doesn't open a room twice. Pages
-on any device count (provisional). Opening a room's URL by hand, or two windows choosing the same
-room at once, is still possible, and nothing checks when a page connects. The list refreshes each
-time you click the button. Rooms of other agent-room processes (another port, another machine) are
-not listed.
-
-**Open room in folder…** opens the Mac folder chooser. If the folder already has a room on this
-server, that room opens in a new browser window, unless a page already shows it: then a dialog
-says it is already open in another window, and no window opens. If it has none, a dialog asks
-**Create a room in …?**, with a **Data analysis room** checkbox (off by default): **Create room**
-adds the room to this server and opens it in a new window (writing `room.md` with
-`type: data-analysis` and a short placeholder description when the checkbox is ticked and the folder
-does not already have a `room.md`), **Cancel** creates nothing. There is no control to change a
-room's type afterwards. The new room uses saved agent defaults if present, otherwise the current
-room's choices. Create room can only create the room for the folder the server's own chooser just
-returned (a one-time token), so a page can't name a folder. Two rooms in the same Git repository would
-share the worker's worktrees: the room opened later there gets no worker, and its Worker tab says why.
-Cancelling the chooser leaves everything as it was.
+- **Switch room…** (in the Room header menu) lists this server's rooms with their root folders, active boards, and open page counts (refreshed on click; rooms of other server processes are not listed). Each room appears under **Switch this tab to** (the room you leave keeps running) and **Open in new window**. The current room is disabled (`(current)`), and any room with a page already open on any device (provisional) is disabled (`(open in another window)`). Opening a room URL by hand or choosing the same room simultaneously in two windows is not blocked.
+- **Open room in folder…** opens the macOS folder chooser (cancelling changes nothing). If the folder already has a room on this server, it opens in a new window unless already open in another window (shown in a dialog). Otherwise, a dialog asks **Create a room in …?** with a **Data analysis room** checkbox (off by default): **Create room** adds the room and opens it in a new window (writing `room.md` with `type: data-analysis` and a short placeholder description when ticked and no `room.md` exists; there is no UI to change room type afterwards), using saved agent defaults if present or the current room's choices. Create room requires a one-time token from the server's chooser so a page cannot name an arbitrary folder. Two rooms in the same Git repository would share worktrees, so the room opened later gets no worker (explained in its Worker tab).
 
 ### Room types (`room.md`)
 
-A room's root folder may hold a `room.md` file with a YAML front-matter header and a free-text
-description of the room. When `room.md` exists, every discussion agent (sprint, brainstorm, research,
-analysis) is told in its first prompt to read it as context about the room.
+A room's root folder may hold a `room.md` file with a YAML front-matter header and a free-text description of the room. When `room.md` exists, every discussion agent (sprint, brainstorm, research, analysis) is told in its first prompt to read it as context about the room.
 
-- **App room** (no `room.md`, or any `type` other than `data-analysis`): new work offers Sprints
-  (**+🏃**, `/new`), Workbenches (**+🔧**, `/workbench`), Research (**+🔬**, `/research`), and
-  Brainstorms (**+💡**, `/brainstorm`). It does not offer **+📊**, **New analysis**, or `/analysis`
-  (any existing Analysis boards stay listed and can be reopened).
-- **Data-analysis room** (`type: data-analysis` in `room.md` front matter): new work offers only
-  Analysis (**+📊**, `/analysis`), Research (**+🔬**, `/research`), and Brainstorms (**+💡**,
-  `/brainstorm`). Sprint and workbench creation controls are hidden and `/new` and `/workbench` are
-  refused. Opening the room starts on a new Analysis board, so sending the first message starts one.
-  Brainstorms and research boards offer **Turn into an analysis board** (`/convert <ref> analysis`)
-  instead of **Turn into a sprint**. Existing sprints and workbenches stay listed and can still be
-  reopened, peeked, closed, and archived.
+- **App room** (no `room.md`, or any `type` other than `data-analysis`): new work offers Sprints (**+🏃**, `/new`), Workbenches (**+🔧**, `/workbench`), Research (**+🔬**, `/research`), and Brainstorms (**+💡**, `/brainstorm`). It does not offer **+📊**, **New analysis**, or `/analysis` (any existing Analysis boards stay listed and can be reopened).
+- **Data-analysis room** (`type: data-analysis` in `room.md` front matter): new work offers only Analysis (**+📊**, `/analysis`), Research (**+🔬**, `/research`), and Brainstorms (**+💡**, `/brainstorm`). Sprint and workbench creation controls are hidden and `/new` and `/workbench` are refused. Opening the room starts on a new Analysis board, so sending the first message starts one. Brainstorms and research boards offer **Turn into an analysis board** (`/convert <ref> analysis`) instead of **Turn into a sprint**. Existing sprints and workbenches stay listed and can still be reopened, peeked, closed, and archived.
