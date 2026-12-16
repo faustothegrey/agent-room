@@ -252,6 +252,17 @@ export function shouldAutoSummarizeRound({ kind, spoke, deciding, turnFailed, st
   return allowsAutoSummary(kind) && (spoke || deciding) && !turnFailed && !stoppedEarly;
 }
 
+/**
+ * Whether a board's recorded round-ended attention item should be shown: the board is open,
+ * its kind has agents, the round's opening message is still at its recorded index, and no round
+ * is currently ongoing.
+ * @param {{ kind: BoardKind, boardOpen: boolean, openingMatches: boolean, ongoing: boolean }} opts
+ * @returns {boolean}
+ */
+export function shouldShowRoundAttention({ kind, boardOpen, openingMatches, ongoing }) {
+  return !!(boardOpen && hasAgents(kind) && openingMatches && !ongoing);
+}
+
 /** @param {BoardKind} kind @returns {boolean} */
 export function allowsAutoDev(kind) {
   return kindSpec(kind).autoDev;

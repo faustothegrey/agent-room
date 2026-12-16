@@ -37,6 +37,7 @@ import {
   normalizeRoomType,
   rulebookForKind,
   shouldAutoSummarizeRound,
+  shouldShowRoundAttention,
 } from '../src/board-kinds.mjs';
 
 test('board-kinds table defines marker, rulebook, worker, agents, summary, schedule and replication for every kind', () => {
@@ -79,6 +80,17 @@ test('a round is auto-summarized only on an auto-summary kind, after a reply or 
   assert.equal(shouldAutoSummarizeRound({ ...round, deciding: true, turnFailed: true }), false, 'a failed turn while deciding');
   assert.equal(shouldAutoSummarizeRound({ ...round, stoppedEarly: true }), false, 'stopped early');
   assert.equal(shouldAutoSummarizeRound({ ...round, deciding: true, stoppedEarly: true }), false, 'stopped early while deciding');
+});
+
+test('round-ended attention is shown only for an open agent-bearing board whose opening still matches and no round is ongoing', () => {
+  const base = { kind: 'sprint', boardOpen: true, openingMatches: true, ongoing: false };
+  for (const kind of ['sprint', 'brainstorm', 'research', 'analysis']) {
+    assert.equal(shouldShowRoundAttention({ ...base, kind }), true, `${kind} shows round-ended attention`);
+  }
+  assert.equal(shouldShowRoundAttention({ ...base, kind: 'workbench' }), false, 'workbench has no agents');
+  assert.equal(shouldShowRoundAttention({ ...base, boardOpen: false }), false, 'board closed');
+  assert.equal(shouldShowRoundAttention({ ...base, openingMatches: false }), false, 'opening moved or gone');
+  assert.equal(shouldShowRoundAttention({ ...base, ongoing: true }), false, 'round ongoing');
 });
 
 test('room-type table gates default kind, creation and conversions for app and data-analysis rooms', () => {

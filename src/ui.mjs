@@ -706,14 +706,12 @@ export function setAgentEnabled(ctx, name, enabled, { member = false } = {}) {
 }
 
 function activeFollowUpGrant(ctx) {
-  if (!ctx?.state || !boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) return null;
-  const boardRef = folderOf(ctx);
-  if (boardRef) {
-    return scheduler.getFollowUpGrant(scheduleRoom(ctx), boardRef);
-  }
-  const pendingGrant = ctx.state.allowScheduledFollowUp || null;
-  if (!pendingGrant || scheduler.isGrantSpent(scheduleRoom(ctx), pendingGrant)) return null;
-  return pendingGrant;
+  if (!ctx?.state) return null;
+  return scheduler.activeFollowUpGrant(scheduleRoom(ctx), {
+    hasAgents: boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state)),
+    boardRef: folderOf(ctx),
+    pendingGrant: ctx.state.allowScheduledFollowUp || null,
+  });
 }
 
 export function isFollowUpAllowed(ctx) {
@@ -1575,38 +1573,23 @@ function attentionItems(rooms) {
         continue;
       }
       const round = ctx.roundAttention;
-      if (round && ctx.board && boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state)) && ctx.state.transcript[round.index] === round.opening && !isOngoing(ctx)) {
+      if (round && boardKinds.shouldShowRoundAttention({
+        kind: boardKinds.boardKindFromState(ctx.state),
+        boardOpen: !!ctx.board,
+        openingMatches: ctx.state.transcript[round.index] === round.opening,
+        ongoing: isOngoing(ctx),
+      })) {
         add([ctx.id, ctx.board.name, round.index], liveBoard(ctx), 'round-ended', round.text, round.at);
       }
     }
-    for (const task of readSchedule(root).tasks) {
-      const run = task.lastRun;
-      if (!run?.at) continue;
-      const kind = run.status === 'ran' ? 'scheduled-done' : run.status === 'skipped' ? 'scheduled-skipped'
-        : ['failed', 'stopped'].includes(run.status) ? 'scheduled-failed' : null;
-      if (!kind) continue;
-      const name = run.board || task.board || null;
-      const open = name && contexts.find((ctx) => isBoard(ctx, name));
+    for (const item of scheduler.scheduledAttention(scheduleRoom(root))) {
+      const open = (item.boardRef || item.boardName)
+        && contexts.find((ctx) => (item.boardRef && folderOf(ctx) === item.boardRef) || (item.boardName && isBoard(ctx, item.boardName)));
       const board = open ? liveBoard(open) : {
-        title: (name && readCheckpoint(root, name)?.discussion?.title) || task.title || name || firstLine(task.prompt || 'Scheduled research'),
-        name, url: pageOf(root),
+        title: (item.boardName && readCheckpoint(root, item.boardName)?.discussion?.title) || item.fallbackTitle,
+        name: item.boardName, url: pageOf(root),
       };
-      add([task.id], board, kind, `Scheduled research ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
-    }
-    for (const [queueId, appt] of Object.entries(readSchedule(root).queued ?? {})) {
-      const run = appt.lastRun;
-      if (!run?.at) continue;
-      const kind = run.status === 'ran' ? 'scheduled-done' : run.status === 'skipped' ? 'scheduled-skipped'
-        : ['failed', 'stopped'].includes(run.status) ? 'scheduled-failed' : null;
-      if (!kind) continue;
-      const name = run.board || null;
-      const boardName = name && name.startsWith('discussions/') ? name.slice('discussions/'.length) : name;
-      const open = name && contexts.find((ctx) => folderOf(ctx) === name || isBoard(ctx, boardName));
-      const board = open ? liveBoard(open) : {
-        title: (boardName && readCheckpoint(root, boardName)?.discussion?.title) || appt.title || name || firstLine(appt.approved?.body || 'Scheduled board'),
-        name: boardName, url: pageOf(root),
-      };
-      add(['queued', queueId], board, kind, `Scheduled board ${run.status === 'ran' ? 'finished' : run.status}${run.reason ? `: ${run.reason}` : ''}`, run.at);
+      add(item.identity, board, item.kind, item.text, item.at);
     }
   }
   return items;
