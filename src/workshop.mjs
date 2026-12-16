@@ -6,14 +6,19 @@ import { join } from 'node:path';
 export function createWorkshop({
   boards,
   appendTranscript,
-  siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
+  toScreen, out, red, bold, dim, note, showHeader,
   firstLine, clock, log, saveSettings,
-  openBoard, refreshQuota, readSchedule = null,
+  refreshQuota, readSchedule = null,
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
   checkMergeTreeClean = null, mergeReadiness = null, catchUpWithBranch = null, mergeLane = null,
 }) {
+// Boards' answers Workshop asks everywhere: the board a context shows (its owner, and its label in
+// tasks and notes) and the folder's open contexts (opaque handles), all through workshopBoards.
+const ownerOf = (ctx) => boards.boardOwner(ctx);
+const originLabel = (ctx) => boards.boardLabel(ctx);
+const siblings = (ctx) => boards.openContexts(ctx);
 // The folder's workshop: its lanes (each with its own queue and hold), the discussions' directories
 // a running task writes to, and the Worker tab's log.
 function newShop(log) {
@@ -43,10 +48,10 @@ const lanesOf = (shop) => [...(shop.lanes?.values() ?? [])];
 const runningTasks = (shop) => lanesOf(shop).map((l) => l.running).filter(Boolean);
 const queuedTasks = (shop) => lanesOf(shop).flatMap((l) => l.tasks);
 // Room-wide messages are retained only for contexts open when they were emitted.
-const visibleWorker = (ctx, m) => m.owner === ownerOf(ctx) || (m.room && m.recipients?.includes(ownerOf(ctx)));
+const visibleWorker = (ctx, m) => boards.showsBoard(ctx, m.owner) || (m.room && m.recipients?.includes(ownerOf(ctx)));
 const toShop = (ctx, event) => { for (const c of siblings(ctx)) if (c.screen && visibleWorker(c, event.message)) toScreen(c, event); };
 function workNote(ctx, text, error = false, origin = null, owner = ownerOf(ctx), room = false) {
-  const view = { note: text, error, ...(origin && { origin }), ...(room ? { room: true, recipients: siblings(ctx).map(ownerOf) } : { owner }) };
+  const view = { note: text, error, ...(origin && { origin }), ...(room ? { room: true, recipients: siblings(ctx).map((c) => ownerOf(c)) } : { owner }) };
   shopOf(ctx).log.push(view);
   toShop(ctx, { type: 'work', message: view });
   out(ctx, error ? red(text) : text);
@@ -107,11 +112,10 @@ async function recordedOwner(ctx, place) {
   try {
     if (place.disabled) return { origin: null };
     const r = JSON.parse(readFileSync(await ownerFile(place), 'utf8'));
-    if (r.version !== 1 || r.root !== real(ctx.cwd) || typeof r.label !== 'string' ||
+    if (r.version !== 1 || r.root !== real(boards.boardFacts(ctx).root) || typeof r.label !== 'string' ||
         typeof r.task !== 'string' || !r.task.trim() || typeof r.before !== 'string' ||
         !/^[0-9a-f]{40,64}$/.test(r.before) || !await gitOk(place.path, 'cat-file', '-e', `${r.before}^{commit}`)) return { origin: null };
-    const origin = siblings(ctx).find((c) => !c.stopped && (r.label === 'brainstorm'
-      ? c.state.brainstorm && typeof r.brainstormId === 'string' && c.state.brainstormId === r.brainstormId : c.board?.name === r.label && existsSync(c.board.dir)));
+    const origin = boards.recordOwnerContext(ctx, { label: r.label, brainstormId: r.brainstormId });
     const exists = r.label !== 'brainstorm' && boards.hasBoard(ctx, r.label);
     const owner = r.label === 'brainstorm' ? (typeof r.brainstormId === 'string' ? `brainstorm:${r.brainstormId}` : null) : r.label;
     return origin || exists ? { origin: origin ?? null, owner, label: r.label, task: r.task, before: r.before } : { origin: null };
@@ -150,11 +154,12 @@ function rememberCommits(shop, commits) {
   for (const c of commits) if (!ids.has(c.id)) { completed.push(c); ids.add(c.id); }
 }
 function workNotice(ctx) {
-  if (!ctx.board || ctx.state.brainstorm) return; // a brainstorm sends no work
+  const f = boards.boardFacts(ctx);
+  if (!f.name) return; // a brainstorm sends no work
   const shop = shopOf(ctx), reported = shop.reported ??= new Map();
-  if (!reported.has(originLabel(ctx))) reported.set(originLabel(ctx), new Set());
-  const seen = reported.get(originLabel(ctx));
-  const pending = (shop.completed ?? []).filter((c) => c.origin !== originLabel(ctx) && !seen.has(c.id));
+  if (!reported.has(f.label)) reported.set(f.label, new Set());
+  const seen = reported.get(f.label);
+  const pending = (shop.completed ?? []).filter((c) => c.origin !== f.label && !seen.has(c.id));
   if (!pending.length) return;
   const text = `Work finished elsewhere: ${pending.map((c) => `[${c.origin}] ${c.id} (${c.files.join(', ') || 'no files changed'})`).join(' · ')}`;
   const m = { speaker: 'agent-room', text };
@@ -319,7 +324,7 @@ function cancelTask(shop, t) {
 // Stop now's report in the discussion's chat too (so its agents learn it), while it is shown. A
 // round in progress takes it in its own time (as reportBack's failures).
 function stopReport(ctx, owner, logPath, text) {
-  if (!boards.showsBoard(ctx, owner) || ctx.logPath !== logPath || ctx.stopped) return;
+  if (!boards.showsBoard(ctx, owner) || boards.boardFacts(ctx).logPath !== logPath || ctx.stopped) return;
   const message = { speaker: 'agent-room', text };
   if (ctx.busy && ctx.say) {
     (ctx.workerFailures ??= []).push({ message, owner });
@@ -843,34 +848,38 @@ async function retryWork(ctx, id, settings = null) {
 
 const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
 async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onDone = null } = {}) {
+  // The workbench's facts (its folder, transcript, closing): read again once a first send opened it.
+  let f = boards.boardFacts(ctx);
   const blocked = () => ctx.stopped ? 'This room is ending'
-    : ctx.board && boards.boardFacts(ctx).closing ? 'This workbench is closing'
+    : f.dir && f.closing ? 'This workbench is closing'
     : ctx.screen.workerInfo?.disabled ? ctx.screen.workerInfo.lines[0] : null;
   const refuse = (reason) => (staged || strict) ? reason : note(ctx, `✗ ${reason} The instruction was not sent.`, true);
   const reason = blocked();
   if (reason) return refuse(reason);
   let moved = false;
-  if (!ctx.logPath) {
+  if (!f.logPath) {
     if (!ctx.openingWorkbench) {
-      moved = !!staged && !ctx.board;
-      ctx.openingWorkbench = openBoard(ctx, text, moved ? staged.folder : undefined).finally(() => { ctx.openingWorkbench = null; });
+      moved = !!staged && !f.dir;
+      ctx.openingWorkbench = boards.openWorkbench(ctx, text, moved ? staged.folder : undefined).finally(() => { ctx.openingWorkbench = null; });
     }
     const ok = await ctx.openingWorkbench;
-    if (!ok || !ctx.logPath) return (staged || strict) ? "Couldn't create the workbench folder or transcript." : undefined;
+    f = boards.boardFacts(ctx);
+    if (!ok || !f.logPath) return (staged || strict) ? "Couldn't create the workbench folder or transcript." : undefined;
     const afterOpening = blocked();
     if (afterOpening) {
-      if (moved) staged.removeFrom(join(ctx.board.dir, 'files'));
+      if (moved) staged.removeFrom(join(f.dir, 'files'));
       return refuse(afterOpening);
     }
   }
+  const files = () => join(f.dir, 'files');
   let placed = false;
   if (staged && !moved) {
-    try { text = staged.placeIn(join(ctx.board.dir, 'files')); placed = true; }
+    try { text = staged.placeIn(files()); placed = true; }
     catch (err) { return refuse(`Couldn't save the attachments: ${err.message}`); }
   }
   const err = queueWork(ctx, text, null, null, null, { onDone, strict: !!(staged || strict) });
   if (typeof err === 'string') {
-    if (moved || placed) staged.removeFrom(join(ctx.board.dir, 'files'));
+    if (moved || placed) staged.removeFrom(files());
     return (staged || strict) ? err : undefined;
   }
 }
@@ -1201,7 +1210,7 @@ function hasWorkerTask(ctx) {
 }
 function isOngoing(ctx) {
   return !!ctx.busy || hasWorkerTask(ctx)
-    || !!(ctx.board && !ctx.state.brainstorm && boards.isClosing(ctx, ctx.board.name));
+    || boards.boardClosing(ctx);
 }
 function isWorkMerged(ctx, name) {
   if (!name) return false;

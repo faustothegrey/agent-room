@@ -2518,6 +2518,20 @@ const workshopBoards = {
   // The auto dev report loop: is `owner` (a task's board) still the board this context shows, so
   // its report or failure goes into this conversation? And the report's round on that board.
   showsBoard: (ctx, owner) => ownerOf(ctx) === owner,
+  // The board a context shows: its owner (Worker tab entries, tasks, holds) and its label (task
+  // and commit labels), and the folder's open contexts (handles Workshop treats as opaque).
+  boardOwner: (ctx) => ownerOf(ctx),
+  boardLabel: (ctx) => originLabel(ctx),
+  openContexts: (ctx) => siblings(ctx),
+  // Is the board this context shows closing (Close waiting or writing)?
+  boardClosing: (ctx) => !!(ctx.board && !ctx.state.brainstorm && isClosing(ctx, ctx.board.name)),
+  // A workbench's first instruction opens it (its folder, from `folder` when attachments were staged
+  // there, and transcript). Resolves to whether it opened.
+  openWorkbench: (ctx, text, folder) => openBoard(ctx, text, folder),
+  // Lane recovery: the open context of the board a worktree's owner record names (its label, or the
+  // brainstorm's id), or null.
+  recordOwnerContext: (ctx, { label, brainstormId }) => siblings(ctx).find((c) => !c.stopped && (label === 'brainstorm'
+    ? c.state.brainstorm && typeof brainstormId === 'string' && c.state.brainstormId === brainstormId : c.board?.name === label && existsSync(c.board.dir))) ?? null,
   startReportRound: (ctx, text, { run = null } = {}) => runRound(text, ctx, { speaker: 'Worker report', run }),
   // Board `name`'s worker task records (Work in flight), which Workshop updates, and saving them.
   taskRecords: (ctx, name) => workOf(ctx, name),

@@ -1915,9 +1915,9 @@ const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNa
 const workshop = workshopModule.createWorkshop({
   boards: workshopBoards,
   appendTranscript: roomModule.appendToTranscript,
-  siblings, ownerOf, originLabel, toScreen, out, red, bold, dim, note, showHeader,
+  toScreen, out, red, bold, dim, note, showHeader,
   firstLine, clock, log, saveSettings,
-  openBoard, refreshQuota, readSchedule: (...args) => readSchedule(...args),
+  refreshQuota, readSchedule: (...args) => readSchedule(...args),
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),

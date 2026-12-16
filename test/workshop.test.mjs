@@ -12,7 +12,7 @@ import * as checkpointsStore from '../src/checkpoints.mjs';
 import { createBoards } from '../src/boards.mjs';
 import { idleBoardsWorkshop } from './helpers/boards-workshop-stub.mjs';
 
-function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWork: persistWorkOverride = null } = {}) {
+function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWork: persistWorkOverride = null, openWorkbench = async () => false } = {}) {
   let facts = { ...initialFacts };
   const notes = [];
   const logs = [];
@@ -34,6 +34,10 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWor
     saveWorkerProgress: () => {},
     showsBoard: (_c, owner) => facts.owner === owner,
     startReportRound: async () => {},
+    openContexts: () => [],
+    boardOwner: () => { throw new Error('queueWork/autoDev must use boards.boardFacts, not ownerOf'); },
+    boardLabel: () => { throw new Error('queueWork/autoDev must use boards.boardFacts, not originLabel'); },
+    openWorkbench: (...args) => openWorkbench(...args),
     taskRecords: (_ctx, name) => {
       if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
       return workQueues.get(name);
@@ -47,9 +51,6 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWor
   const workshop = createWorkshop({
     boards,
     appendTranscript: appendToTranscript,
-    siblings: () => [],
-    ownerOf: () => { throw new Error('queueWork/autoDev must use boards.boardFacts, not ownerOf'); },
-    originLabel: () => { throw new Error('queueWork/autoDev must use boards.boardFacts, not originLabel'); },
     toScreen: (_h, ev) => { screenEvents.push(ev); },
     out: () => {},
     red: (s) => s,
@@ -61,7 +62,6 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWor
     clock: () => '00:00',
     log: (_h, text) => { logs.push(text); },
     saveSettings: () => {},
-    openBoard: async () => false,
     refreshQuota: async () => {},
     defaultInstructions,
     defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
@@ -101,6 +101,7 @@ function makeWorkshopFixture(initialFacts, { readMerged = () => null, persistWor
   return {
     workshop,
     handle,
+    getFacts: () => ({ ...facts }),
     setFacts: (next) => { facts = { ...facts, ...next }; },
     notes,
     logs,
@@ -323,6 +324,10 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
   const workQueues = new Map();
   const workshop = createWorkshop({
     boards: {
+      openContexts: () => [],
+      boardOwner: () => { throw new Error('runWork must use boards.boardFacts, not ownerOf'); },
+      boardLabel: () => { throw new Error('runWork must use boards.boardFacts, not originLabel'); },
+      openWorkbench: async () => false,
       taskRecords: (_ctx, name) => {
         if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
         return workQueues.get(name);
@@ -339,9 +344,6 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
       saveWorkerProgress: (_h, info) => { savedProgress.push(info); },
     },
     appendTranscript: appendToTranscript,
-    siblings: () => [],
-    ownerOf: () => { throw new Error('runWork must use boards.boardFacts, not ownerOf'); },
-    originLabel: () => { throw new Error('runWork must use boards.boardFacts, not originLabel'); },
     toScreen: () => {},
     out: () => {},
     red: (s) => s,
@@ -353,7 +355,6 @@ test('workshop: runWork keeps originating board worktree, worker session, and re
     clock: () => '00:00',
     log: (_h, text) => { logFallbackCalls.push(text); },
     saveSettings: () => {},
-    openBoard: async () => false,
     refreshQuota: async () => {},
     defaultInstructions,
     defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
@@ -450,6 +451,10 @@ test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and paus
   const notes = [];
   const workshop = createWorkshop({
     boards: {
+      openContexts: () => [],
+      boardOwner: () => '2026-12-05-race',
+      boardLabel: () => '2026-12-05-race',
+      openWorkbench: async () => false,
       taskRecords: () => ({ queued: [], running: null, interrupted: [] }),
       saveTaskRecords: () => {},
       startReportRound: async () => {},
@@ -467,9 +472,6 @@ test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and paus
       saveWorkerProgress: () => {},
     },
     appendTranscript: appendToTranscript,
-    siblings: () => [],
-    ownerOf: () => '2026-12-05-race',
-    originLabel: () => '2026-12-05-race',
     toScreen: () => {},
     out: () => {},
     red: (s) => s,
@@ -481,7 +483,6 @@ test('workshop: finishAutoDev passes agreed branchHead to closeAndMerge and paus
     clock: () => '00:00',
     log: () => {},
     saveSettings: () => {},
-    openBoard: async () => false,
     refreshQuota: async () => {},
     defaultInstructions,
     defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
@@ -536,6 +537,10 @@ function makeAutoMergeHarness({
   const catchUpCalls = [];
   const workshop = createWorkshop({
     boards: {
+      openContexts: () => [],
+      boardOwner: () => '2026-12-05-fast',
+      boardLabel: () => '2026-12-05-fast',
+      openWorkbench: async () => false,
       taskRecords: () => ({ queued: [], running: null, interrupted: [] }),
       saveTaskRecords: () => {},
       startReportRound: async () => {},
@@ -553,9 +558,6 @@ function makeAutoMergeHarness({
       saveWorkerProgress: () => {},
     },
     appendTranscript: appendToTranscript,
-    siblings: () => [],
-    ownerOf: () => '2026-12-05-fast',
-    originLabel: () => '2026-12-05-fast',
     toScreen: () => {},
     out: () => {},
     red: (s) => s,
@@ -567,7 +569,6 @@ function makeAutoMergeHarness({
     clock: () => '00:00',
     log: () => {},
     saveSettings: () => {},
-    openBoard: async () => false,
     refreshQuota: async () => {},
     defaultInstructions,
     defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
@@ -822,6 +823,10 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
 
     const workshop = createWorkshop({
       boards: {
+        openContexts: () => [],
+        boardOwner: () => facts.owner,
+        boardLabel: () => facts.label,
+        openWorkbench: async () => false,
         taskRecords: (_ctx, name) => {
           if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
           return workQueues.get(name);
@@ -846,9 +851,6 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
         saveWorkerProgress: () => {},
       },
       appendTranscript: appendToTranscript,
-      siblings: () => [],
-      ownerOf: () => facts.owner,
-      originLabel: () => facts.label,
       toScreen: () => {},
       out: () => {},
       red: (s) => s,
@@ -860,7 +862,6 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
       clock: () => '00:00',
       log: (_h, part) => { appendFileSync(facts.logPath, part); },
       saveSettings: () => {},
-      openBoard: async () => false,
       refreshQuota: async () => {},
       defaultInstructions,
       defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
@@ -1026,6 +1027,10 @@ function makeSwitchFixture(t, { kind = 'sprint', turn, onRollbackReport = () => 
 
   const workshop = createWorkshop({
     boards: {
+      openContexts: () => [],
+      boardOwner: () => facts.owner,
+      boardLabel: () => facts.label,
+      openWorkbench: async () => false,
       taskRecords: (_ctx, name) => {
         if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
         return workQueues.get(name);
@@ -1042,9 +1047,6 @@ function makeSwitchFixture(t, { kind = 'sprint', turn, onRollbackReport = () => 
       saveWorkerProgress: () => {},
     },
     appendTranscript: appendToTranscript,
-    siblings: () => [],
-    ownerOf: () => facts.owner,
-    originLabel: () => facts.label,
     toScreen: () => {},
     out: () => {},
     red: (s) => s,
@@ -1056,7 +1058,6 @@ function makeSwitchFixture(t, { kind = 'sprint', turn, onRollbackReport = () => 
     clock: () => '00:00',
     log: (_h, part) => { appendFileSync(facts.logPath, part); },
     saveSettings: () => {},
-    openBoard: async () => false,
     refreshQuota: async () => {},
     defaultInstructions,
     defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
@@ -1228,6 +1229,10 @@ function makeQuotaGuardHarness({
 
   const workshop = createWorkshop({
     boards: {
+      openContexts: () => [],
+      boardOwner: () => '2026-12-13-guard',
+      boardLabel: () => '2026-12-13-guard',
+      openWorkbench: async () => false,
       taskRecords: (_ctx, name) => {
         if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
         return workQueues.get(name);
@@ -1255,9 +1260,6 @@ function makeQuotaGuardHarness({
       saveWorkerProgress: () => {},
     },
     appendTranscript: appendToTranscript,
-    siblings: () => [],
-    ownerOf: () => '2026-12-13-guard',
-    originLabel: () => '2026-12-13-guard',
     toScreen: () => {},
     out: () => {},
     red: (s) => s,
@@ -1269,7 +1271,6 @@ function makeQuotaGuardHarness({
     clock: () => '00:00',
     log: () => {},
     saveSettings: () => {},
-    openBoard: async () => false,
     refreshQuota: async (_h, q) => { refreshQuotaCalls.push(q); },
     readSchedule: () => ({ quotaFloor: currentFloor, tasks: [] }),
     defaultInstructions,
@@ -1549,6 +1550,7 @@ test('workshop: failed persistWork on queue stops the send, reports the text to 
     name: '2026-12-14-wb',
     owner: 'board:2026-12-14-wb',
     label: '2026-12-14-wb',
+    logPath: '/tmp/wb-session.md',
   }, {
     persistWork: (_h, name, opts) => {
       persistCalls.push({ name, strict: !!opts?.strict });
@@ -1597,12 +1599,17 @@ test('workshop: onDone reports tested evidence with replyId from recordTested, a
     owner: '2026-12-15-wb-tested',
     label: '2026-12-15-wb-tested',
     dir: null,
+    logPath: join(tmp, 'transcript.md'),
     root: tmp,
     hasAgents: false,
   };
   const place = { top: tmp, path: tmp, cwd: tmp, branch: `worker/${facts.name}`, lane: facts.name };
   const workshop = createWorkshop({
     boards: {
+      openContexts: () => [],
+      boardOwner: () => facts.owner,
+      boardLabel: () => facts.label,
+      openWorkbench: async () => false,
       taskRecords: (_ctx, name) => {
         if (!workQueues.has(name)) workQueues.set(name, { queued: [], running: null, interrupted: [] });
         return workQueues.get(name);
@@ -1620,9 +1627,6 @@ test('workshop: onDone reports tested evidence with replyId from recordTested, a
       saveWorkerProgress: () => {},
     },
     appendTranscript: () => ({ ok: true }),
-    siblings: () => [],
-    ownerOf: () => facts.owner,
-    originLabel: () => facts.label,
     toScreen: () => {},
     out: () => {},
     red: (s) => s,
@@ -1634,7 +1638,6 @@ test('workshop: onDone reports tested evidence with replyId from recordTested, a
     clock: () => '00:00',
     log: () => {},
     saveSettings: () => {},
-    openBoard: async () => false,
     refreshQuota: async () => {},
     defaultInstructions,
     defaultFormattedTurn: async (worker, prompt, { onTurn }) => {
@@ -1734,13 +1737,13 @@ test('workshop: a rollback report goes to a left board\'s own transcript only wh
 });
 
 // Boards' workshopBoards calls for the auto dev report loop, on a real Boards without ui.mjs.
-function makeReportPortBoards(t) {
+function makeReportPortBoards(t, { boardsWorkshop = idleBoardsWorkshop() } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'workshop-boards-port-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const rounds = [];
   const contexts = [];
   const boards = createBoards({
-    boardKinds, checkpointsStore, workerFacts: {}, boardsWorkshop: idleBoardsWorkshop(),
+    boardKinds, checkpointsStore, workerFacts: {}, boardsWorkshop,
     siblings: () => contexts,
     ownerOf: (c) => c.board?.name ?? 'room',
     originLabel: (c) => c.board?.name ?? 'brainstorm',
@@ -1785,4 +1788,103 @@ test('workshopBoards: taskRecords are one room-wide record per board, and saveTa
   const saved = boards.readCheckpoint(a, name);
   assert.equal(saved.fresh, true);
   assert.deepEqual(saved.work.queued, [{ id: 'r1', task: 'implement', at: '2026-12-16T10:00:00.000Z' }]);
+});
+
+test('workshopBoards: the board a context shows (owner, label, closing), the open contexts, and the open context a worktree owner record names', (t) => {
+  const { port, makeCtx } = makeReportPortBoards(t);
+  const alpha = makeCtx('2026-12-16-alpha'), empty = makeCtx(null);
+  const brainstorm = makeCtx(null);
+  Object.assign(brainstorm.state, { brainstorm: true, brainstormId: 'b1' });
+  mkdirSync(alpha.board.dir, { recursive: true });
+  assert.equal(port.boardOwner(alpha), '2026-12-16-alpha');
+  assert.equal(port.boardLabel(alpha), '2026-12-16-alpha');
+  assert.equal(port.boardOwner(empty), 'room');
+  assert.equal(port.boardLabel(empty), 'brainstorm');
+  assert.deepEqual(port.openContexts(alpha), [alpha, empty, brainstorm]);
+
+  assert.equal(port.boardClosing(alpha), false);
+  assert.equal(port.isClosing(alpha, '2026-12-16-alpha'), false);
+  alpha.boardsRoom.closing.set('2026-12-16-alpha', { waiting: true });
+  assert.equal(port.boardClosing(alpha), true);
+  assert.equal(port.boardClosing(empty), false);
+
+  assert.equal(port.recordOwnerContext(empty, { label: '2026-12-16-alpha' }), alpha);
+  assert.equal(port.recordOwnerContext(empty, { label: 'brainstorm', brainstormId: 'b1' }), brainstorm);
+  assert.equal(port.recordOwnerContext(empty, { label: 'brainstorm', brainstormId: 'other' }), null);
+  alpha.stopped = true;
+  assert.equal(port.recordOwnerContext(empty, { label: '2026-12-16-alpha' }), null, 'a stopped context is not the owner');
+});
+
+test('workshop: a first workbench send opens the workbench through workshopBoards and reads its new folder and transcript from refreshed board facts', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'workshop-wb-open-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const opened = [];
+  let f;
+  f = makeWorkshopFixture({ kind: 'workbench', hasWorker: true, allowsAutoDev: false, started: false, name: null, dir: null, logPath: null,
+    owner: 'no discussion:x', label: 'no discussion', root }, {
+    openWorkbench: async (ctx, text, folder) => {
+      opened.push({ ctx, text, folder });
+      const dir = join(root, 'discussions', '2026-12-16-wb');
+      f.setFacts({ name: '2026-12-16-wb', dir, logPath: join(dir, 'transcripts', 'session.md'), owner: '2026-12-16-wb', label: '2026-12-16-wb' });
+      return true;
+    },
+  });
+  // Attachments staged before the board existed move with it (`folder`); none is placed again.
+  const placed = [];
+  const staged = { folder: '/staging', placeIn: (dir) => { placed.push(dir); return 'never'; }, removeFrom: () => {} };
+  assert.equal(await f.workshop.sendWorkbenchInstruction(f.handle, 'Build it', staged), undefined);
+  assert.deepEqual(opened.map((o) => [o.ctx === f.handle, o.text, o.folder]), [[true, 'Build it', '/staging']]);
+  assert.deepEqual(placed, []);
+  const lane = f.workshop.workerLane(f.handle, '2026-12-16-wb');
+  assert.deepEqual(lane.tasks.map((x) => [x.text, x.owner, x.label]), [['Build it', '2026-12-16-wb', '2026-12-16-wb']]);
+  assert.deepEqual(f.persisted, ['2026-12-16-wb']);
+
+  // Open again (now started): attachments go into the open workbench's files/ folder.
+  const again = [];
+  const staged2 = { folder: '/staging2', placeIn: (dir) => { again.push(dir); return 'Second, with files'; }, removeFrom: () => {} };
+  await f.workshop.sendWorkbenchInstruction(f.handle, 'Second', staged2);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(again, [join(f.getFacts().dir, 'files')]);
+
+  // Opening fails: nothing is queued.
+  const g = makeWorkshopFixture({ kind: 'workbench', hasWorker: true, name: null, dir: null, logPath: null, root }, { openWorkbench: async () => false });
+  assert.equal(await g.workshop.sendWorkbenchInstruction(g.handle, 'x', undefined, { strict: true }), "Couldn't create the workbench folder or transcript.");
+  assert.equal(g.lanePlaceCalls.length, 0);
+});
+
+test('workshop: lane recovery reads the worktree owner record and holds the lane for the open board it names, through real Boards and Workshop ports', async (t) => {
+  let workshop;
+  const port = new Proxy({}, { get: (_, name) => (...args) => workshop.boardsWorkshop[name](...args) });
+  const { cwd, boards, makeCtx } = makeReportPortBoards(t, { boardsWorkshop: port });
+  const name = '2026-12-16-held';
+  const gitDir = join(cwd, 'git-held');
+  mkdirSync(gitDir, { recursive: true });
+  const before = 'a'.repeat(40);
+  const place = { path: join(cwd, 'tree'), branch: `worker/${name}`, lane: name };
+  writeFileSync(join(gitDir, 'agent-room-task.json'), JSON.stringify({ version: 1, root: cwd, label: name, task: 'implement', before }));
+  const notes = [];
+  workshop = createWorkshop({
+    boards: boards.workshopBoards,
+    appendTranscript: appendToTranscript,
+    toScreen: () => {}, out: () => {}, red: (s) => s, bold: (s) => s, dim: (s) => s,
+    note: (_c, text, error = false) => { notes.push({ text, error }); }, showHeader: () => {},
+    firstLine: (s) => String(s ?? '').split('\n', 1)[0], clock: () => '00:00', log: () => {}, saveSettings: () => {}, refreshQuota: async () => {},
+    defaultInstructions, defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
+    real: (p) => p, git: async (_d, ...args) => (args[1] === '--absolute-git-dir' ? gitDir : ''), gitOk: async () => true, labelledCommits: async () => [],
+    lanePlace: async () => place, existingLanes: async () => [], worktreeStatus: async () => ({ exists: true, treeDirty: true }),
+    workerGitFacts: async () => ({}), checkWorkerReport: () => [], NOTES: '.worker-notes', WORKER_BRANCH: 'worker/main',
+    plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`, laneOf: (c) => c.board?.name ?? null,
+    refreshWorker: async () => ({}), worktreeFingerprint: async () => '', recordTested: async () => {},
+  });
+  const held = makeCtx(name);
+  const other = makeCtx('2026-12-16-other');
+  mkdirSync(held.board.dir, { recursive: true });
+
+  assert.equal(await workshop.recoverWorkerOwner(other, name), true);
+  const lane = workshop.workerLane(other, name);
+  assert.equal(lane.blockedBy.origin, held, 'the open context the record names');
+  assert.deepEqual([lane.blockedBy.owner, lane.blockedBy.label, lane.blockedBy.task, lane.blockedBy.before], [name, name, 'implement', before]);
+  assert.match(workshop.workerHold(held), /its worker edits from "implement" are unresolved/);
+  assert.equal(workshop.workerHold(other), null);
+  assert.ok(notes.some((n) => n.error && /the worker lane of \[2026-12-16-held\] holds them/.test(n.text)));
 });

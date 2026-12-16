@@ -12,7 +12,7 @@ flowchart LR
     Schedule["Schedule<br/>Timed research & quota guard"]
     Queue["Queue<br/>Room-local board queue & launch"]
     LaneActions["LaneActions<br/>Merge, discard, catch-up & workerInfo"]
-    subgraph Core["Shared ctx & callbacks (Boards ↔ Workshop)"]
+    subgraph Core["Boards ↔ Workshop (narrow ports, one ctx)"]
       Boards["Boards<br/>Kind policy, lifecycle & checkpoints"]
       Worker["Worker<br/>Queues, auto dev & holds"]
     end
@@ -38,8 +38,9 @@ flowchart LR
   LaneActions -->|closes & clears sessions via| Boards
   LaneActions -->|locks, holds & broadcasts via| Worker
   Worker -->|reads board facts & saves progress via| Boards
+  Boards -->|asks tasks, holds & worker sessions via| Worker
   Worker -->|appends worker reports via| Conversation
-  RoomWiring <-->|shares ctx & callbacks with| Core
+  RoomWiring -->|wires ports & helpers for| Core
   RoomWiring -->|emits state & boardPolicy to| DocsServer
   DocsServer <-->|"streams SSE & takes HTTP/WS commands"| RoomPage
   Boards -->|stores checkpoints & closed state in| Checkpoints
