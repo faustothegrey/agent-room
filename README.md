@@ -42,19 +42,18 @@ mode; `/docs` opens a document separately in the browser.
 
 ## A quick tour
 
-- **The screen:** the header has three zones (**Room**, **Activity**, **Monitoring**); a far-left
-  **Control bar** opens **Boards** and six services (**Providers**, **Instructions**, **Schedule**,
-  **My notes**, **Office**, and local **Terminal**) alongside the **Discussion / Worker** pane and
-  the **Side pane** (**Explorer**, **Document** and **Preview**).
-- **Boards:** a folder can have several boards open at once — sprints, workbenches, research boards,
-  analysis boards and brainstorms — each with its own sessions, saved files under `discussions/` or
-  `brainstorms/`, and local checkpoints.
-- **Conversation & summaries:** agents take turns in order until everyone passes consecutively, a
-  turn fails, or the lap cap is reached; **Summarize** (automatic in sprints) asks the agents to
-  agree a structured summary under **Agreed**, **Disputed**, **Open**, **Next step** and **Later**.
-- **Worker & auto dev:** the worker works in a Git worktree per sprint (`<repo>.workers/<name>/` on
-  `worker/<name>`), runs instructions one at a time per sprint, and **Auto dev** can relay agreed
-  summary instructions to the worker and merge on an agreed `Outcome: FINISH`.
+- **The screen:** a three-zone header, a far-left Control bar for boards and local services, the
+  conversation pane, and a side pane for browsing files, reviewing documents, and previewing a local
+  app — see [RoomPage.md](docs/reference/RoomPage.md#the-header).
+- **Boards:** sprints, workbenches, research boards, analysis boards, and brainstorms can run side
+  by side in one room, with saved files and local checkpoints — see
+  [Boards.md](docs/reference/Boards.md#sprints-and-saved-files).
+- **Conversation & summaries:** discussion agents take turns around your messages and produce
+  agreed summaries — see [Conversation.md](docs/reference/Conversation.md#turns-and-passes) and
+  [Summaries](docs/reference/Conversation.md#summaries).
+- **Worker & auto dev:** a separate worker agent carries out implementation instructions in its own
+  Git worktree, and auto dev can relay agreed instructions back and forth — see
+  [Worker.md](docs/reference/Worker.md#worker-panel) and [Auto dev](docs/reference/Worker.md#auto-dev).
 
 ## Reference
 
@@ -64,12 +63,12 @@ in the relevant file under `docs/reference/`, not in `README.md`.
 | Area | Reference & main headings | Covers |
 |---|---|---|
 | Room page | [RoomPage.md](docs/reference/RoomPage.md) — [Header](docs/reference/RoomPage.md#the-header), [Layout](docs/reference/RoomPage.md#board-layout-and-panes), [Control bar](docs/reference/RoomPage.md#control-bar-and-services-panel), [Boards panel](docs/reference/RoomPage.md#boards-panel), [Side pane](docs/reference/RoomPage.md#side-pane-explorer-document-and-preview), [Attention API](docs/reference/RoomPage.md#attention-api), [Chrome badge](docs/reference/RoomPage.md#chrome-attention-badge) | Page URLs, header, tabs, Boards list, Peek, Explorer/Document/Preview, pointing, Focus mode, Office, Attention API and Chrome extension. |
-| Boards | [Boards.md](docs/reference/Boards.md) — [Sprints and saved files](docs/reference/Boards.md#sprints-and-saved-files), [Room types](docs/reference/Boards.md#room-types-roommd) | Sprints, brainstorms, workbenches, research and analysis boards, checkpoints, Resume/Start fresh, conversions, Close and `room.md`. |
+| Boards | [Boards.md](docs/reference/Boards.md) — [Sprints and saved files](docs/reference/Boards.md#sprints-and-saved-files), [Interrupted worker recovery](docs/reference/Boards.md#interrupted-worker-tasks-and-recovery), [Room types](docs/reference/Boards.md#room-types-roommd) | Sprints, brainstorms, workbenches, research and analysis boards, checkpoints, Resume/Start fresh, interrupted worker recovery, conversions, Close and `room.md`. |
 | Conversation | [Conversation.md](docs/reference/Conversation.md) — [Turns and passes](docs/reference/Conversation.md#turns-and-passes), [Summaries](docs/reference/Conversation.md#summaries) | Discussion turns, `@name`, passes, lap caps, agreed summaries and auto-summarize. |
 | Providers | [Providers.md](docs/reference/Providers.md) — [Choose providers](docs/reference/Providers.md#choose-providers-and-models), [Usage and quota](docs/reference/Providers.md#usage-and-quota), [Provider health](docs/reference/Providers.md#provider-health-and-monitoring), [Agents' Chrome](docs/reference/Providers.md#agents-chrome-claude-codex-and-agy) | Provider and model selection, defaults, token/quota gauges, health/permission/capability checks, leftovers and shared Agents' Chrome. |
 | Worker | [Worker.md](docs/reference/Worker.md) — [Worker panel](docs/reference/Worker.md#worker-panel), [Auto dev](docs/reference/Worker.md#auto-dev), [Merge and Close](docs/reference/Worker.md#merge-and-close), [Worktrees](docs/reference/Worker.md#the-workers-worktrees) | Worker tab, Capture UI live, Stop controls, auto dev cycles, Merge / Merge and Close / Close and Discard, rollbacks and worktrees. |
 | Queue | [QueueAndSchedule.md#queue](docs/reference/QueueAndSchedule.md#queue) | Room-local board queue (`discussions/queue/`), agent-queued follow-ups, launch verification and `.continued-from`. |
-| Schedule | [QueueAndSchedule.md#schedule](docs/reference/QueueAndSchedule.md#schedule) | One-shot and daily research, scheduled queued boards, delegated follow-up scheduling and the quota guard. |
+| Schedule | [QueueAndSchedule.md#schedule](docs/reference/QueueAndSchedule.md#schedule) — [Delegated follow-up](docs/reference/QueueAndSchedule.md#delegated-follow-up-scheduling) | One-shot and daily research, scheduled queued boards, delegated follow-up scheduling and the quota guard. |
 | Replication | [Replication.md](docs/reference/Replication.md) — [Replicate sprints](docs/reference/Replication.md#replicate-sprints-between-nodes) | Pairing peer servers, closed-sprint snapshots in `.agent-room/`, background sync and read-only peer views. |
 | Local services | [LocalServices.md](docs/reference/LocalServices.md) — [MCP service](docs/reference/LocalServices.md#mcp-service-hermes), [My notes](docs/reference/LocalServices.md#my-notes), [Terminal](docs/reference/LocalServices.md#terminal) | Local MCP stdio bridge for Hermes, per-room personal notes with tags, and the loopback-only host shell. |
 | Launch | [Launch.md](docs/reference/Launch.md) — [Options and commands](docs/reference/Launch.md#launch-options-and-commands), [Dock launcher](docs/reference/Launch.md#macos-dock-launcher), [Reload/Restart/Quit](docs/reference/Launch.md#reload-restart-quit-room-and-shutdown-server), [Access and limits](docs/reference/Launch.md#access-and-limits) | CLI flags, slash commands, macOS Dock app, Reload/Restart/Quit/Shutdown and access/security limits. |
@@ -82,9 +81,13 @@ and [docs/maps/README.md](docs/maps/README.md) for the domain maps of the code. 
 apply only to agents started by the room in their respective roles; they are not instructions for
 someone editing agent-room's source.
 
-Run `npm test` for the fast suite and the TypeScript check of opted-in JavaScript, `npm run test:slow` for the slow suite, or `npm run test:all` for both; in the fast suite a test that runs longer than 60 seconds fails by name, and a whole run longer than 10 minutes (for example one kept alive by a leaked timer or socket) is stopped with an error and a non-zero exit, without updating `test/slow.txt` or `test/.timings.json`; set `AGENT_ROOM_TEST_READONLY=1` for verification runs that must not update `test/slow.txt` or `test/.timings.json`. Tests exercise provider arguments with fake runners, round logic, HTTP endpoints,
-settings persistence across CLI restarts, and screen/terminal coordination; they do not establish
-live provider access or browser appearance.
+See [AGENT.md](AGENT.md) (rule 6) for the fast/slow test suites and `AGENT_ROOM_TEST_READONLY=1`.
+`npm test` also runs the TypeScript check of opted-in JavaScript; in the fast suite, a test running
+longer than 60 seconds fails by name, and a whole run longer than 10 minutes (for example one kept
+alive by a leaked timer or socket) stops with an error and a non-zero exit without updating
+`test/slow.txt` or `test/.timings.json`. Tests exercise provider arguments with fake runners, round
+logic, HTTP endpoints, settings persistence across CLI restarts, and screen/terminal coordination;
+they do not establish live provider access or browser appearance.
 
 For unfinished decisions, historical designs and deferred research, start at
 [the discussions index](discussions/README.md).

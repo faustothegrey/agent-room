@@ -47,6 +47,8 @@ node src/cli.mjs --help
 
 ## macOS Dock launcher
 
+### Building the launcher and icon
+
 Build or replace the launcher after quitting its existing instance:
 
 ```sh
@@ -55,10 +57,7 @@ rm -rf "$HOME/Applications/Agent Room.app" # osacompile ignores -s (stay open) w
 osacompile -s -o "$HOME/Applications/Agent Room.app" scripts/dock-launcher.applescript
 ```
 
-Then give it the room's icon. The Dock artwork in `scripts/icon.svg` places the mark
-from `web/public/favicon.svg` on a light rounded tile. Keep the mark in both files in
-sync. Building the icon requires `rsvg-convert` (`brew install librsvg`). Re-signing is
-required after changing the bundle:
+Give it the room's icon (requires `rsvg-convert` via `brew install librsvg`; keep the mark in `scripts/icon.svg` and `web/public/favicon.svg` in sync; re-signing is required after changing the bundle):
 
 ```sh
 app="$HOME/Applications/Agent Room.app"; icons="$(mktemp -d)/applet.iconset"; mkdir "$icons"
@@ -71,80 +70,30 @@ plutil -remove CFBundleIconName "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 ```
 
-Drag the app into the Dock. The app serves nothing itself: the server is one agent-room process
-(`node src/cli.mjs`), which is the web server and every room's conversation and agents' sessions.
-If such a process already answers on port 5566 (wherever it was started, and in whatever folder),
-the app opens its first room's page. Otherwise it runs
-`npm start -- --open` in the fixed project path `/Users/fausto/Software/agent-room`, without
-replication. To replicate with charon again (reusing the saved pairing), add
-`--node Mac --peer charon=http://192.168.178.70:5566` to that command in the script and rebuild the
-app; rebuild it too if the checkout changes.
-Only the app reuses a running process: `npm start` in a terminal still moves to a free port when
-5566 is taken.
+### Behaviour and logs
 
-The app then follows the process's heartbeat every three seconds. The process keeps running when
-you close the browser window: clicking the Dock icon again opens its page in a new tab. Restart
-keeps the app running. When the process stops (Shutdown server, or quitting its last room), the
-app quits too; quitting the app from the Dock shuts the server down the same way (`POST /__shutdown`).
-
-The script checks for `node`, `claude` and `codex` through a login shell with Homebrew and
-`~/.local/bin` paths. Its log is `~/Library/Logs/agent-room.log`, replaced on each launch.
-If a process the app started fails to start or ends with an error, an alert shows the log's tail. Discussion transcripts remain in their
-own folders.
+- Drag `Agent Room.app` into the Dock. It serves nothing itself: the server is one `node src/cli.mjs` process for all rooms.
+- If a server already answers on port `5566` (wherever started and in whatever folder), the app opens its first room's page; otherwise it runs `npm start -- --open` in `/Users/fausto/Software/agent-room` without replication (to replicate with `charon`, add `--node Mac --peer charon=http://192.168.178.70:5566` to the script and rebuild; rebuild too if the checkout changes). Only the app reuses a running process: `npm start` in a terminal still picks a free port when `5566` is taken.
+- The app follows the server's 3-second heartbeat. Closing the browser leaves the server running (clicking the Dock icon opens a new tab); Restart keeps the app running. When the server stops (Shutdown server or quitting its last room), the app quits too; quitting the app from the Dock shuts the server down via `POST /__shutdown`.
+- The script checks for `node`, `claude`, and `codex` through a login shell with Homebrew and `~/.local/bin` paths. Its log is `~/Library/Logs/agent-room.log` (replaced on each launch); if a server it started fails to start or ends with an error, an alert shows the log's tail. Transcripts remain in their own folders.
 
 ## Reload, Restart, Quit room and Shutdown server
 
-- **Reload:** load code and rulebook edits between discussion commands without losing the
-  current conversation. Open pages refresh by themselves when the page's own code changed,
-  keeping what you were typing. An update from the code before each discussion had its own worker
-  queue can't be reloaded: Reload (and dev mode's) is refused in every room with "This update
-  changes the worker's queues: Restart to apply it (Reload can't).", and so is opening another
-  discussion in a folder meanwhile; everything goes on with the previous code until Restart.
-- **Restart:** click twice to replace the server process on the same address, for changes Reload
-  can't load (such as `cli.mjs`). It acts on the whole server: the new process brings back every
-  room, each with its current agents and worker, and resumes each one's discussion in use from its
-  latest checkpoint (below): the same agent and worker sessions and chat, as of its last round.
-  Open pages reload by themselves. Reload also applies to every room, each between its own rounds.
-- **Quit room:** click twice to end this room only, closing every discussion open in its folder. It waits for the round in progress (and lines
-  queued before it) for at most 30 seconds; then the room's agents are stopped mid-turn, so the
-  round ends as failed. Its running agent and worker programs are stopped before its state goes; a
-  worker stopped in the middle of an instruction, agents stopped mid-turn, or queued instructions
-  not started are reported on the screen and in the log. The server's other rooms keep running;
-  when the last room quits, the server ends.
-  Provider programs run in separate process groups; cleanup stops their child commands too
-  (SIGTERM, then SIGKILL after 5 seconds). Commands that deliberately detach into a new session
-  escape this group; stopping those would require OS supervision.
-
-- **Shutdown server:** click twice to end every room, then the server. The button, the Dock app's
-  Quit and `curl` all use the server's address `POST /__shutdown` (from a room page's own host and
-  origin); typing `/shutdown` in a room does the same. If any room has a discussion round or worker instruction running, Shutdown and Restart first list those rooms and require confirmation. Running workers may be stopped at once, leaving partial changes. The page asks before retrying; unconfirmed requests to the endpoint return HTTP 409 with the warning (confirmation uses `?confirmed=yes`). The Dock launcher shows the same warning in a native Cancel / Shutdown dialog; Cancel leaves both the launcher and server running. Otherwise Shutdown and Restart start at once; each
-  room then ends as with Quit room, within the same 30 seconds. Reload waits behind an ongoing
-  round and its automatic summary.
+- **Reload:** loads code and rulebook edits across every room (each between its own rounds, waiting behind an ongoing round and its automatic summary) without losing conversations. Open pages refresh automatically when built assets changed, keeping what you were typing.
+- **Restart:** click twice to replace the server process on the same address, for changes Reload cannot load (such as `cli.mjs`, `host-shell.mjs`, or `notes.mjs`). It acts on the whole server: the new process brings back every room with its current agents and worker, resuming each active board from its latest checkpoint (the same agent and worker sessions and chat, as of its last round; see [Checkpoints, Continue, Resume and Start fresh](Boards.md#checkpoints-continue-resume-and-start-fresh)), and open pages reload automatically.
+- **Quit room:** click twice to end this room only, closing every board open in its folder. It waits up to 30 seconds for an in-progress round (and lines queued before it), then stops agents mid-turn (ending the round as failed) and stops running agent and worker programs before clearing state; interrupted workers, mid-turn agents, and unstarted queued instructions are reported on screen and in the log. Other rooms keep running; when the last room quits, the server ends.
+  - Provider programs run in separate process groups; cleanup sends `SIGTERM`, then `SIGKILL` after 5 seconds, stopping child commands too (commands that deliberately detach into a new session escape this group and require OS supervision).
+- **Shutdown server:** click twice to end every room, then the server. The button, Dock Quit, `/shutdown`, and `curl` all use `POST /__shutdown` (from a room page's own host and origin).
+  - If any room has a running discussion round or worker instruction, Shutdown and Restart list those rooms and require confirmation (running workers may be stopped at once, leaving partial changes): the page asks before retrying, unconfirmed endpoint requests return HTTP 409 (confirmation uses `?confirmed=yes`), and the Dock launcher shows a native Cancel / Shutdown dialog (Cancel leaves both running). Otherwise Shutdown and Restart start immediately; each room ends as with Quit room within 30 seconds.
 
 ## Access and limits
 
-Agents have full filesystem access. Keeping brainstorming output inside the active discussion
-is an instruction, not a sandbox. The worker may edit files and run commands where you ask.
-
-Claude discussion agents and workers get pre-approved Bash, file tools, web search/fetch,
-sub-agents, skills, and the allowed look-and-click Chrome tools.
-Claude uses strict MCP configuration rather than your claude.ai connectors. Codex discussion
-agents and workers run without a sandbox and with live web search configured. Agy discussion agents
-and workers use `--dangerously-skip-permissions`; Agy also loads its own local instructions. Its
-rulebook is prefixed to the first prompt and sent again when it changes.
-
-The server listens on `0.0.0.0`: devices on the LAN can open its printed IP address and
-send instructions to local agents. This version has no authentication; use it on a trusted LAN. Browser input endpoints require the room's own origin
-when supplied and JSON requests. The **Terminal** service is for this computer only: its token
-and WebSocket requests are refused unless they come from a loopback address, name the server
-as `localhost`, `127.0.0.1` or `[::1]`, and (for the WebSocket) carry a matching Origin and the
-server's random token, as in ghostty-web's demo server. It runs with your account's rights, like
-the agents; any program on this computer that sends those headers can reach it. The **My notes**
-service works from the room's own addresses, like the rest of the room: every request must name the
-server by one of them (`localhost`, `127.0.0.1`, `[::1]`, this machine's hostname and `.local`
-name, or its IPv4 addresses; Tailscale MagicDNS names are not among them), an Origin, when sent,
-must match that Host, and its changes must be JSON. Notes stay stored on the agent-room computer. There is no remote stop,
-automatic recovery after a crash (Resume each discussion from its checkpoint), streaming reply
-display, or live app preview. Discussion-to-worker relay exists only as [auto dev](Worker.md#auto-dev), started from the screen; auto-merge and push run only when auto dev with at least 2
-enabled discussion agents ends on an agreed `Outcome: FINISH` and every merge check passes (with
-fewer than 2 agents, or outside auto dev, merging stays manual).
+- **Filesystem and CLI permissions:** agents have full filesystem access; keeping discussion output inside the active board is an instruction, not a sandbox, and the worker may edit files and run commands where asked.
+  - Claude gets pre-approved Bash, file tools, web search/fetch, sub-agents, skills, and allowed look-and-click Chrome tools, with strict MCP configuration (not your claude.ai connectors).
+  - Codex runs without a sandbox and with live web search configured.
+  - Agy runs with `--dangerously-skip-permissions` and also loads its own local instructions; its rulebook is prefixed to the first prompt and resent when it changes.
+- **Network and LAN access:** the server listens on `0.0.0.0`, so devices on the LAN can open its printed IP address and send instructions to local agents. This version has no authentication — use it on a trusted LAN. Browser input endpoints require JSON requests and the room's own Origin when supplied.
+- **Local service restrictions:**
+  - **Terminal** is loopback-only: its token and WebSocket requests are refused unless from loopback with Host `localhost`, `127.0.0.1`, or `[::1]` and (for WebSocket) a matching Origin and the server's random token (as in ghostty-web's demo server). It runs with your account's rights; any local program sending those headers can reach it.
+  - **My notes** works from the room's own addresses (`localhost`, `127.0.0.1`, `[::1]`, this machine's hostname and `.local` name, or its IPv4 addresses; Tailscale MagicDNS names are excluded), requiring a matching Origin when sent and JSON for changes; notes stay stored on the agent-room computer.
+- **Current limits:** no remote stop, no automatic crash recovery (Resume each board from its checkpoint), no streaming reply display, and no live app preview. Discussion-to-worker relay exists only as [auto dev](Worker.md#auto-dev) from the screen; automatic merge runs only under the conditions in [Automatic merge on `FINISH`](Worker.md#automatic-merge-on-finish).

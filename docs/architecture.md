@@ -81,7 +81,7 @@ flowchart LR
   M -. callbacks .-> UI
 ```
 
-The single Node server serves the built room page at `/__room` (and each room’s `/r/<room>/__room`); `/__next` bookmarks redirect there. `npm start` builds and watches `web/` in the background. A direct start builds when the page is missing or older than its sources; build failure leaves the server running. Open pages compare the built-asset version on the room event stream after a rebuild or Reload.
+The single Node server serves the built room page (see [Page URLs and bookmarks](reference/RoomPage.md#page-urls-and-bookmarks) for `/__room` and `/__next` redirects). `npm start` builds and watches `web/` in the background. A direct start builds when the page is missing or older than its sources; build failure leaves the server running. Open pages compare the built-asset version on the room event stream after a rebuild or Reload.
 
 ## Hot reload and dev mode
 
