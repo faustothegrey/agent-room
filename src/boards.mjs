@@ -862,8 +862,7 @@ function saveCheckpoint(ctx, { rethrow = false } = {}) {
       ...base, ...(ctx.state.workbench && { workbench: true }), ...(ctx.state.research && { research: true }), ...(ctx.state.analysis && { analysis: true }), workerSpec: ctx.workerSpec,
       sessions: [...r.sessions, [worker, ctx.sessions.get(worker) ?? {}]], ...rest,
       worker: boardsWorkshop.workerLog(ctx, { origin: originLabel(ctx) }),
-      workerBriefed: ctx.workerBriefed ?? null, workerTree: ctx.workerTree ?? null,
-      workerLabel: ctx.workerLabel ?? null, workerHandoff: !!ctx.workerHandoff, workerSeat: ctx.workerSeat ??= randomBytes(6).toString('hex'),
+      ...savedWorkerProgress(boardsWorkshop.workerProgress(ctx)),
       work: workOf(ctx, d.name),
     });
     ctx.checkpointError = null;
@@ -1018,13 +1017,13 @@ async function loadCheckpoint(ctx, saved, name, brainstorm = false, directory = 
     Object.assign(ctx, loaded, {
       board: { ...saved.discussion, dir }, agentSpecs: saved.agentSpecs, workerSpec,
       sessions, state, logPath, pendingLog: '', totals: saved.totals ?? {},
-      workerBriefed: saved.workerBriefed ?? null, workerTree: saved.workerTree ?? null,
-      workerLabel: saved.workerLabel ?? null, workerHandoff: !!saved.workerHandoff, workerSeat: saved.workerSeat ?? randomBytes(6).toString('hex'),
-      agentsStarted: true, autoDev: null, autoDevSent: [], workDispatchedLen: 0, workReady: false, freshSummary: null,
+      agentsStarted: true, freshSummary: null,
       lastRound: { sessions: saved.sessions.filter(([key]) => !String(key).startsWith('worker:')), state: saved.state, totals: saved.totals ?? {}, doc: saved.doc ?? null },
     });
-    const busy = leftWorker(ctx, saved.workerSeat); // its worker, still at work since it was left
-    if (busy) reattachWorker(ctx, busy);
+    boardsWorkshop.endBoardWork(ctx);
+    // Its worker's briefing, or its very worker, still at work since it was left.
+    boardsWorkshop.resumeBoardWorker(ctx, { briefed: saved.workerBriefed ?? null, tree: saved.workerTree ?? null,
+      label: saved.workerLabel ?? null, handoff: !!saved.workerHandoff, seat: saved.workerSeat ?? null });
     Object.assign(ctx.screen, { transcript: state.transcript, doc: saved.doc ?? null, thinking: null, status: null });
     // Its own part of the Worker tab, unless the tab (shared by the folder's discussions) still has it.
     const own = Array.isArray(saved.worker) ? saved.worker.filter((m) => m?.origin === label) : [];
@@ -1055,43 +1054,22 @@ async function leaveSession(ctx, why) {
 // ── A worker session per discussion ──
 // The worker session belongs to its discussion (or brainstorm). When that session ends in a
 // context (New discussion, Resume, Start fresh, New brainstorm, Close), the agent, its session and
-// its briefing go with it as its seat: the tasks already sent to it finish there, their reports go
-// to that discussion's transcript and checkpoint (saveLeftWorker), and nothing waits. The context
-// gets a new agent on a fresh session; Resume then puts the discussion's own back (reattachWorker).
-// The old session object is never changed (reset would change it under a running task).
+// its briefing go with it as its seat (Workshop's leaveBoardWorker): the tasks already sent to it
+// finish there, their reports go to that discussion's transcript and checkpoint (saveLeftWorker),
+// and nothing waits. The context gets a new agent on a fresh session; Resume then puts the
+// discussion's own back (Workshop's resumeBoardWorker).
 function detachWorker(ctx) {
-  const old = ctx.worker;
-  if (!old) return;
-  const key = `worker:${parseSpec(ctx.workerSpec ?? 'claude:Worker', true).name}`;
-  old.seat = { id: ctx.workerSeat ?? null, key, session: ctx.sessions?.get(key) ?? null, origin: originLabel(ctx),
-    board: ctx.board ?? null, logPath: ctx.logPath ?? null, brainstorm: !!ctx.state.brainstorm, workbench: !!ctx.state.workbench,
-    briefed: ctx.workerBriefed ?? null, tree: ctx.workerTree ?? null, label: ctx.workerLabel ?? null, handoff: !!ctx.workerHandoff };
-  const session = {};
-  ctx.sessions?.set(key, session);
-  ctx.worker = ctx.makeWorker ? ctx.makeWorker(session) : { ...old, seat: undefined };
-  ctx.workerBriefed = ctx.workerTree = ctx.workerLabel = null;
-  ctx.workerHandoff = false;
-  ctx.workerSeat = randomBytes(6).toString('hex');
+  boardsWorkshop.leaveBoardWorker(ctx, { key: `worker:${parseSpec(ctx.workerSpec ?? 'claude:Worker', true).name}`,
+    origin: originLabel(ctx), board: ctx.board ?? null, logPath: ctx.logPath ?? null,
+    brainstorm: !!ctx.state.brainstorm, workbench: !!ctx.state.workbench });
 }
-// A left discussion's worker, still busy with its tasks, whose checkpoint names its seat.
-function leftWorker(ctx, id) {
-  if (!id) return null;
-  return boardsWorkshop.seatedWorker(ctx, id);
-}
-// Resume of a discussion whose worker is still busy there: the same agent and session come back
-// (and the briefing it has since), rather than a copy of the session from the checkpoint.
-function reattachWorker(ctx, worker) {
-  const s = worker.seat;
-  delete worker.seat;
-  ctx.worker = worker;
-  ctx.sessions?.set(s.key, s.session ?? {});
-  Object.assign(ctx, { workerBriefed: s.briefed, workerTree: s.tree, workerLabel: s.label, workerHandoff: s.handoff, workerSeat: s.id });
-}
+// The worker fields a checkpoint keeps, from Workshop's workerProgress.
+const savedWorkerProgress = (p) => ({ workerBriefed: p.briefed, workerTree: p.tree, workerLabel: p.label, workerHandoff: p.handoff, workerSeat: p.seat });
 // A task of a discussion left meanwhile has ended: its worker session, briefing, Worker-tab entries
 // and task records go into that discussion's checkpoint, only if it is still the checkpoint of that
-// session (not one Start fresh replaced, nor a later session's).
-function saveLeftWorker(ctx, worker, usages = []) {
-  const s = worker.seat, d = s.board;
+// session (not one Start fresh replaced, nor a later session's). `s`: a copy of its worker's seat.
+function saveLeftWorker(ctx, s, workerName, usages = []) {
+  const d = s.board;
   if (!d || s.brainstorm || !s.id) return;
   const saved = readCheckpoint(ctx, d.name);
   if (!saved || saved.invalid || saved.fresh || saved.workerSeat !== s.id) return;
@@ -1102,7 +1080,7 @@ function saveLeftWorker(ctx, worker, usages = []) {
     writeCheckpoint(ctx, d.name, { ...saved,
       sessions: [...(saved.sessions ?? []).filter(([k]) => k !== s.key), [s.key, s.session ?? {}]],
       workerBriefed: s.briefed, workerTree: s.tree, workerLabel: s.label, workerHandoff: s.handoff,
-      ...(list.length && { totals: { ...(saved.totals ?? {}), [worker.name]: list.reduce((tot, u) => ctx.usage.addUsage(tot, u), saved.totals?.[worker.name]) } }),
+      ...(list.length && { totals: { ...(saved.totals ?? {}), [workerName]: list.reduce((tot, u) => ctx.usage.addUsage(tot, u), saved.totals?.[workerName]) } }),
       worker: [...kept, ...boardsWorkshop.workerLog(ctx, { origin: s.origin }).filter((m) => !known.has(JSON.stringify(m)))],
       work: workOf(ctx, d.name) });
   } catch (err) { note(ctx, `✗ Couldn't save ${d.name}'s worker session in its checkpoint: ${err.message}`, true); }
@@ -1215,8 +1193,8 @@ async function resumeBoard(ctx, ref, { loadRoom = load } = {}) {
     writeCheckpoint(ctx, name, freshSaved);
     setClosed(ctx, name, false);
     Object.assign(ctx, loaded, { state, sessions, agentSpecs: next.agentSpecs, workerSpec: next.workerSpec,
-      freshSummary: null, lastRound: null, agentsStarted: false, workerBriefed: null, workerTree: null,
-      workerLabel: null, workerHandoff: false, workerSeat: randomBytes(6).toString('hex') });
+      freshSummary: null, lastRound: null, agentsStarted: false });
+    boardsWorkshop.startWorkerFresh(ctx);
     ctx.screen.transcript = state.transcript;
     if (isWb) boardsWorkshop.restoreWorkerLog(ctx, name, savedWorker);
     switchTo(ctx, { name, dir, title: freshSaved.discussion.title, continued: true, ...(freshSaved.fromResearch && { fromResearch: true }) });
@@ -1494,12 +1472,8 @@ async function convertBrainstormToNoWorker(ctx, ref, target) {
       lastRound: null,
       freshSummary: summary,
       agentsStarted: false,
-      retryFailure: null,
-      autoDev: null,
-      autoDevSent: [],
-      workDispatchedLen: 0,
-      workReady: false,
     });
+    boardsWorkshop.endBoardWork(open);
     open.screen.transcript = nextState.transcript;
     Object.assign(open.screen, { doc: null, thinking: null, status: null, peek: null });
     wire(open);
@@ -1583,7 +1557,8 @@ async function convertResearchTo(ctx, ref, target) {
     for (const agent of open.room.agents) agent.reset?.();
     detachWorker(open);
     Object.assign(open, loaded, { state, sessions, agentSpecs, workerSpec, logPath: null, pendingLog: '', lastRound: null,
-      freshSummary: summary, agentsStarted: false, retryFailure: null, autoDev: null, autoDevSent: [], workDispatchedLen: 0, workReady: false });
+      freshSummary: summary, agentsStarted: false });
+    boardsWorkshop.endBoardWork(open);
     open.screen.transcript = state.transcript;
     Object.assign(open.screen, { doc: null, thinking: null, status: null, peek: null });
     wire(open);
@@ -1797,11 +1772,7 @@ function endSession(ctx, why, onReset = null) {
   state.research = false;
   state.analysis = false;
   delete state.researchKind;
-  ctx.retryFailure = null;
-  ctx.autoDev = null; // Resume, Start fresh, New discussion and New brainstorm end an auto dev run
-  ctx.autoDevSent = [];
-  ctx.workDispatchedLen = 0;
-  ctx.workReady = false;
+  boardsWorkshop.endBoardWork(ctx); // Resume, Start fresh, New discussion and New brainstorm end an auto dev run
   Object.assign(screen, { doc: null, thinking: null, status: null, peek: null });
   ctx.logPath = null;
   ctx.pendingLog = '';
@@ -2498,15 +2469,7 @@ const laneActionsBoards = {
   countOtherActiveRounds: (ctx, name) => siblings(ctx).filter((c) => !c.stopped && c.board?.name !== name && !!c.screen?.thinking).length,
   clearWorkerSession(ctx, name) {
     const opened = siblings(ctx).find((c) => !c.stopped && isBoard(c, name));
-    if (opened) {
-      const wName = parseSpec(opened.workerSpec ?? 'claude', true).name;
-      const ws = opened.sessions?.get(`worker:${wName}`);
-      if (ws) for (const k of Object.keys(ws)) delete ws[k];
-      opened.workerBriefed = false;
-      opened.workerTree = null;
-      opened.workerLabel = null;
-      if (opened.workerDir) opened.workerDir.path = null;
-    }
+    if (opened) boardsWorkshop.forgetWorkerSession(opened, `worker:${parseSpec(opened.workerSpec ?? 'claude', true).name}`);
     const cp = readCheckpoint(ctx, name);
     if (cp && !cp.invalid && Array.isArray(cp.sessions)) {
       writeCheckpoint(ctx, name, { ...cp, sessions: cp.sessions.filter(([k]) => !String(k).startsWith('worker:')) });
@@ -2571,9 +2534,10 @@ const workshopBoards = {
   leftBehind: (ctx, label, record, opts) => leftBehind(ctx, label, record, opts),
   rollbackReport: (ctx, rollback, entry, seat) => rollbackReport(ctx, rollback, entry, seat),
   readMerged: (ctx, name) => readMerged(ctx, name),
-  saveWorkerProgress(ctx, { worker, detached, leftUsages }) {
+  // `left`: a copy of the seat of a worker its board left meanwhile (Workshop's leaveBoardWorker).
+  saveWorkerProgress(ctx, { detached, left, workerName, leftUsages }) {
     if (!detached) saveCheckpoint(ctx);
-    else if (worker?.seat) saveLeftWorker(ctx, worker, leftUsages);
+    else if (left) saveLeftWorker(ctx, left, workerName, leftUsages);
   },
 };
 

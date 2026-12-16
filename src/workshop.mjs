@@ -1154,7 +1154,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       work.running = null;
       persistWork(ctx, t.workName);
     }
-    if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker === ctx.worker ? null : worker.seat);
+    if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker === ctx.worker ? null : { logPath: worker.seat.logPath ?? null });
     if (stopped) stopReport(ctx, owner, started, entry.text);
     else if (run && isCurrentOwner()) {
       if (retryChanged && ctx.autoDev === run) {
@@ -1173,7 +1173,9 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   }
   // Its worker session and briefing, in its own discussion's checkpoint: the one in use, or the one
   // left meanwhile (saveLeftWorker).
-  boards.saveWorkerProgress(ctx, { worker, detached: worker !== ctx.worker, leftUsages });
+  // `left`: a copy of the seat of a worker its board left meanwhile (see leaveBoardWorker).
+  const left = worker !== ctx.worker && worker.seat ? { ...worker.seat } : null;
+  boards.saveWorkerProgress(ctx, { worker, detached: worker !== ctx.worker, left, workerName: worker.name, leftUsages });
   showHeader(ctx);
   await refreshWorker(ctx).catch(() => {}); // the tab's checks are current when the task counts as done
   refreshQuota(ctx).catch(() => {});
@@ -1357,8 +1359,58 @@ const boardsWorkshop = {
   },
   // The worker name working for `owner` now, or null.
   runningWorkerName: (ctx, owner) => runningTasks(shopOf(ctx)).find((t) => t.owner === owner)?.worker.name ?? null,
-  // The worker of a running or queued task whose (left) seat is `id`.
-  seatedWorker: (ctx, id) => allTasks(shopOf(ctx)).map((t) => t.worker).find((w) => w?.seat?.id === id) ?? null,
+  // ── A worker session per board (Workshop alone writes the worker and auto dev fields on ctx) ──
+  // The board this context shows is ending (New, Resume, Start fresh, Close, a conversion): its auto
+  // dev run ends, and what its worker failed, sent or made ready is forgotten.
+  endBoardWork(ctx) {
+    Object.assign(ctx, { retryFailure: null, autoDev: null, autoDevSent: [], workDispatchedLen: 0, workReady: false });
+  },
+  // This context leaves its board: the worker agent, its session and briefing go with that board as
+  // its seat, so the tasks already sent to it finish there (their reports go to that board), and the
+  // context gets a new agent on a fresh session. `left`: the board left ({ key, origin, board,
+  // logPath, brainstorm, workbench }). The old session object is never changed (a running task uses it).
+  leaveBoardWorker(ctx, { key, ...left }) {
+    const old = ctx.worker;
+    if (!old) return;
+    old.seat = { id: ctx.workerSeat ?? null, key, session: ctx.sessions?.get(key) ?? null, ...left,
+      briefed: ctx.workerBriefed ?? null, tree: ctx.workerTree ?? null, label: ctx.workerLabel ?? null, handoff: !!ctx.workerHandoff };
+    const session = {};
+    ctx.sessions?.set(key, session);
+    ctx.worker = ctx.makeWorker ? ctx.makeWorker(session) : { ...old, seat: undefined };
+    boardsWorkshop.startWorkerFresh(ctx);
+  },
+  // This context starts a board afresh with the worker it has: not briefed yet, a new seat.
+  startWorkerFresh(ctx) {
+    Object.assign(ctx, { workerBriefed: null, workerTree: null, workerLabel: null, workerHandoff: false, workerSeat: randomBytes(6).toString('hex') });
+  },
+  // This context resumes a board from its checkpoint: the saved briefing and seat come back, and, if
+  // that seat's worker is still busy with the board's tasks, the very same agent and session (with
+  // the briefing it has since) rather than a copy of the session from the checkpoint.
+  resumeBoardWorker(ctx, { briefed = null, tree = null, label = null, handoff = false, seat = null } = {}) {
+    Object.assign(ctx, { workerBriefed: briefed, workerTree: tree, workerLabel: label, workerHandoff: !!handoff, workerSeat: seat ?? randomBytes(6).toString('hex') });
+    const busy = seat ? allTasks(shopOf(ctx)).map((t) => t.worker).find((w) => w?.seat?.id === seat) : null;
+    if (!busy) return false;
+    const s = busy.seat;
+    delete busy.seat;
+    ctx.worker = busy;
+    ctx.sessions?.set(s.key, s.session ?? {});
+    Object.assign(ctx, { workerBriefed: s.briefed, workerTree: s.tree, workerLabel: s.label, workerHandoff: s.handoff, workerSeat: s.id });
+    return true;
+  },
+  // The worker's briefing and seat, as a checkpoint saves them (a seat is given if it has none yet).
+  workerProgress(ctx) {
+    ctx.workerSeat ??= randomBytes(6).toString('hex');
+    return { briefed: ctx.workerBriefed ?? null, tree: ctx.workerTree ?? null, label: ctx.workerLabel ?? null, handoff: !!ctx.workerHandoff, seat: ctx.workerSeat };
+  },
+  // Merge or Discard removed the board's worktree: its worker session (`key`) and briefing are forgotten.
+  forgetWorkerSession(ctx, key) {
+    const ws = ctx.sessions?.get(key);
+    if (ws) for (const k of Object.keys(ws)) delete ws[k];
+    ctx.workerBriefed = false;
+    ctx.workerTree = null;
+    ctx.workerLabel = null;
+    if (ctx.workerDir) ctx.workerDir.path = null;
+  },
   // Settles when the tasks `owner` has in flight now have finished.
   ownerTasksFinished: (ctx, owner) => Promise.all(allTasks(shopOf(ctx)).filter((t) => t.owner === owner && t.finished).map((t) => t.finished)).then(() => {}),
   // The texts of `owner`'s queued tasks waiting behind another origin's unresolved edits.

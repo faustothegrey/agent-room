@@ -307,8 +307,13 @@ export async function load(ctx, v) {
   // Boards' room-wide state (closing, rollbacks, task records, contexts opened beside), shared by the
   // folder's contexts like the workshop. A room built by earlier code kept it in the workshop: its
   // Maps are adopted by reference, so an operation of that code still running sees the same ones.
-  const boardsRoom = ctx.boardsRoom ?? siblings(ctx).find((r) => r !== ctx && r.boardsRoom)?.boardsRoom
-    ?? boardsModule.newBoardsRoom({ closing: shop?.closing, rollbacks: shop?.rollbacks, work: shop?.work, contexts: shop?.contexts });
+  // The adopted Maps are put back on that workshop too, so a sibling of that code still running
+  // during the Reload shares them even if it had none yet (`contexts` is a number: copied, not shared).
+  let boardsRoom = ctx.boardsRoom ?? siblings(ctx).find((r) => r !== ctx && r.boardsRoom)?.boardsRoom;
+  if (!boardsRoom) {
+    boardsRoom = boardsModule.newBoardsRoom({ closing: shop?.closing, rollbacks: shop?.rollbacks, work: shop?.work, contexts: shop?.contexts });
+    if (shop) { shop.closing ??= boardsRoom.closing; shop.rollbacks ??= boardsRoom.rollbacks; shop.work ??= boardsRoom.work; }
+  }
   const usageLine = (agent) => usage.agentUsageLine({
     total: ctx.totals?.[agent.name],
     provider: agent.provider,

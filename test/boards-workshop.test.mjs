@@ -137,3 +137,71 @@ test('boardsWorkshop: withPumpPaused refuses a busy lane, pauses the pump while 
   await assert.rejects(() => port.withPumpPaused(ctx, 'alpha', async () => { throw err; }), (e) => e === err);
   assert.equal(shop.confirming, false);
 });
+
+test('boardsWorkshop: endBoardWork ends the shown board\'s auto dev and forgets its worker run state', () => {
+  const { port, ctx } = makePort();
+  Object.assign(ctx, { autoDev: { status: 'running' }, autoDevSent: [3], workReady: true, retryFailure: { id: 'x' }, workDispatchedLen: 7 });
+  port.endBoardWork(ctx);
+  assert.deepEqual([ctx.autoDev, ctx.autoDevSent, ctx.workReady, ctx.retryFailure, ctx.workDispatchedLen], [null, [], false, null, 0]);
+});
+
+test('boardsWorkshop: leaveBoardWorker seats the worker with the board it leaves; resumeBoardWorker brings it back only while busy', () => {
+  const { workshop, port, ctx, shop } = makePort();
+  const oldSession = { id: 'old-session' };
+  const made = [];
+  Object.assign(ctx, {
+    worker: { name: 'W' }, sessions: new Map([['worker:W', oldSession]]), makeWorker: (session) => { const w = { name: 'W', session }; made.push(w); return w; },
+    workerSeat: 'seat-a', workerBriefed: '/room/discussions/alpha', workerTree: '/tree', workerLabel: 'alpha', workerHandoff: true,
+  });
+  const old = ctx.worker;
+  port.leaveBoardWorker(ctx, { key: 'worker:W', origin: 'alpha', board: { name: 'alpha' }, logPath: '/alpha.md', brainstorm: false, workbench: false });
+  assert.deepEqual(old.seat, { id: 'seat-a', key: 'worker:W', session: oldSession, origin: 'alpha', board: { name: 'alpha' }, logPath: '/alpha.md',
+    brainstorm: false, workbench: false, briefed: '/room/discussions/alpha', tree: '/tree', label: 'alpha', handoff: true });
+  assert.deepEqual(oldSession, { id: 'old-session' }, 'the old session object is never changed');
+  assert.equal(ctx.worker, made[0]);
+  assert.equal(ctx.sessions.get('worker:W'), made[0].session);
+  assert.deepEqual([ctx.workerBriefed, ctx.workerTree, ctx.workerLabel, ctx.workerHandoff], [null, null, null, false]);
+  assert.match(ctx.workerSeat, /^[0-9a-f]{12}$/);
+  assert.notEqual(ctx.workerSeat, 'seat-a');
+
+  // Not busy: the checkpoint's briefing and seat come back on the context's own worker.
+  const fresh = ctx.worker;
+  assert.equal(port.resumeBoardWorker(ctx, { briefed: 'b', tree: 't', label: 'l', handoff: true, seat: 'seat-a' }), false);
+  assert.equal(ctx.worker, fresh);
+  assert.deepEqual([ctx.workerBriefed, ctx.workerTree, ctx.workerLabel, ctx.workerHandoff, ctx.workerSeat], ['b', 't', 'l', true, 'seat-a']);
+
+  // Busy with a queued task: the very same agent and session come back, with the briefing it has since.
+  const t = task(ctx, 'alpha');
+  t.worker = old;
+  old.seat.briefed = 'since';
+  workshop.laneState(shop, 'alpha').tasks.push(t);
+  assert.equal(port.resumeBoardWorker(ctx, { briefed: 'b', seat: 'seat-a' }), true);
+  assert.equal(ctx.worker, old);
+  assert.equal('seat' in old, false);
+  assert.equal(ctx.sessions.get('worker:W'), oldSession);
+  assert.deepEqual([ctx.workerBriefed, ctx.workerTree, ctx.workerLabel, ctx.workerHandoff, ctx.workerSeat], ['since', '/tree', 'alpha', true, 'seat-a']);
+
+  // No saved seat: a new one.
+  port.resumeBoardWorker(ctx, {});
+  assert.match(ctx.workerSeat, /^[0-9a-f]{12}$/);
+});
+
+test('boardsWorkshop: startWorkerFresh, workerProgress and forgetWorkerSession', () => {
+  const { port, ctx } = makePort();
+  Object.assign(ctx, { workerBriefed: 'b', workerTree: 't', workerLabel: 'l', workerHandoff: true, workerSeat: 's' });
+  port.startWorkerFresh(ctx);
+  assert.deepEqual([ctx.workerBriefed, ctx.workerTree, ctx.workerLabel, ctx.workerHandoff], [null, null, null, false]);
+  assert.notEqual(ctx.workerSeat, 's');
+
+  delete ctx.workerSeat;
+  const progress = port.workerProgress(ctx);
+  assert.deepEqual(progress, { briefed: null, tree: null, label: null, handoff: false, seat: ctx.workerSeat });
+  assert.match(ctx.workerSeat, /^[0-9a-f]{12}$/, 'a seat is given when there is none yet');
+  assert.equal(port.workerProgress(ctx).seat, progress.seat);
+
+  const session = { id: 'sess', started: true };
+  Object.assign(ctx, { sessions: new Map([['worker:W', session]]), workerBriefed: 'b', workerTree: 't', workerLabel: 'l', workerDir: { path: '/tree' } });
+  port.forgetWorkerSession(ctx, 'worker:W');
+  assert.deepEqual(session, {});
+  assert.deepEqual([ctx.workerBriefed, ctx.workerTree, ctx.workerLabel, ctx.workerDir.path], [false, null, null, null]);
+});

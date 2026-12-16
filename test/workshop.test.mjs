@@ -986,8 +986,9 @@ test('workshop: reportBack waits until pumpLane cleanup completes, auto-merges w
 });
 
 // Board A's work in flight while the User switches the context to board B. The worker turn is held
-// by a gate; switchToBeta changes the board facts the way Boards' reset does (new owner, label and
-// transcript, the old run no longer on the context), then B gets its own running auto dev.
+// by a gate; switchToBeta changes the board facts (new owner, label and transcript) and ends A's
+// board work through Workshop's own endBoardWork, as Boards' switch does, then B gets its own
+// running auto dev.
 function makeSwitchFixture(t, { kind = 'sprint', turn }) {
   const root = mkdtempSync(join(tmpdir(), 'workshop-switch-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1105,9 +1106,7 @@ function makeSwitchFixture(t, { kind = 'sprint', turn }) {
       facts = { ...facts, name: '2026-12-12-beta', dir: betaDir, logPath: betaLog, owner: '2026-12-12-beta', label: '2026-12-12-beta' };
       handle.logPath = betaLog;
       handle.state.transcript.length = 0;
-      handle.retryFailure = null;
-      handle.autoDev = null;
-      handle.workReady = false;
+      workshop.boardsWorkshop.endBoardWork(handle);
     },
   };
 }
