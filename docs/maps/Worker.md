@@ -16,10 +16,10 @@ flowchart LR
   AutoDev -->|feeds offer & pause state to| Waiting
   WorkQueue -->|prepares & runs in| GitLanes
   WorkQueue -->|appends reports via appendToTranscript to| Conversation
-  WorkQueue <-->|"workshopBoards & boardsWorkshop ports"| Boards
+  WorkQueue <-->|"exchanges board facts, holds & task transitions with"| Boards
   LaneActions -->|merges, discards & catches up via| GitLanes
   LaneActions -->|locks & clears holds via laneActionsWorkshop in| WorkQueue
-  LaneActions <-->|"laneActionsBoards & workerFacts ports"| Boards
+  LaneActions <-->|"closes boards, records merges & answers Git facts for"| Boards
 ```
 
 ## Source files

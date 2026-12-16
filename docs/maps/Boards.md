@@ -18,7 +18,7 @@ flowchart LR
   Conversions -->|rewrites markers & state via| SessionSnap
   Lifecycle -->|checks rollback holds in| Rollback
   Lifecycle -->|records close & task state in| BoardsRoom
-  Lifecycle <-->|"boardsWorkshop, workshopBoards & workerFacts ports"| Worker
+  Lifecycle <-->|"exchanges holds, board facts & Git state with"| Worker
 ```
 
 ## Source files

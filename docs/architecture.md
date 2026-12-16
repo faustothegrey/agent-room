@@ -206,7 +206,8 @@ brainstorm, and a task sent before a sprint's first message, use `<repo>.worker/
 `worker/main`. A lane runs one task at a time, in the order sent; at most two tasks run at once in
 a folder (`PARALLEL_WORKERS`). Uncommitted edits left by a task hold its lane until their origin
 resolves them. agent-room's own code only adds worktrees and fast-forwards a lane with nothing of
-its own; it never merges: the User reviews and merges into `main`.
+its own; it never merges: the User reviews and merges into `main`. Worker reports task and
+rollback transitions through `workshopBoards`, while Boards owns and saves those records.
 
 **Auto dev** (`/autodev`, browser screen only) sends the latest agreed summary's instruction to
 the worker; the worker's reply opens a round as a "Worker report", and the summary that follows
