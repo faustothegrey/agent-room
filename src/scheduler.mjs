@@ -17,12 +17,12 @@ const pad = (n) => String(n).padStart(2, '0');
 const day = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const firstLine = (text) => String(text ?? '').trim().split(/\r?\n/, 1)[0].trim();
 const clipFirstLine = (text) => { const l = String(text).trim().split('\n')[0]; return l.length > 120 ? l.slice(0, 117) + '…' : l; };
-const RUN_ATTENTION_KIND = Object.freeze({
-  ran: 'scheduled-done',
-  skipped: 'scheduled-skipped',
-  failed: 'scheduled-failed',
-  stopped: 'scheduled-failed',
-});
+const RUN_ATTENTION_KIND = new Map([
+  ['ran', 'scheduled-done'],
+  ['skipped', 'scheduled-skipped'],
+  ['failed', 'scheduled-failed'],
+  ['stopped', 'scheduled-failed'],
+]);
 
 function normalizeApproved(raw) {
   const kind = String(raw?.kind ?? '').trim().toLowerCase();
@@ -251,7 +251,7 @@ export function createScheduler({
     for (const task of data.tasks) {
       const run = task.lastRun;
       if (!run?.at) continue;
-      const kind = Object.hasOwn(RUN_ATTENTION_KIND, run.status) ? RUN_ATTENTION_KIND[run.status] : null;
+      const kind = RUN_ATTENTION_KIND.get(run.status) ?? null;
       if (!kind) continue;
       const boardName = run.board || task.board || null;
       items.push({
@@ -267,7 +267,7 @@ export function createScheduler({
     for (const [queueId, appt] of Object.entries(data.queued ?? {})) {
       const run = appt.lastRun;
       if (!run?.at) continue;
-      const kind = Object.hasOwn(RUN_ATTENTION_KIND, run.status) ? RUN_ATTENTION_KIND[run.status] : null;
+      const kind = RUN_ATTENTION_KIND.get(run.status) ?? null;
       if (!kind) continue;
       const boardRef = run.board || null;
       const boardName = boardRef && boardRef.startsWith('discussions/') ? boardRef.slice('discussions/'.length) : boardRef;

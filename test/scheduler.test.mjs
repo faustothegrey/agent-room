@@ -1382,6 +1382,16 @@ test('scheduledAttention maps tasks before queued boards with status, identity, 
       prompt: 'Check', time: '12:30', enabled: true,
       lastRun: { at: '2026-12-16T12:30:00.000Z', status: 'weird', reason: null },
     },
+    {
+      id: 't-array-status', kind: 'research', title: 'Array status', board: null,
+      prompt: 'Check', time: '12:35', enabled: true,
+      lastRun: { at: '2026-12-16T12:35:00.000Z', status: ['ran'], reason: null },
+    },
+    {
+      id: 't-object-status', kind: 'research', title: 'Object status', board: null,
+      prompt: 'Check', time: '12:40', enabled: true,
+      lastRun: { at: '2026-12-16T12:40:00.000Z', status: { toString: null }, reason: null },
+    },
   ];
   data.queued = {
     'q-discussion.md': {
@@ -1407,6 +1417,18 @@ test('scheduledAttention maps tasks before queued boards with status, identity, 
       approved: { kind: 'research', researchKind: { deep: false, theoretical: false }, from: 'discussions/src', body: 'Look' },
       state: 'scheduled', reason: null, lastProbeAt: null, lastProbeFailed: false, delegated: null,
       lastRun: null,
+    },
+    'q-array-status.md': {
+      appointmentId: 'a5', startAt: '2026-12-16T16:05:00.000Z', title: 'Array status',
+      approved: { kind: 'research', researchKind: { deep: false, theoretical: false }, from: 'discussions/src', body: 'Look' },
+      state: 'done', reason: null, lastProbeAt: null, lastProbeFailed: false, delegated: null,
+      lastRun: { at: '2026-12-16T16:05:00.000Z', status: ['ran'], reason: null },
+    },
+    'q-object-status.md': {
+      appointmentId: 'a6', startAt: '2026-12-16T16:10:00.000Z', title: 'Object status',
+      approved: { kind: 'research', researchKind: { deep: false, theoretical: false }, from: 'discussions/src', body: 'Look' },
+      state: 'done', reason: null, lastProbeAt: null, lastProbeFailed: false, delegated: null,
+      lastRun: { at: '2026-12-16T16:10:00.000Z', status: { toString: null }, reason: null },
     },
   };
   scheduler.writeSchedule(room, data);
