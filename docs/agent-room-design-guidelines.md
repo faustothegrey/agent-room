@@ -33,8 +33,8 @@ Everything else in agent-room (boards, summaries, the worker) serves that loop.
 
 **Maps follow domains.** Every code domain is represented by its own map, or a small set of maps,
 and every domain map belongs to one domain (the overview and cross-domain flows are the
-exceptions). The top map shows the domains and the promises between
-them; opening a domain shows its own map: what it promises first, then the parts that keep that
+exceptions). The top map tells agent-room's main loop, and the index below it reaches every domain;
+opening a domain shows its own map: what it promises first, then the parts that keep that
 promise. Code that joins domains is a domain too, and its map shows only the connections it makes.
 
 So the maps and the code are divided the same way, and each checks the other:
