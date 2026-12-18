@@ -2,9 +2,14 @@
 import * as defaultInstructions from './instructions.mjs';
 import * as defaultQueue from './queue.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+
+const version = new URL(import.meta.url).search;
+const { createBoardConversions } = await import(`./board-conversions.mjs${version}`);
+const { createBoardRollbacks } = await import(`./board-rollbacks.mjs${version}`);
+const { createBoardClose } = await import(`./board-close.mjs${version}`);
 
 // Boards' own room-wide state, shared by every context open in the folder (by reference, so it
 // survives Reload): the boards closing (Close waiting or writing), rollbacks requested, each board's
@@ -557,100 +562,6 @@ function moveBrainstorm(ctx, ref, to) {
   log(ctx, `_(moved the brainstorm ${b.name} to ${target ?? 'active'})_\n\n`);
   note(ctx, `Moved the brainstorm ${b.name} to ${target ? `${target}/` : 'the active brainstorms'}.`);
   return { name: b.name };
-}
-
-// Rollback is an ordinary, origin-labelled worker task. Git reasoning and changes stay with
-// the worker; only the User's later, explicit command may move the discussion into archive/.
-function rollbackTask(name) {
-  return `Archive with rollback for [${name}]. Work only on worker/${name}, this sprint's own branch; never merge into main or push, reset, rebase or clean the worktree.
-Before changing any file (including a preliminary merge), inspect the complete history of worker/${name}, main and worker/main (the branch every discussion shared before each had its own: older [${name}] commits may be there), commit messages, parents and diffs. Find this discussion's [${name}]-labelled implementation commits, INCLUDING those already merged into main (do not restrict the search to main..worker/${name}).
-Distinguish implementation commits from catch-up merges and earlier rollback/revert commits. Inspect Agent-Room-Rollback-Origin and Agent-Room-Reverted trailers, standard "This reverts commit" records, and any later reverts of those reverts. Exclude catch-up merges, earlier rollback commits, and implementation changes already undone: never revert a rollback and restore changes already removed. Do not infer the set from labels alone. If the intended set or an earlier rollback's coverage is unclear, stop and report the ambiguity BEFORE changing any file. Do not guess a merge mainline.
-Identify later work by other origins that may depend on the changes, in main and in other discussions' unmerged branches (git branch --list 'worker/*'), using history, overlapping files and affected symbols/callers; report the origins, commit IDs and dependency evidence. A clean revert or passing tests do not prove there are no semantic dependencies. If dependencies make a safe rollback unclear, stop and report before changing files.
-Once the set is clear, if main has commits worker/${name} lacks and the worktree has no unresolved edits or Git operation, first merge main into worker/${name} with a normal merge. Label any merge commit [${name}] catch up with main. If it clashes, do not force it or continue the rollback: leave the state intact and report the conflict for recovery by this origin. Recheck the intended set after the merge; report any new ambiguity before reverting.
-Revert the intended implementation commits newest first. If a revert conflicts, stop and report it; do not force or silently abandon changes. Run npm test and read its real output. Commit the rollback on worker/${name} with a message starting "[${name}] rollback" and the trailer "Agent-Room-Rollback-Origin: ${name}", plus one "Agent-Room-Reverted: <full implementation commit ID>" trailer per commit undone. If everything was already undone, do not restore it: explain that and make a labelled empty rollback commit with the origin trailer and no reverted IDs.
-Report the commit ID, the exact set undone or already undone, npm test's real output, dependencies found on other origins' work and what you could not check. Only if rollback and tests succeeded and the worktree is clean with no Git operation in progress, end the report with "Rollback ready: <full rollback commit ID>". Otherwise omit that line. Do not archive the sprint: the User must review this report and explicitly confirm archiving; the User retains the final merge into main.`;
-}
-async function requestRollback(ctx, ref) {
-  const d = boardRef(join(ctx.cwd, 'discussions'), ref);
-  if (!d || d.section === 'archive') return note(ctx, '✗ Choose a local sprint outside archive/ for rollback.', true);
-  let origin = siblings(ctx).find((c) => c.board?.name === d.name);
-  if (!origin) {
-    if (!multi(ctx)) return note(ctx, '✗ Resume that sprint before requesting rollback in terminal mode.', true);
-    origin = await openBeside(ctx);
-    try { await resumeBoard(origin, ref); } catch (err) { closeContext(origin); throw err; }
-    if (fresh(origin)) return closeContext(origin); // it couldn't open there (its note says why)
-  }
-  if (origin.stopped || origin.screen.workerInfo?.disabled)
-    return note(ctx, '✗ This sprint\'s worker must be enabled before requesting rollback.', true);
-  const rollbacks = boardsRoomOf(origin).rollbacks;
-  if (['queued', 'running'].includes(rollbacks.get(d.name)?.status)) return note(ctx, 'Rollback is already queued or running.');
-  boardsWorkshop.autoDevInput(origin, 'you requested archive with rollback');
-  const task = rollbackTask(d.name);
-  const rollback = { id: randomBytes(6).toString('hex'), name: d.name, task, status: 'queued', report: null, commit: null };
-  rollbacks.set(d.name, rollback);
-  // Workshop carries only the request's token; it reports the rollback's progress by it (rollbackEntry).
-  const err = boardsWorkshop.queueWork(origin, task, null, { name: d.name, id: rollback.id });
-  if (typeof err === 'string') { rollbacks.delete(d.name); showHeader(origin); return; }
-  showHeader(origin);
-  note(ctx, `Rollback queued for [${d.name}]. Review its Worker report before confirming archive.`);
-}
-async function confirmRollbackArchive(ctx, ref) {
-  const rollbacks = boardsRoomOf(ctx).rollbacks;
-  const d = boardRef(join(ctx.cwd, 'discussions'), ref);
-  const rollback = d && rollbacks.get(d.name);
-  if (!rollback || rollback.status !== 'ready') return note(ctx, '✗ No successful rollback report awaiting archive confirmation.', true);
-  // Its own lane, where its rollback ran, must be idle; no task starts while it is confirmed.
-  const { busy, value } = await boardsWorkshop.withPumpPaused(ctx, d.name, async () => {
-    if (!await workerFacts.laneUnchangedAtCommit(ctx, d.name, rollback.commit))
-      return note(ctx, '✗ The worker state changed since the rollback report. Resolve it and request a fresh rollback report before archiving.', true);
-    if (await moveBoard(ctx, ref, 'archive', { rollbackConfirmed: true })) {
-      rollbacks.delete(d.name);
-      showHeader(ctx);
-    }
-  });
-  if (busy) return note(ctx, '✗ Wait for this sprint\'s worker queue to be idle before confirming archive.', true);
-  return value;
-}
-
-// The rollback request a Workshop token (`{ name, id }`) names, or null: the map entry with that id,
-// so a retry never updates a newer request for the same board. A token or record without an id
-// (from before ids; Reload keeps the shared queue and this map) matches only the entry it came from.
-function rollbackEntry(ctx, token) {
-  const r = token?.name ? boardsRoomOf(ctx).rollbacks.get(token.name) : null;
-  return r && (token.id ? r.id === token.id : r === token) ? r : null;
-}
-// A rollback task that never ran (dropped or cancelled by a stop): its request needs review.
-function rollbackNotRun(ctx, token, report) {
-  const r = rollbackEntry(ctx, token);
-  if (r) Object.assign(r, { status: 'needs review', report });
-  showHeader(ctx);
-}
-// The worker's final report on a rollback task (`token`, see rollbackEntry). Its request's status
-// follows it only if it is still the board's current request; the report always goes to its
-// originating transcript.
-async function rollbackReport(ctx, token, entry, left = null) {
-  const name = token.name;
-  const rollback = rollbackEntry(ctx, token);
-  let status = 'needs review';
-  if (rollback) Object.assign(rollback, { report: entry.text, status, commit: null });
-  const match = /^Rollback ready: ([0-9a-f]{40,64})$/.exec(entry.text.trim().split('\n').at(-1));
-  if (!entry.error && match && await workerFacts.isVerifiedRollbackCommit(ctx, name, match[1])) status = 'ready';
-  const current = !!rollback && rollbackEntry(ctx, token) === rollback; // not replaced meanwhile
-  if (current && status === 'ready') Object.assign(rollback, { commit: match[1], status });
-  // It is a report, not a new round: the User decides whether to archive.
-  // In its own discussion: the one in use, or, left meanwhile, that session's transcript.
-  const m = { speaker: 'Worker rollback report', text: entry.text };
-  if (left) { if (left.logPath) try { appendFileSync(left.logPath, `**${m.speaker}**\n\n${m.text}\n\n`); } catch {} }
-  else {
-    ctx.state.transcript.push(m);
-    log(ctx, `**${m.speaker}**\n\n${m.text}\n\n`);
-    toScreen(ctx, { type: 'message', message: ctx.docs.messageView(m) });
-  }
-  note(ctx, !current ? `This rollback report for [${name}] is from an earlier request: a newer rollback request for it is unchanged.`
-    : status === 'ready'
-    ? `Review the rollback report for [${name}]; then confirm archive in Explorer (switch away from it first), or /archive-rollback ${name}. Main is still yours to merge.`
-    : `Rollback for [${name}] needs review: no verified successful report yet; archiving was not done.`);
-  showHeader(ctx);
 }
 
 // Creates the folder (and discussions/ if needed) and returns its name. mkdir itself is the check
@@ -1371,297 +1282,6 @@ async function freshBrainstorm(ctx, ref) {
   note(ctx, `Started the brainstorm ${name} afresh: your next message starts a new session there, ${summary ? `with its latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : 'pointing the agents to its transcripts'}. Its saved sessions and chat were discarded.`);
 }
 
-// /convert brainstorms/<name> research|analysis (Turn into research / Turn into an analysis board):
-// moves brainstorms/<name>/ to discussions/<name>/, writes .research or .analysis, ends old sessions,
-// and starts fresh sessions with the matching rulebook (briefed from its transcripts/ and latest summary).
-async function convertBrainstormToNoWorker(ctx, ref, target) {
-  const isAnalysis = target === 'analysis';
-  const kindLabel = isAnalysis ? 'analysis board' : 'research board';
-  const markerName = isAnalysis ? ANALYSIS_MARKER : RESEARCH_MARKER;
-  const markerContent = isAnalysis ? 'analysis\n' : 'research\n';
-  if (!canConvert('brainstorm', target, readRoomType(ctx.cwd))) {
-    return note(ctx, '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md). Nothing was changed.', true);
-  }
-  const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), ref);
-  if (!b) return note(ctx, `✗ No brainstorm "${ref}" in ${join(ctx.cwd, BRAINSTORMS)}. Nothing was changed.`, true);
-  if (b.section) return note(ctx, `✗ ${b.name} is in ${b.section}/: make it active before turning it into ${isAnalysis ? 'an analysis board' : 'a research board'}. Nothing was moved.`, true);
-  const name = b.name, from = join(ctx.cwd, BRAINSTORMS, name);
-  const open = siblings(ctx).find((c) => isBrainstorm(c, name));
-  if (ctx.busy || open?.busy) {
-    return note(ctx, `✗ ${name} can't become ${isAnalysis ? 'an analysis board' : 'a research board'} while a round or summary is running. Try again when it finishes; nothing was moved.`, true);
-  }
-  if (open && open !== ctx) { open.say?.(`/convert ${ref} ${target}`); return goto(ctx, open); }
-  const parent = join(ctx.cwd, 'discussions'), dest = join(parent, name);
-  const clash = [dest, ...SECTIONS.map((s) => join(parent, s, name)), ...SECTIONS.map((s) => join(ctx.cwd, BRAINSTORMS, s, name))].find((p) => existsSync(p));
-  if (clash) return note(ctx, `✗ ${name} can't become ${isAnalysis ? 'an analysis board' : 'a research board'}: ${relative(ctx.cwd, clash)} already exists. Nothing was moved.`, true);
-
-  const saved = readCheckpoint(ctx, ref);
-  const title = open?.board?.title ?? (typeof saved?.discussion?.title === 'string' ? saved.discussion.title : name);
-  const agentSpecs = open?.agentSpecs ?? saved?.agentSpecs ?? ctx.agentSpecs;
-  const workerSpec = open?.workerSpec ?? saved?.workerSpec ?? ctx.workerSpec ?? roomDefaults(ctx).worker;
-  const openSummary = open
-    ? (() => {
-        const s = (open.state?.transcript ?? []).findLast((m) => m.speaker === 'Summary' && m.outcome);
-        return s ? { text: s.text, outcome: s.outcome, by: s.by } : null;
-      })()
-    : null;
-  const summary = openSummary ?? checkpointSummary(saved);
-
-  // Build fresh sessions BEFORE moving files or ending the brainstorm's sessions, so a
-  // failure here leaves the brainstorm's files, sessions and checkpoint untouched.
-  let loaded = null, nextState = null, nextSessions = null;
-  if (open) {
-    nextState = { transcript: [], seen: new Map(), brainstorm: false, ...(isAnalysis ? { analysis: true } : { research: true }) };
-    nextSessions = new Map();
-    const next = { ...open, board: null, agentSpecs, workerSpec, sessions: nextSessions, state: nextState };
-    try {
-      loaded = await load(next, `?convert-${target}=${Date.now()}`);
-    } catch (err) {
-      return note(ctx, `✗ Couldn't start fresh ${target} sessions for ${name}: ${err.message}. Nothing was moved; the brainstorm's files, sessions and checkpoint are untouched.`, true);
-    }
-  }
-
-  try { mkdirSync(parent, { recursive: true }); } catch (err) {
-    return note(ctx, `✗ Couldn't prepare discussions/ for ${name}: ${err.message}. Nothing was moved.`, true);
-  }
-  try { mkdirSync(dest); } catch (err) {
-    return note(ctx, `✗ ${name} can't become ${isAnalysis ? 'an analysis board' : 'a research board'}: ${err.code === 'EEXIST' ? `discussions/${name} already exists` : err.message}. Nothing was moved.`, true);
-  }
-  try { renameSync(from, dest); } catch (err) {
-    try { rmdirSync(dest); } catch {}
-    return note(ctx, `✗ Couldn't move ${name} to discussions/: ${err.message}. Nothing was moved; the brainstorm's files and checkpoint are untouched.`, true);
-  }
-  const markerPath = join(dest, markerName);
-  const fromBrainstormPath = join(dest, FROM_BRAINSTORM_MARKER);
-  try {
-    writeFileSync(markerPath, markerContent);
-    writeFileSync(fromBrainstormPath, 'brainstorm\n');
-  } catch (err) {
-    try {
-      try { unlinkSync(markerPath); } catch {}
-      try { unlinkSync(fromBrainstormPath); } catch {}
-      renameSync(dest, from);
-      return note(ctx, `✗ Couldn't write ${markerName} in discussions/${name}: ${err.message}. Moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
-    } catch (rbErr) {
-      return note(ctx, `✗ Couldn't write ${markerName} in discussions/${name}: ${err.message}. The folder was moved to discussions/${name} and moving it back failed (${rbErr.message}); its old checkpoint is still under ${ref}.`, true);
-    }
-  }
-
-  const freshSaved = {
-    version: 1,
-    root: realpathSync(ctx.cwd),
-    at: new Date().toISOString(),
-    discussion: { name, title },
-    ...(isAnalysis ? { analysis: true } : { research: true }),
-    fromBrainstorm: true,
-    fresh: true,
-    summary,
-    agentSpecs,
-    workerSpec,
-  };
-  try {
-    writeCheckpoint(ctx, name, freshSaved);
-  } catch (err) {
-    try {
-      try { unlinkSync(markerPath); } catch {}
-      try { unlinkSync(fromBrainstormPath); } catch {}
-      renameSync(dest, from);
-      return note(ctx, `✗ Couldn't save the ${kindLabel} checkpoint for ${name}: ${err.message}. Removed ${markerName} and moved the folder back to brainstorms/${name}; the brainstorm's files and checkpoint are intact.`, true);
-    } catch (rbErr) {
-      return note(ctx, `✗ Couldn't save the ${kindLabel} checkpoint for ${name}: ${err.message}. The folder is at discussions/${name} with ${markerName} and moving it back failed (${rbErr.message}); the old checkpoint is still under ${ref}.`, true);
-    }
-  }
-
-  const moveFile = (p) => (typeof p === 'string' && p.startsWith(from + sep) ? dest + p.slice(from.length) : p);
-  if (open) {
-    if (open.logPath) {
-      open.logPath = moveFile(open.logPath);
-      try { appendFileSync(open.logPath, `_(turned into ${isAnalysis ? 'an analysis board' : 'a research board'}: ${dest})_\n\n`); } catch {}
-    }
-    for (const a of open.room.agents) if (a.reset) a.reset();
-    detachWorker(open);
-    Object.assign(open, loaded, {
-      state: nextState,
-      sessions: nextSessions,
-      agentSpecs,
-      workerSpec,
-      logPath: null,
-      pendingLog: '',
-      lastRound: null,
-      freshSummary: summary,
-      agentsStarted: false,
-    });
-    boardsWorkshop.endBoardWork(open);
-    open.screen.transcript = nextState.transcript;
-    Object.assign(open.screen, { doc: null, thinking: null, status: null, peek: null });
-    wire(open);
-    switchTo(open, { name, dir: dest, title, continued: true, fromBrainstorm: true });
-    open.freshSummary = summary;
-  }
-
-  let cleanupWarning = '';
-  try { unlinkSync(checkpointFile(ctx, ref)); } catch (err) {
-    if (err.code !== 'ENOENT') cleanupWarning = ` (Warning: couldn't remove the old brainstorm checkpoint ${ref}: ${err.message}.)`;
-  }
-  checkpointsStore.clearCheckpointListCache();
-  for (const c of siblings(ctx)) {
-    if (!c.screen) continue;
-    if (c.screen.doc?.startsWith(`${BRAINSTORMS}/${name}/`)) {
-      c.screen.doc = `discussions/${name}/` + c.screen.doc.slice(`${BRAINSTORMS}/${name}/`.length);
-      toScreen(c, { type: 'doc', file: c.screen.doc });
-    }
-    toScreen(c, { type: 'moved', from: `${BRAINSTORMS}/${name}`, to: `discussions/${name}` });
-  }
-  showHeader(ctx);
-  note(ctx, `Turned the brainstorm ${name} into the ${kindLabel} ${name}, in discussions/: old sessions ended; the same agents start fresh with the ${isAnalysis ? 'analyzing' : 'research'} rulebook, reading its transcripts/${summary ? ` and latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : ''}.${cleanupWarning}`);
-}
-const convertBrainstormToResearch = (ctx, ref) => convertBrainstormToNoWorker(ctx, ref, 'research');
-const convertBrainstormToAnalysis = (ctx, ref) => convertBrainstormToNoWorker(ctx, ref, 'analysis');
-
-// Turn an active research board into a sprint or analysis board in the same folder, with fresh sessions.
-async function convertResearchTo(ctx, ref, target) {
-  const isAnalysis = target === 'analysis';
-  const kindLabel = isAnalysis ? 'an analysis board' : 'a sprint';
-  if (!canConvert('research', target, readRoomType(ctx.cwd))) {
-    return note(ctx, isAnalysis
-      ? '✗ Analysis boards are only for data-analysis rooms (set type: data-analysis in room.md). Nothing was changed.'
-      : '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was changed.', true);
-  }
-  const parent = join(ctx.cwd, 'discussions');
-  const normalized = ref.startsWith('discussions/') ? ref.slice('discussions/'.length) : ref;
-  const d = boardRef(parent, normalized);
-  if (!d || !isResearchDir(join(parent, d.section ?? '', d.name))) return note(ctx, `✗ No research board "${ref}". Nothing was changed.`, true);
-  if (d.section) return note(ctx, `✗ ${d.name} is in ${d.section}/: make it active before turning it into ${kindLabel}.`, true);
-  const name = d.name, dir = join(parent, name), marker = join(dir, RESEARCH_MARKER), analysisMarker = join(dir, ANALYSIS_MARKER);
-  const open = siblings(ctx).find((c) => !c.stopped && isBoard(c, name));
-  if (open?.busy) return note(ctx, `✗ ${name} can't become ${kindLabel} while a round or summary is running. Nothing was changed.`, true);
-  if (open && open !== ctx) { open.say?.(isAnalysis ? `/convert discussions/${name} analysis` : `/convert discussions/${name}`); return goto(ctx, open); }
-  const saved = readCheckpoint(ctx, name);
-  if (saved?.invalid) return note(ctx, `✗ The checkpoint of ${name} is invalid. Nothing was changed.`, true);
-  const title = open?.board?.title ?? saved?.discussion?.title ?? name;
-  const agentSpecs = open?.agentSpecs ?? saved?.agentSpecs ?? ctx.agentSpecs;
-  const workerSpec = open?.workerSpec ?? saved?.workerSpec ?? ctx.workerSpec ?? roomDefaults(ctx).worker;
-  const latest = open?.state?.transcript?.findLast((m) => m.speaker === 'Summary' && m.outcome);
-  const summary = latest ? { text: latest.text, outcome: latest.outcome, by: latest.by } : checkpointSummary(saved);
-  let loaded = null, state = null, sessions = null;
-  if (open) {
-    state = { transcript: [], seen: new Map(), ...(isAnalysis && { analysis: true }) }; sessions = new Map();
-    try { loaded = await load({ ...open, board: null, agentSpecs, workerSpec, sessions, state }, `?convert-${target}=${Date.now()}`); }
-    catch (err) { return note(ctx, `✗ Couldn't start fresh ${isAnalysis ? 'analysis' : 'sprint'} sessions for ${name}: ${err.message}. Nothing was changed.`, true); }
-    if (open.busy) return note(ctx, `✗ ${name} can't become ${kindLabel} while a round or summary is running. Nothing was changed.`, true);
-  }
-  const freshSaved = { version: 1, root: realpathSync(ctx.cwd), at: new Date().toISOString(),
-    discussion: { name, title }, ...(isAnalysis && { analysis: true }), fresh: true, fromResearch: true, summary, agentSpecs, workerSpec };
-  const schedule = readSchedule(ctx), linked = schedule.tasks.filter((t) => t.kind === 'recurring' && t.board === name);
-  const cp = checkpointFile(ctx, name);
-  let oldMarker, oldCheckpoint, hadAnalysis;
-  try { oldMarker = readFileSync(marker); oldCheckpoint = existsSync(cp) ? readFileSync(cp) : null; hadAnalysis = existsSync(analysisMarker); }
-  catch (err) { return note(ctx, `✗ Couldn't inspect ${name} before conversion: ${err.message}. Nothing was changed.`, true); }
-  try {
-    unlinkSync(marker);
-    if (isAnalysis) writeFileSync(analysisMarker, 'analysis\n');
-    writeCheckpoint(ctx, name, freshSaved);
-    if (linked.length) { for (const task of linked) task.enabled = false; writeSchedule(ctx, schedule); }
-  } catch (err) {
-    try {
-      if (!existsSync(marker)) writeFileSync(marker, oldMarker, { flag: 'wx' });
-      if (isAnalysis && !hadAnalysis && existsSync(analysisMarker)) unlinkSync(analysisMarker);
-      if (oldCheckpoint) writeFileSync(cp, oldCheckpoint); else if (existsSync(cp)) unlinkSync(cp);
-    } catch (rollback) { return note(ctx, `✗ Conversion failed (${err.message}); restoring the research board also failed (${rollback.message}). Check ${dir} and its checkpoint.`, true); }
-    return note(ctx, `✗ Couldn't convert ${name}: ${err.message}. The research board was restored.`, true);
-  }
-  if (open) {
-    if (open.logPath) { try { appendFileSync(open.logPath, `_(turned into ${kindLabel})_\n\n`); } catch {} }
-    for (const agent of open.room.agents) agent.reset?.();
-    detachWorker(open);
-    Object.assign(open, loaded, { state, sessions, agentSpecs, workerSpec, logPath: null, pendingLog: '', lastRound: null,
-      freshSummary: summary, agentsStarted: false });
-    boardsWorkshop.endBoardWork(open);
-    open.screen.transcript = state.transcript;
-    Object.assign(open.screen, { doc: null, thinking: null, status: null, peek: null });
-    wire(open);
-    switchTo(open, { name, dir, title, continued: true, fromResearch: true });
-    open.freshSummary = summary;
-    if (!isAnalysis) refreshWorker(open).catch(() => {});
-  }
-  checkpointsStore.clearCheckpointListCache();
-  if (linked.length) broadcastSchedule(ctx);
-  showHeader(ctx);
-  note(ctx, `Turned research board ${name} into ${kindLabel}: the same agents start fresh with ${isAnalysis ? 'analyzing' : 'sprint'} rules, reading the research notes, transcripts and latest summary.${linked.length ? ` Turned off ${linked.length} recurring scheduled task${linked.length === 1 ? '' : 's'} linked to this board.` : ''}`);
-}
-const convertResearchToSprint = (ctx, ref) => convertResearchTo(ctx, ref, 'sprint');
-const convertResearchToAnalysis = (ctx, ref) => convertResearchTo(ctx, ref, 'analysis');
-
-// /convert brainstorms/<name> (Turn into a discussion): its folder moves to discussions/<name>/
-// (never over an existing folder, checked as it moves), with its checkpoint. Its agents keep their
-// sessions; each is told once, in its next prompt (state.restored), the new folder and that the
-// discussion rules apply. The worker starts fresh at the discussion's first task. Open elsewhere, it
-// is converted there, between its rounds.
-async function convertBrainstorm(ctx, ref) {
-  if (!canConvert('brainstorm', 'sprint', readRoomType(ctx.cwd))) return note(ctx, '✗ Sprints are not used in a data-analysis room: turn it into an analysis board instead. Nothing was moved.', true);
-  const b = brainstormDirRef(join(ctx.cwd, BRAINSTORMS), ref);
-  if (!b) return note(ctx, `✗ No brainstorm "${ref}" in ${join(ctx.cwd, BRAINSTORMS)}.`, true);
-  if (b.section) return note(ctx, `✗ ${b.name} is in ${b.section}/: make it active before turning it into a sprint.`, true);
-  const name = b.name, from = join(ctx.cwd, BRAINSTORMS, name);
-  const open = siblings(ctx).find((c) => isBrainstorm(c, name));
-  if (open && open !== ctx) { open.say?.(`/convert ${ref}`); return goto(ctx, open); }
-  const parent = join(ctx.cwd, 'discussions'), dest = join(parent, name);
-  const clash = [dest, ...SECTIONS.map((s) => join(parent, s, name)), ...SECTIONS.map((s) => join(ctx.cwd, BRAINSTORMS, s, name))].find((p) => existsSync(p));
-  if (clash) return note(ctx, `✗ ${name} can't become a sprint: ${relative(ctx.cwd, clash)} already exists. Nothing was moved.`, true);
-  mkdirSync(parent, { recursive: true });
-  // mkdir claims the name (it fails if the folder exists by now); the rename then replaces that empty folder.
-  try { mkdirSync(dest); } catch (err) { return note(ctx, `✗ ${name} can't become a sprint: ${err.code === 'EEXIST' ? `discussions/${name} already exists` : err.message}. Nothing was moved.`, true); }
-  try { renameSync(from, dest); } catch (err) { try { rmdirSync(dest); } catch {} return note(ctx, `✗ Couldn't move ${name} to discussions/: ${err.message}`, true); }
-  try {
-    writeFileSync(join(dest, FROM_BRAINSTORM_MARKER), 'brainstorm\n');
-  } catch (err) {
-    try {
-      renameSync(dest, from);
-      return note(ctx, `✗ Couldn't write ${FROM_BRAINSTORM_MARKER} in discussions/${name}: ${err.message}. Moved the folder back to brainstorms/${name}; nothing was changed.`, true);
-    } catch (rbErr) {
-      return note(ctx, `✗ Couldn't write ${FROM_BRAINSTORM_MARKER} in discussions/${name}: ${err.message}. The folder was moved to discussions/${name} and moving it back failed (${rbErr.message}).`, true);
-    }
-  }
-  const notice = `agent-room turned this brainstorm into a sprint. Its folder is now ${dest}: from now on the sprint rules of your rulebook apply (create, read and write this sprint's documents there), and the User can send work to the worker.`;
-  const moveFile = (p) => (typeof p === 'string' && p.startsWith(from + sep) ? dest + p.slice(from.length) : p);
-  const saved = readCheckpoint(ctx, ref);
-  if (open) {
-    // In use here: the session goes on, as a discussion, in its new folder.
-    Object.assign(open.board, { dir: dest });
-    open.logPath = moveFile(open.logPath);
-    open.state.brainstorm = false;
-    delete open.state.brainstormId;
-    open.state.restored = { text: notice, pending: open.room.agents.map((a) => a.name) };
-    if (open.lastRound) open.lastRound.state = { ...open.lastRound.state, brainstorm: false, restored: open.state.restored };
-    log(open, `_(turned into a sprint: ${dest})_\n\n`);
-    saveCheckpoint(open);
-    if (!open.lastRound && saved && !saved.invalid) writeCheckpoint(ctx, name, { ...saved, brainstorm: undefined, discussion: { ...saved.discussion, dir: dest } });
-  } else if (saved && !saved.invalid) {
-    // Closed: its checkpoint moves to the discussion's key, carrying the notice for its next Resume.
-    const agents = typeof saved.agentSpecs === 'string' ? saved.agentSpecs.split(',').map((spec) => parseSpec(spec).name) : [];
-    const workerSpec = ctx.workerSpec ?? roomDefaults(ctx).worker, wKey = `worker:${parseSpec(workerSpec, true).name}`;
-    writeCheckpoint(ctx, name, saved.fresh ? { ...saved, brainstorm: undefined } : { ...saved, brainstorm: undefined,
-      discussion: { ...saved.discussion, dir: dest }, logPath: moveFile(saved.logPath), workerSpec,
-      // The worker starts fresh: a new session, never run.
-      sessions: [...(Array.isArray(saved.sessions) ? saved.sessions : []).filter(([k]) => !String(k).startsWith('worker:')), [wKey, { id: randomUUID() }]],
-      state: { ...saved.state, brainstorm: false, brainstormId: undefined, restored: { text: notice, pending: agents } } });
-  }
-  try { unlinkSync(checkpointFile(ctx, ref)); } catch (err) { if (err.code !== 'ENOENT') note(ctx, `✗ Couldn't remove the brainstorm's old checkpoint: ${err.message}`, true); }
-  checkpointsStore.clearCheckpointListCache();
-  for (const c of siblings(ctx)) {
-    if (!c.screen) continue;
-    // A page showing a file in it follows the move.
-    if (c.screen.doc?.startsWith(`${BRAINSTORMS}/${name}/`)) {
-      c.screen.doc = `discussions/${name}/` + c.screen.doc.slice(`${BRAINSTORMS}/${name}/`.length);
-      toScreen(c, { type: 'doc', file: c.screen.doc });
-    }
-    toScreen(c, { type: 'moved', from: `${BRAINSTORMS}/${name}`, to: `discussions/${name}` });
-  }
-  showHeader(ctx);
-  if (open) refreshWorker(open).catch(() => {});
-  note(ctx, `Turned the brainstorm ${name} into the sprint ${name}, in discussions/: ${open ? 'its agents carry on' : 'Continue it to carry on'} with the same sessions, told of the new folder; the worker starts fresh with its first task.`);
-}
-
 // /delete brainstorms/<name> (Delete): its folder (transcripts, drawings) and checkpoint are removed
 // for good. Never an open brainstorm (the page disables the button too).
 function deleteBrainstorm(ctx, ref) {
@@ -2046,183 +1666,6 @@ function cancelCreation(ctx) {
   if (canCancelSingle(boardKindFromState(ctx.state), readRoomType(ctx.cwd))) return closeBoard(ctx);
 }
 
-function cancelClose(ctx, name) {
-  const c = boardsRoomOf(ctx).closing.get(name);
-  if (!c?.waiting) return false;
-  c.cancelled = true;
-  c.wake?.();
-  return true;
-}
-
-// Restore a paused discussion in an isolated context, without switching any visible page to it.
-async function closingContext(ctx, d) {
-  const dir = join(ctx.cwd, 'discussions', d.section ?? '', d.name);
-  const state = { transcript: [], seen: new Map(), ...(isWorkbenchDir(dir) && { workbench: true }), ...(isResearchDir(dir) && { research: true }), ...(!isResearchDir(dir) && isAnalysisDir(dir) && { analysis: true }) };
-  const shadow = { ...ctx, state, board: null, sessions: new Map(), programs: { running: new Set(), stopping: false },
-    screen: { clients: new Set(), transcript: state.transcript, worker: [] }, lastRound: null, logPath: null, checkpointError: null };
-  boardsWorkshop.shareWorkerTab(shadow);
-  const saved = readCheckpoint(ctx, d.name);
-  if (saved && !saved.fresh) {
-    const apply = await loadCheckpoint(shadow, saved, d.name, false, dir);
-    apply();
-  } else {
-    Object.assign(shadow, await load(shadow, `?close=${Date.now()}`));
-    shadow.board = { name: d.name, title: saved?.discussion?.title ?? d.name, dir, continued: true };
-    shadow.state.briefing = shadow.state.workbench ? null : briefing(shadow);
-  }
-  return shadow;
-}
-
-async function pendingWorkLine(ctx, name) {
-  const pending = await workerFacts.pendingWork(ctx, name);
-  if (!pending || (!pending.ahead && !pending.dirty)) return null;
-  const where = ctx.node || hostname();
-  return `Worker work pending on ${where}: \`${pending.branch}\`, ${plural(pending.ahead, 'commit')} not in main, uncommitted edits: ${pending.dirty ? 'yes' : 'no'}, worktree \`${pending.path}\`.`;
-}
-
-async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, skipPush = false } = {}) {
-  const d = boardRef(join(ctx.cwd, 'discussions'), name);
-  if (!d) { const msg = `No board "${name}".`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
-  const closing = boardsRoomOf(ctx).closing;
-  if (closing.has(d.name)) { const msg = `${d.name} is already closing.`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
-  if (closedBoards(ctx).includes(d.name)) { const msg = `${d.name} is already closed.`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
-  const opened = siblings(ctx).find((c) => !c.stopped && isBoard(c, d.name));
-  const checkBlocked = () => {
-    const blocked = boardsWorkshop.queuedBehindHold(ctx, d.name);
-    if (!blocked.length) return;
-    const names = blocked.map((text) => `"${firstLine(text)}"`).join(', ');
-    throw new Error(`${blocked.length} worker ${blocked.length === 1 ? 'task is' : 'tasks are'} queued behind unresolved edits: remove them from the queue first (${names}).`);
-  };
-  const c = { waiting: true, cancelled: false, wake: null };
-  closing.set(d.name, c);
-  showHeader(ctx);
-  try {
-    checkBlocked();
-    let finished = !boardsWorkshop.hasOwnerTask(ctx, d.name);
-    boardsWorkshop.ownerTasksFinished(ctx, d.name).then(() => { finished = true; c.wake?.(); });
-    const pending = () => boardsWorkshop.hasOwnerTask(ctx, d.name);
-    while ((!finished || pending()) && !c.cancelled) {
-      if (!boardsWorkshop.hasOwnerTask(ctx, d.name, { running: true })) checkBlocked();
-      await new Promise((resolve) => { c.wake = resolve; setTimeout(resolve, 100); });
-    }
-    c.wake = null;
-    if (c.cancelled) { note(ctx, `Close cancelled for ${d.name}.`); return false; }
-    if (ctx.stopped || opened?.stopped) throw new Error('The room stopped while Close was waiting.');
-    c.waiting = false;
-    showHeader(ctx);
-    const target = opened ?? await closingContext(ctx, d);
-    const workbench = !!target.state?.workbench || isWorkbenchDir(target.board?.dir);
-    if (boardsWorkshop.hasOwnerTask(ctx, ownerOf(target), { running: true })) {
-      throw new Error('This can\'t be closed yet: a worker task from it is running.');
-    }
-    if (target.checkpointError) throw new Error(`The latest checkpoint could not be saved: ${target.checkpointError}`);
-    let writer = null, statement = null;
-    if (!workbench) {
-      const reports = boardsWorkshop.workerLog(ctx, { owner: d.name }).filter((m) => m.speaker).map((m) => `${m.speaker}: ${m.html ?? m.text ?? ''}`).join('\n\n');
-      // Written by the worker's provider and model as set for this discussion, not by its discussion
-      // agents (`closingAgent`: a stand-in for tests).
-      if (!target.closingStatement) throw new Error('No agent is available to write the closing statement: Reload or Restart, then close again.');
-      const spec = parseSpec(target.workerSpec ?? 'claude', true);
-      writer = `${spec.provider[0].toUpperCase() + spec.provider.slice(1)} (${modelLabel(spec.provider, spec.model)})`;
-      note(ctx, `Closing ${d.name}: ${writer} is writing the closing statement…`);
-      const onFormatNote = (text, err) => { log(target, `_(${text})_\n\n`); note(ctx, text, err); };
-      try { statement = await target.closingStatement({ dir: target.board.dir, workerReports: reports, onFormatNote }, target.closingAgent?.()); }
-      catch (err) { toScreen(ctx, { type: 'agent-failure', agent: writer, error: err.message }); throw err; }
-    }
-    const cleanupLine = extraLine ? null : await cleanupMergedOnClose(target, d.name).catch((err) => {
-      const msg = `Worker worktree/branch cleanup failed (${err.message}): nothing removed.`;
-      note(ctx, `✗ ${msg}`, true);
-      return msg;
-    });
-    const pendingLine = (workbench || extraLine || cleanupLine) ? null : await pendingWorkLine(target, d.name).catch(() => null);
-    const pushRes = (skipPush || !pushMergedOnClose) ? null : await pushMergedOnClose(target, d.name).catch((err) => {
-      const msg = `Room branch still needs pushing: ${err.message}.`;
-      note(ctx, `✗ ${msg}`, true);
-      return { ok: false, reason: err.message, line: msg };
-    });
-    const extraLines = workbench ? [] : [extraLine ?? cleanupLine ?? pendingLine, pushRes?.line].filter(Boolean);
-    const body = workbench ? null : (extraLines.length ? `${statement.trimEnd()}\n\n${extraLines.join('\n\n')}\n` : `${statement}\n`);
-    const file = join(target.board.dir, 'closing-statement.md');
-    const temp = `${file}.${process.pid}.tmp`;
-    const previous = !workbench && existsSync(file) ? readFileSync(file) : null;
-    const checkpoint = readCheckpoint(ctx, d.name);
-    const sessions = [...(target.sessions?.values() ?? [])].map((s) => [s, { ...s }]);
-    let snapshot, markedClosed = false;
-    try {
-      if (!workbench) writeFileSync(temp, body);
-      // CLI calls run one process per turn; the worker and closing turns have returned. Drop their
-      // provider IDs without stopping another discussion's detached worker in this context.
-      for (const [session] of sessions) for (const key of Object.keys(session)) delete session[key];
-      if (checkpoint?.invalid) throw new Error('The sprint checkpoint is invalid.');
-      if (checkpoint) {
-        const keptWorker = Array.isArray(checkpoint.worker) ? checkpoint.worker : [];
-        const knownWorker = new Set(keptWorker.map((m) => JSON.stringify(m)));
-        const mergedWorker = [...keptWorker, ...boardsWorkshop.workerLog(ctx, { origin: d.name }).filter((m) => !knownWorker.has(JSON.stringify(m)))];
-        writeCheckpoint(ctx, d.name, {
-          ...checkpoint,
-          ...(workbench && { workbench: true }),
-          ...(mergedWorker.length && { worker: mergedWorker }),
-          sessions: [],
-          closedSessions: true,
-        });
-      }
-      if (!workbench) renameSync(temp, file);
-      if (target.replica && !workbench) {
-        const conversation = target.state.transcript.map(({ speaker, text, error, pass, summary, outcome, by }) =>
-          ({ speaker, text: String(text ?? ''), ...(error && { error }), ...(pass && { pass }), ...(summary && { summary: true }), ...(outcome && { outcome, by }) }));
-        const r = target.replica, R = target.replicate;
-        const capture = (r.s.captures ?? Promise.resolve()).then(() => R.capture(r.s, target.board,
-          { kind: 'round', outcome: 'completed', ending: 'closed', summary: null, agents: currentSettings(target).agents, conversation }, { detached: true }));
-        r.s.captures = capture.catch(() => {});
-        snapshot = await capture;
-      }
-      setClosed(ctx, d.name, true, snapshot);
-      markedClosed = true;
-      if (snapshot) await target.replicate.publishCapture(target.replica.s, snapshot);
-    } catch (err) {
-      if (markedClosed) setClosed(ctx, d.name, false);
-      let discardError;
-      if (snapshot) try { await target.replicate.discardCapture(target.replica.s, snapshot); } catch (e) { discardError = e; }
-      for (const [session, old] of sessions) { for (const key of Object.keys(session)) delete session[key]; Object.assign(session, old); }
-      if (checkpoint && !checkpoint.invalid) writeCheckpoint(ctx, d.name, checkpoint);
-      if (!workbench) {
-        if (previous === null) { if (existsSync(file)) unlinkSync(file); }
-        else writeFileSync(file, previous);
-      }
-      if (discardError) throw new Error(`${err.message}; could not discard the provisional snapshot: ${discardError.message}`);
-      throw err;
-    } finally {
-      if (existsSync(temp)) unlinkSync(temp);
-    }
-    if (opened) {
-      target.lastRound = null;
-      const others = siblings(target).filter((x) => x !== target);
-      const foreignWork = boardsWorkshop.hasTaskFromOther(ctx, target, d.name);
-      if (others.length && multi(target) && !target.replicaOwner && !foreignWork) closeContext(target, others[0]);
-      else {
-        if (others.length && multi(target)) goto(target, others[0]);
-        endSession(target, workbench ? 'closing the workbench' : 'closing the sprint', (agent) => note(ctx, `${agent.name}'s ended session was reset for a new sprint.`));
-        if (isDataAnalysisRoom(target.cwd)) {
-          target.state.analysis = true;
-          await defaultsForNew(target, { reloadAgents: true });
-        }
-        switchTo(target, null);
-      }
-    }
-    note(ctx, workbench ? `Closed workbench ${d.name}.${(extraLine ?? cleanupLine) ? ` ${extraLine ?? cleanupLine}` : ''}` : `Closed ${d.name}. Closing statement written by ${writer}.`);
-    if (snapshot) saveClosed(ctx, target, snapshot);
-    return true;
-  } catch (err) {
-    note(ctx, `✗ Could not close ${d.name}: ${err.message}`, true);
-    if (rethrow) throw err;
-    return false;
-  } finally {
-    closing.delete(d.name);
-    showHeader(ctx);
-  }
-}
-
-
 // Narrow Schedule-facing interface owned by Boards: lists non-workbench boards, resolves a board
 // ref's kind, inspects a research board's status/agents, and starts or resumes a scheduled run.
 function listSchedulableBoards(ctx) {
@@ -2502,7 +1945,15 @@ const laneActionsBoards = {
 
 // The header's view of Boards' room-wide state: each closing board's phase, and the rollbacks.
 const closingStates = (ctx) => Object.fromEntries([...boardsRoomOf(ctx).closing.entries()].map(([name, c]) => [name, c.waiting ? 'waiting' : 'writing']));
-const rollbackViews = (ctx) => [...boardsRoomOf(ctx).rollbacks.values()].map(({ name, status, report, commit }) => ({ name, status, report, commit }));
+
+const {
+  requestRollback, confirmRollbackArchive, rollbackReport,
+  rollbackFor, rollbackRunning, rollbackNotRun, rollbackViews,
+} = createBoardRollbacks({
+  rollbacksOf: (ctx) => boardsRoomOf(ctx).rollbacks,
+  boardRef, moveBoard, openBeside, resumeBoard, closeContext,
+  boardsWorkshop, workerFacts, siblings, multi, fresh, log, note, toScreen, showHeader,
+});
 
 // Narrow Workshop-facing port owned by Boards: returns plain board facts (never a live mutable
 // board object) for the summary -> queued-task handoff, runWork, and worker recovery.
@@ -2606,20 +2057,10 @@ const workshopBoards = {
     w.queued = w.queued.filter((r) => r.id !== id);
     persistWork(ctx, name);
   },
-  // ── Rollback requests, by the token Workshop carries (`{ name, id }`, see rollbackEntry) ──
-  // A recovery task resolving the edits of board `name`'s rollback task `task`: that request's token, or null.
-  rollbackFor(ctx, name, task) {
-    const r = boardsRoomOf(ctx).rollbacks.get(name);
-    if (!r || r.task !== task) return null;
-    r.id ??= randomBytes(6).toString('hex'); // a request from before ids (kept by Reload)
-    return { name, id: r.id };
-  },
-  rollbackRunning(ctx, token) {
-    const r = rollbackEntry(ctx, token);
-    if (r) r.status = 'running';
-    showHeader(ctx);
-  },
-  rollbackNotRun: (ctx, token, report) => rollbackNotRun(ctx, token, report),
+  // ── Rollback requests, by the token Workshop carries (`{ name, id }`, see board-rollbacks.mjs) ──
+  rollbackFor,
+  rollbackRunning,
+  rollbackNotRun,
   markStarted(ctx) {
     ctx.agentsStarted = true;
   },
@@ -2643,6 +2084,26 @@ const workshopBoards = {
     else if (left) saveLeftWorker(ctx, left, workerName, leftUsages);
   },
 };
+
+const {
+  convertBrainstormToResearch, convertBrainstormToAnalysis,
+  convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm,
+} = createBoardConversions({
+  boardKinds, checkpointsStore, SECTIONS, BRAINSTORMS, FROM_BRAINSTORM_MARKER,
+  readRoomType, brainstormDirRef, boardRef, isBrainstorm, isBoard, isResearchDir,
+  checkpointSummary, saveCheckpoint, detachWorker,
+  endBoardWork: (c) => boardsWorkshop.endBoardWork(c), switchTo, goto,
+  siblings, roomDefaults, parseSpec, load, wire, log, note, toScreen, showHeader, refreshWorker,
+  readSchedule, writeSchedule, broadcastSchedule,
+});
+
+const { cancelClose, closeNamedBoard } = createBoardClose({
+  checkpointsStore, closingOf: (ctx) => boardsRoomOf(ctx).closing,
+  boardRef, isBoard, isWorkbenchDir, isResearchDir, isAnalysisDir, isDataAnalysisRoom,
+  loadCheckpoint, briefing, firstLine, closeContext, goto, endSession, defaultsForNew, switchTo,
+  boardsWorkshop, workerFacts, siblings, multi, ownerOf, parseSpec, load, note, log, toScreen,
+  showHeader, plural, cleanupMergedOnClose, pushMergedOnClose, modelLabel, currentSettings, saveClosed,
+});
 
 return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews };
 }
