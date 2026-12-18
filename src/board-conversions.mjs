@@ -13,6 +13,9 @@ export function createBoardConversions({
   readRoomType,
   brainstormDirRef,
   boardRef,
+  isBrainstorm,
+  isBoard,
+  isResearchDir,
   checkpointSummary,
   saveCheckpoint,
   detachWorker,
@@ -34,9 +37,6 @@ export function createBoardConversions({
   broadcastSchedule,
 }) {
   const { RESEARCH_MARKER, ANALYSIS_MARKER, canConvert } = boardKinds;
-  const isBrainstorm = (c, name) => !!c.state?.brainstorm && c.board?.name === name;
-  const isBoard = (c, name) => !c.state?.brainstorm && c.board?.name === name;
-  const isResearchDir = (dir) => !!dir && existsSync(join(dir, RESEARCH_MARKER));
   const checkpointFile = (ctx, name) => checkpointsStore.checkpointFile(ctx.cwd, name);
   const readCheckpoint = (ctx, name) => checkpointsStore.readCheckpoint(ctx.cwd, name);
   const writeCheckpoint = (ctx, name, data) => checkpointsStore.writeCheckpoint(ctx.cwd, name, data);
