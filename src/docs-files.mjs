@@ -1239,4 +1239,4 @@ if (parent !== window && DOC_PATH) {
 }
 
 
-export { TYPES, esc, md, mdText, servable, boardDirs, LIBS, page };
+export { TYPES, esc, md, mdText, inside, servable, boardDirs, LIBS, page };

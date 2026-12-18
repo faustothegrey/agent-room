@@ -113,7 +113,7 @@ test('Reload loads each extracted document module again', { timeout: 30000 }, as
     assert.notEqual(await (await fetch(origin + room + '__room')).text(), before);
   } finally {
     cli.kill('SIGTERM'); await new Promise((ok) => cli.exitCode !== null ? ok() : cli.once('exit', ok));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
