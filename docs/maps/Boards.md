@@ -26,13 +26,14 @@ flowchart LR
 - `src/board-kinds.mjs` — authoritative table of board kinds per room type, browser `boardPolicy` shaping, and auto-summary / round-attention rules.
 - `src/board-conversions.mjs` — brainstorm and research board conversions (folder moves, marker and checkpoint rewrites, schedule disabling, and failure rollback).
 - `src/board-rollbacks.mjs` — sprint rollback task requests, token-checked worker rollback reports, archive confirmation, Workshop rollback hooks and header views.
+- `src/board-close.mjs` — named-board closing (waiting for worker tasks, closing statements, worktree cleanup/push, checkpoint and closed-marker persistence, replication snapshots, and cancellation).
 - `src/boards.mjs` — board lifecycle, session capture/restore, archive/defer/delete, research lap stats, room-wide state and narrow domain ports.
 - `src/checkpoints.mjs` — local checkpoint, closed-marker and merged-work file storage (see [Checkpoints](Checkpoints.md)).
 
 ## What remains hard to draw
 
 - Per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) live in `src/room.mjs` (`Conversation`) rather than `src/board-kinds.mjs`.
-- `src/boards.mjs` still bundles lifecycle and research lap stats in one factory module.
+- `src/boards.mjs` still holds lifecycle, session capture/restore and research lap stats in one factory module.
 - Boards and Worker share one `ctx` across board switches; work in flight stays on its origin board (see [board switch contract](../architecture.md#board-switch)), and Reload copies `ctx.worker` during `Object.assign`.
 - `listedBoards` (all board kinds with policy eligibility) stays separate from `docs-files.mjs`'s `boardDirs` (raw `discussions/` folder listing).
 
