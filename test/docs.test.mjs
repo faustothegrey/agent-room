@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createServer, request } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { ATTACH_LIMIT, broadcast, csvTable, docFiles, handle, isTextFile, isViewable, listFiles, messageView, pick, roomBranch, saveAttachments } from '../src/docs.mjs';
-import { md, page, RECENT_VERSION_LIMIT, readReviewed, renderMarkdownWithDiff, reviewedDir, sourceHash } from '../src/docs-files.mjs';
+import { md, page, RECENT_VERSION_LIMIT, readReviewed, renderMarkdownWithDiff, reviewedDir, servable, sourceHash } from '../src/docs-files.mjs';
 
 // A proposal/ folder with a doc, a drawing, a hidden file, and a file just outside it.
 function fixture() {
@@ -788,6 +788,66 @@ test('room checkout: docFiles, servable, unknown text files as plain text, gitig
     assert.equal((await postFrom(s, '/__show', { file: 'zero.bin' })).status, 404);
   } finally {
     s.close();
+  }
+});
+
+test('__files?detail=1 unviewable matches servable in Git and non-Git rooms, including symlinks whose extension differs from target', async () => {
+  const makeRoom = (useGit) => {
+    const parent = mkdtempSync(join(tmpdir(), `detail-unviewable-${useGit ? 'git' : 'nogit'}-`));
+    const root = join(parent, 'room');
+    mkdirSync(join(root, 'discussions', '2026-12-18-demo'), { recursive: true });
+    writeFileSync(join(parent, 'outside.bin'), Buffer.from([0, 1, 2, 3]));
+    writeFileSync(join(root, 'README.md'), '# Room\n');
+    writeFileSync(join(root, 'note.txt'), 'plain text\n');
+    writeFileSync(join(root, 'icon.icns'), Buffer.from([0, 0, 1, 0]));
+    writeFileSync(join(root, 'blob.bin'), Buffer.from([65, 66, 0, 67]));
+    writeFileSync(join(root, 'discussions', '2026-12-18-demo', 'notes.md'), '# Notes\n');
+    writeFileSync(join(root, 'discussions', '2026-12-18-demo', 'data.bin'), Buffer.from([0, 2, 3]));
+    // Symlinks whose extension differs from their target: viewability must follow the resolved path from inside().
+    symlinkSync('icon.icns', join(root, 'alias.txt'));
+    symlinkSync('note.txt', join(root, 'alias.icns'));
+    // Symlink escaping outside the room root: ignored by inside() and servable().
+    symlinkSync(join(parent, 'outside.bin'), join(root, 'escape.bin'));
+    if (useGit) {
+      writeFileSync(join(root, '.gitignore'), 'ignored.icns\n');
+      writeFileSync(join(root, 'ignored.icns'), Buffer.from([0, 0, 1, 0]));
+      execFileSync('git', ['init', '-b', 'main', root]);
+      execFileSync('git', ['-C', root, 'config', 'user.email', 'test@test.local']);
+      execFileSync('git', ['-C', root, 'config', 'user.name', 'Test']);
+      execFileSync('git', ['-C', root, 'add', '.gitignore', 'README.md', 'note.txt', 'icon.icns', 'blob.bin', 'alias.txt', 'alias.icns', 'discussions/2026-12-18-demo/notes.md', 'discussions/2026-12-18-demo/data.bin']);
+      execFileSync('git', ['-C', root, 'commit', '-m', 'Initial commit']);
+    }
+    return { parent, root };
+  };
+
+  for (const useGit of [true, false]) {
+    const { parent, root } = makeRoom(useGit);
+    const screen = { clients: new Set(), transcript: [] };
+    const s = await serve(root, screen);
+    try {
+      const res = await s.get('/__files?detail=1');
+      assert.equal(res.status, 200);
+      const detail = await res.json();
+      const expectedByServable = detail.files.filter((f) => {
+        const full = servable(root, f, screen);
+        return full ? !isViewable(full) : false;
+      });
+      assert.deepEqual(detail.unviewable, expectedByServable);
+      assert.deepEqual(
+        [...detail.unviewable].sort(),
+        ['alias.txt', 'blob.bin', 'discussions/2026-12-18-demo/data.bin', 'icon.icns'],
+      );
+      assert.ok(detail.files.includes('alias.icns'));
+      assert.ok(!detail.unviewable.includes('alias.icns'));
+      assert.ok(!detail.unviewable.includes('escape.bin'));
+      if (useGit) {
+        assert.ok(!detail.files.includes('ignored.icns'));
+        assert.equal((await s.get('/ignored.icns')).status, 404);
+      }
+    } finally {
+      s.close();
+      rmSync(parent, { recursive: true, force: true });
+    }
   }
 });
 

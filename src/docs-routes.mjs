@@ -49,7 +49,7 @@ export function handleFinder(req, res, url, dir, { platform = process.platform, 
 }
 
 export function createRoutes({ broadcast, resetEvent, handleNext, files, parseSayInput }) {
-const { docFiles, servable, isViewable, roomBranch } = files;
+const { docFiles, inside, servable, isViewable, roomBranch } = files;
 // The machine's short name for the header (not the --node name): hostname up to its first dot
 // (Machiste.local → Machiste) unless it is an IPv4 address; else the first LAN IPv4 address.
 function shortHost() {
@@ -225,7 +225,7 @@ function handleScreen(req, res, url, dir, screen) {
     try { files = docFiles(dir, screen); } catch {} // no discussions/ yet
     if (url.searchParams.get('detail') === '1') {
       const unviewable = files.filter((f) => {
-        const full = servable(dir, f, screen);
+        const full = inside(dir, f);
         return full ? !isViewable(full) : false;
       });
       const branch = roomBranch(dir);
