@@ -18,7 +18,8 @@ export function parseSayInput(text) {
 const ITALIAN_WORDS = new Set([
   'il', 'lo', 'la', 'gli', 'le', 'un', 'uno', 'una', 'di', 'del', 'dello', 'della', 'dei', 'degli', 'delle',
   'al', 'allo', 'alla', 'ai', 'agli', 'alle', 'dal', 'dallo', 'dalla', 'nel', 'nello', 'nella', 'nei', 'negli', 'nelle',
-  'sul', 'sullo', 'sulla', 'sui', 'sugli', 'sulle', 'con', 'per', 'tra', 'fra', 'che', 'chi', 'cui', 'non',
+  'sul', 'sullo', 'sulla', 'sui', 'sugli', 'sulle', 'con', 'per', 'tra', 'fra', 'che', 'chi', 'cui', 'non', 'e',
+  'io', 'tu', 'noi', 'voi', 'loro',
   'è', 'sono', 'siamo', 'sei', 'hanno', 'abbiamo', 'ho', 'hai', 'ha', 'era', 'erano', 'stato', 'stata', 'stati', 'state',
   'questo', 'questa', 'questi', 'queste', 'quello', 'quella', 'quelli', 'quelle', 'come', 'quando', 'dove', 'cosa',
   'perché', 'perche', 'più', 'piu', 'può', 'puo', 'così', 'cosi', 'cioè', 'già', 'però', 'sarà', 'anche', 'molto',
@@ -26,6 +27,10 @@ const ITALIAN_WORDS = new Set([
   'bisogna', 'prima', 'dopo', 'ancora', 'ora', 'adesso', 'bene', 'meglio', 'sempre', 'solo', 'senza', 'oppure',
   'quindi', 'allora', 'invece', 'mentre', 'se', 'ma', 'mi', 'ti', 'ci', 'vi', 'suo', 'sua', 'mio', 'mia', 'nostro', 'nostra',
   'aggiungi', 'cambia', 'controlla', 'verifica', 'sistema', 'spiega', 'aggiorna', 'rimuovi', 'usa', 'crea', 'prova', 'guarda', 'dimmi',
+  'metti', 'basta', 'coda', 'fai', 'fallo', 'fammi', 'dammi', 'togli', 'lascia', 'tieni', 'manda', 'invia', 'avvia', 'ferma',
+  'apri', 'chiudi', 'salva', 'mostra', 'scrivi', 'leggi', 'cerca', 'trova', 'scegli', 'penso', 'credo', 'sembra',
+  'vuoi', 'puoi', 'devi', 'devo', 'posso', 'faccio', 'subito', 'qui', 'lì', 'qua', 'là', 'poi', 'giusto', 'certo',
+  'nuovo', 'nuova', 'altro', 'altra', 'altri', 'altre', 'stesso', 'stessa',
 ]);
 
 const ENGLISH_WORDS = new Set([
@@ -34,7 +39,7 @@ const ENGLISH_WORDS = new Set([
   'into', 'over', 'after', 'before', 'between', 'under', 'again', 'only', 'also', 'just', 'make', 'use',
   'add', 'update', 'check', 'fix', 'change', 'remove', 'keep', 'run', 'please', 'need', 'want', 'let',
   'does', 'there', 'their', 'your', 'our', 'his', 'her', 'its', 'some', 'any', 'all', 'each', 'more', 'most',
-  'other', 'than', 'then', 'now', 'here', 'it', 'is', 'to', 'of', 'in', 'on', 'we', 'you', 'they',
+  'other', 'than', 'then', 'now', 'here', 'it', 'is', 'to', 'of', 'on', 'we', 'you', 'they',
 ]);
 
 /**

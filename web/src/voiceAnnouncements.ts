@@ -212,6 +212,17 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     }
   };
 
+  const isEnabledNow = (): boolean => {
+    const stored = readStorage(VOICE_ENABLED_KEY);
+    if (stored !== null) {
+      const storedEnabled = stored === '1';
+      if (storedEnabled !== enabled) {
+        applyEnabled(storedEnabled);
+      }
+    }
+    return enabled;
+  };
+
   const isActiveTab = (): boolean => {
     const stored = readStorage(VOICE_ACTIVE_TAB_KEY);
     if (stored && stored !== activeTabId) {
@@ -220,7 +231,7 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     return activeTabId === tabId;
   };
 
-  const isStillCurrent = (epoch: number): boolean => epoch === playbackEpoch && enabled && isActiveTab();
+  const isStillCurrent = (epoch: number): boolean => epoch === playbackEpoch && isEnabledNow() && isActiveTab();
 
   const playAudioBlob = (blob: Blob, epoch: number): Promise<boolean> => {
     if (!isStillCurrent(epoch) || !isAudioSupported()) return Promise.resolve(false);
@@ -303,7 +314,7 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
       }
     } finally {
       pumping = false;
-      if (queue.length > 0 && enabled && isActiveTab()) {
+      if (queue.length > 0 && isEnabledNow() && isActiveTab()) {
         void pumpQueue();
       }
     }
@@ -364,7 +375,7 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     },
     claimActive,
     announce(event: CheckpointEvent): boolean {
-      if (!enabled) return false;
+      if (!isEnabledNow()) return false;
       if (!isActiveTab()) return false;
       if (spokenIds.has(event.id)) return false;
       rememberSpoken(event.id);

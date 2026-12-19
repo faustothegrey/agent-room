@@ -257,6 +257,37 @@ describe('createVoiceAnnouncer', () => {
     a.dispose();
   });
 
+  it('honors Voice-off written to localStorage by another tab before notifications arrive, both for delayed responses and new checkpoints', async () => {
+    let resolveClip!: (blob: Blob | null) => void;
+    const onEnabledChange = vi.fn();
+    const fetchClip = vi.fn(() => new Promise<Blob | null>((r) => { resolveClip = r; }));
+    const a = createVoiceAnnouncer({ tabId: 'tab-1', onEnabledChange, fetchClip });
+    a.setEnabled(true);
+
+    // 1. In-flight clip when another tab writes VOICE_ENABLED_KEY = '0' directly to localStorage.
+    expect(a.announce(checkpoint('late-storage-off', 'worker-started', 'Voice', 'en'))).toBe(true);
+    expect(fetchClip).toHaveBeenCalledOnce();
+    localStorage.setItem(VOICE_ENABLED_KEY, '0');
+
+    // Delayed clip response resolves with a valid WAV blob: must neither play nor trigger fallback.
+    resolveClip(new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' }));
+    await flush();
+    expect(FakeAudio.instances).toHaveLength(0);
+    expect(synth.spoken).toEqual([]);
+    expect(a.isEnabled()).toBe(false);
+    expect(onEnabledChange).toHaveBeenCalledWith(false);
+
+    // 2. Re-enable, then another tab writes '0' before a new checkpoint arrives (no notification yet).
+    a.setEnabled(true);
+    localStorage.setItem(VOICE_ENABLED_KEY, '0');
+    expect(a.announce(checkpoint('after-storage-off', 'worker-finished', 'Voice', 'en'))).toBe(false);
+    await flush();
+    expect(fetchClip).toHaveBeenCalledOnce();
+    expect(FakeAudio.instances).toHaveLength(0);
+    expect(synth.spoken).toEqual([]);
+    a.dispose();
+  });
+
   it('invalidates a delayed clip response and stops active/queued audio after handoff to another tab', async () => {
     FakeAudio.autoEnd = false;
     const resolvers: Array<(blob: Blob | null) => void> = [];

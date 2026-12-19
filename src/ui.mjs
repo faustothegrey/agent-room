@@ -1286,9 +1286,14 @@ function emitCheckpoint(ctx, kind, board = null) {
   const resolved = board && (board.title || board.name)
     ? { name: board.name ?? null, title: board.title || board.name }
     : { name: folderOf(ctx), title: openBoardTitle(ctx) };
-  const lang = board?.lang === 'it' || board?.lang === 'en'
-    ? board.lang
-    : detectBoardLanguage(ctx.state?.transcript, ctx.state?.workbenchLang);
+  const liveCtx = !board
+    ? ctx
+    : resolved.name
+      ? siblings(ctx).find((c) => !c.stopped && c.state && folderOf(c) === resolved.name) ?? null
+      : (!folderOf(ctx) && ctx.state ? ctx : null);
+  const lang = liveCtx
+    ? detectBoardLanguage(liveCtx.state?.transcript, liveCtx.state?.workbenchLang)
+    : (board?.lang === 'it' || board?.lang === 'en' ? board.lang : 'en');
   const event = {
     type: 'checkpoint',
     id: randomBytes(8).toString('hex'),

@@ -401,6 +401,8 @@ test('detects board language from the User latest substantive message, ignoring 
   assert.equal(detectMessageLanguage('/summary'), null);
   assert.equal(detectMessageLanguage('Controlla questo codice per favore e dimmi cosa cambia.'), 'it');
   assert.equal(detectMessageLanguage('Please check this code and explain what changes.'), 'en');
+  assert.equal(detectMessageLanguage('metti in coda e basta'), 'it');
+  assert.notEqual(detectMessageLanguage('a new prompt'), 'it');
 
   assert.equal(detectBoardLanguage([]), 'en');
   assert.equal(detectBoardLanguage([
@@ -495,4 +497,40 @@ test('emits checkpoint lang from the User latest substantive message on that boa
   wireAgents(ctx, ['Switched.', 'PASS', 'PASS', '## Summary\nOpen.\n\n## Next step\nPlease choose an option.', 'PASS']);
   await handleLine('Please explain the tradeoffs between these two approaches.', ctx);
   assert.deepEqual(events.map((e) => [e.kind, e.lang]), [['waiting-for-input', 'en']]);
+});
+
+test('uses the open board latest clear language when a running worker finishes after the User switches language', async (t) => {
+  let releaseWorker;
+  const { ctx } = await makeRoom(t, {
+    worker: async () => {
+      await new Promise((r) => { releaseWorker = r; });
+      return 'Done.\n\nDocs: none needed, because test.';
+    },
+  });
+
+  // Start the sprint in English.
+  wireAgents(ctx, ['PASS', 'PASS']);
+  await handleLine('Please start working on this feature for the room page.', ctx);
+  const boardName = `discussions/${ctx.board.name}`;
+  const events = captureCheckpoints(ctx.screen);
+
+  // Queue and start a worker task while the board is English.
+  ctx.screen.work('Run the English task');
+  await until(() => events.some((e) => e.kind === 'worker-started'));
+  assert.deepEqual(events.map((e) => [e.kind, e.lang, e.board.name]), [['worker-started', 'en', boardName]]);
+
+  // While the worker task is running on the open board, the User switches to Italian.
+  wireAgents(ctx, ['PASS', 'PASS']);
+  await handleLine('Adesso possiamo continuare in italiano, metti in coda e basta.', ctx);
+
+  // Worker finishes: completion announcement must use the board's latest clear language ('it') and keep board attribution.
+  releaseWorker();
+  await until(() => events.some((e) => e.kind === 'worker-finished'));
+  assert.deepEqual(
+    events.filter((e) => e.kind.startsWith('worker-')).map((e) => [e.kind, e.lang, e.board.name, e.board.title]),
+    [
+      ['worker-started', 'en', boardName, 'Voice Sprint'],
+      ['worker-finished', 'it', boardName, 'Voice Sprint'],
+    ],
+  );
 });
