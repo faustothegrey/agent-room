@@ -277,6 +277,8 @@ export interface ResetEvent {
   page: string; webVersion: string | null; replica: Replica | null; replicaOff: string | null; viewing: unknown; peek: Peek | null;
   startup?: string | null; // the latest startup checks' summary of problems (monitor.mjs), or null
 }
+export type VoiceLanguage = 'en' | 'it';
+export interface VoiceRequest { text: string; lang: VoiceLanguage }
 export type CheckpointKind =
   | 'worker-started'
   | 'worker-finished'
@@ -290,6 +292,7 @@ export interface CheckpointEvent {
   type: 'checkpoint';
   id: string;
   kind: CheckpointKind;
+  lang?: VoiceLanguage;
   board: { name: string | null; title: string };
 }
 export type ScreenEvent = ResetEvent

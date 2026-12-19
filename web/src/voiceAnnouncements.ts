@@ -1,4 +1,4 @@
-import type { CheckpointEvent } from '../../src/contract';
+import type { CheckpointEvent, VoiceLanguage } from '../../src/contract';
 
 export const VOICE_ENABLED_KEY = 'agent-room:voice-announcements';
 export const VOICE_ACTIVE_TAB_KEY = 'agent-room:voice-active-tab';
@@ -8,6 +8,14 @@ type ChannelMessage =
   | { type: 'claim'; tabId: string }
   | { type: 'enabled'; enabled: boolean }
   | { type: 'spoken'; id: string };
+
+interface QueuedAnnouncement {
+  epoch: number;
+  text: string;
+  lang: VoiceLanguage;
+  controller: AbortController;
+  fetchPromise: Promise<Blob | null>;
+}
 
 export interface VoiceAnnouncer {
   readonly tabId: string;
@@ -22,10 +30,32 @@ export interface VoiceAnnouncer {
 export interface VoiceAnnouncerOptions {
   tabId?: string;
   onEnabledChange?: (enabled: boolean) => void;
+  fetchClip?: (text: string, lang: VoiceLanguage, signal: AbortSignal) => Promise<Blob | null>;
 }
 
 export function formatCheckpointSentence(event: CheckpointEvent): string {
   const board = event.board.title || event.board.name || 'this board';
+  const lang: VoiceLanguage = event.lang === 'it' ? 'it' : 'en';
+  if (lang === 'it') {
+    switch (event.kind) {
+      case 'worker-started':
+        return `Il worker ha iniziato su ${board}.`;
+      case 'worker-finished':
+        return `Il worker ha finito su ${board}.`;
+      case 'worker-failed':
+        return `Il worker ha fallito su ${board}.`;
+      case 'worker-failed-auto-dev-paused':
+        return `Il worker ha fallito su ${board}. Auto dev è in pausa.`;
+      case 'waiting-for-input':
+        return `${board} aspetta il tuo input.`;
+      case 'ready-for-auto-dev':
+        return `${board} è pronto per auto dev.`;
+      case 'auto-dev-paused':
+        return `Auto dev è in pausa su ${board}.`;
+      case 'sprint-finished':
+        return `Lo sprint è terminato su ${board}.`;
+    }
+  }
   switch (event.kind) {
     case 'worker-started':
       return `The worker has started on ${board}.`;
@@ -83,16 +113,45 @@ function getUtteranceCtor(): (new (text?: string) => SpeechSynthesisUtterance) |
   return window.SpeechSynthesisUtterance;
 }
 
+function isAudioSupported(): boolean {
+  return typeof window !== 'undefined' && typeof Audio === 'function' && typeof fetch === 'function'
+    && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+}
+
 export function isSpeechSupported(): boolean {
-  return Boolean(getSpeechSynthesis() && getUtteranceCtor());
+  return Boolean((getSpeechSynthesis() && getUtteranceCtor()) || isAudioSupported());
+}
+
+async function defaultFetchClip(text: string, lang: VoiceLanguage, signal: AbortSignal): Promise<Blob | null> {
+  if (typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch('__voice', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text, lang }),
+      signal,
+    });
+    if (!res || !res.ok || typeof res.blob !== 'function') return null;
+    const blob = await res.blob();
+    return blob && blob.size > 0 ? blob : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): VoiceAnnouncer {
   const tabId = options.tabId ?? makeTabId();
   const supported = isSpeechSupported();
+  const fetchClip = options.fetchClip ?? defaultFetchClip;
   let enabled = readStorage(VOICE_ENABLED_KEY) === '1';
   let activeTabId = readStorage(VOICE_ACTIVE_TAB_KEY);
   const spokenIds = new Set<string>();
+
+  let playbackEpoch = 0;
+  let pumping = false;
+  const queue: QueuedAnnouncement[] = [];
+  const activeControllers = new Set<AbortController>();
+  let activeStopper: (() => void) | null = null;
 
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(VOICE_CHANNEL_NAME) : null;
 
@@ -104,7 +163,16 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     }
   };
 
-  const cancelSpeech = () => {
+  const stopAllPlayback = () => {
+    playbackEpoch++;
+    queue.length = 0;
+    for (const controller of activeControllers) {
+      try { controller.abort(); } catch {}
+    }
+    activeControllers.clear();
+    const stop = activeStopper;
+    activeStopper = null;
+    try { stop?.(); } catch {}
     try {
       getSpeechSynthesis()?.cancel();
     } catch {
@@ -122,11 +190,11 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
 
   const applyEnabled = (next: boolean) => {
     if (enabled === next) {
-      if (!next) cancelSpeech();
+      if (!next) stopAllPlayback();
       return;
     }
     enabled = next;
-    if (!next) cancelSpeech();
+    if (!next) stopAllPlayback();
     options.onEnabledChange?.(next);
   };
 
@@ -134,6 +202,25 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     activeTabId = tabId;
     writeStorage(VOICE_ACTIVE_TAB_KEY, tabId);
     post({ type: 'claim', tabId });
+  };
+
+  const handleExternalClaim = (nextTabId: string | null) => {
+    const wasActive = activeTabId === tabId;
+    activeTabId = nextTabId;
+    if (wasActive && nextTabId && nextTabId !== tabId) {
+      stopAllPlayback();
+    }
+  };
+
+  const isEnabledNow = (): boolean => {
+    const stored = readStorage(VOICE_ENABLED_KEY);
+    if (stored !== null) {
+      const storedEnabled = stored === '1';
+      if (storedEnabled !== enabled) {
+        applyEnabled(storedEnabled);
+      }
+    }
+    return enabled;
   };
 
   const isActiveTab = (): boolean => {
@@ -144,11 +231,92 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     return activeTabId === tabId;
   };
 
-  const handleExternalClaim = (nextTabId: string | null) => {
-    const wasActive = activeTabId === tabId;
-    activeTabId = nextTabId;
-    if (wasActive && nextTabId && nextTabId !== tabId) {
-      cancelSpeech();
+  const isStillCurrent = (epoch: number): boolean => epoch === playbackEpoch && isEnabledNow() && isActiveTab();
+
+  const playAudioBlob = (blob: Blob, epoch: number): Promise<boolean> => {
+    if (!isStillCurrent(epoch) || !isAudioSupported()) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      const cleanup = (played: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (activeStopper === stop) activeStopper = null;
+        audio.onended = null;
+        audio.onerror = null;
+        try { audio.pause(); } catch {}
+        try { audio.src = ''; } catch {}
+        try { URL.revokeObjectURL(url); } catch {}
+        resolve(played);
+      };
+      const stop = () => cleanup(false);
+      activeStopper = stop;
+      audio.onended = () => cleanup(true);
+      audio.onerror = () => cleanup(false);
+      try {
+        const playResult = audio.play();
+        if (playResult && typeof playResult.then === 'function') {
+          playResult.catch(() => cleanup(false));
+        }
+      } catch {
+        cleanup(false);
+      }
+    });
+  };
+
+  const speakWithSynthesis = (text: string, lang: VoiceLanguage, epoch: number): Promise<boolean> => {
+    if (!isStillCurrent(epoch)) return Promise.resolve(false);
+    const synth = getSpeechSynthesis();
+    const Utterance = getUtteranceCtor();
+    if (!synth || !Utterance) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const utterance = new Utterance(text);
+      utterance.lang = lang;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (activeStopper === stop) activeStopper = null;
+        resolve(ok);
+      };
+      const stop = () => done(false);
+      activeStopper = stop;
+      if (typeof utterance.addEventListener === 'function') {
+        utterance.addEventListener('end', () => done(true), { once: true });
+        utterance.addEventListener('error', () => done(false), { once: true });
+      }
+      if (synth.paused) synth.resume?.();
+      synth.speak(utterance);
+      if (typeof utterance.addEventListener !== 'function') done(true);
+    });
+  };
+
+  const pumpQueue = async () => {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (queue.length > 0) {
+        const item = queue.shift()!;
+        if (!isStillCurrent(item.epoch)) {
+          activeControllers.delete(item.controller);
+          continue;
+        }
+        const blob = await item.fetchPromise;
+        activeControllers.delete(item.controller);
+        if (!isStillCurrent(item.epoch)) continue;
+        if (blob) {
+          const played = await playAudioBlob(blob, item.epoch);
+          if (!isStillCurrent(item.epoch)) continue;
+          if (played) continue;
+        }
+        await speakWithSynthesis(item.text, item.lang, item.epoch);
+      }
+    } finally {
+      pumping = false;
+      if (queue.length > 0 && isEnabledNow() && isActiveTab()) {
+        void pumpQueue();
+      }
     }
   };
 
@@ -207,20 +375,23 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     },
     claimActive,
     announce(event: CheckpointEvent): boolean {
-      if (!enabled) return false;
+      if (!isEnabledNow()) return false;
       if (!isActiveTab()) return false;
       if (spokenIds.has(event.id)) return false;
-      const synth = getSpeechSynthesis();
-      const Utterance = getUtteranceCtor();
-      if (!synth || !Utterance) return false;
       rememberSpoken(event.id);
       post({ type: 'spoken', id: event.id });
-      const utterance = new Utterance(formatCheckpointSentence(event));
-      if (synth.paused) synth.resume?.();
-      synth.speak(utterance);
+      const lang: VoiceLanguage = event.lang === 'it' ? 'it' : 'en';
+      const text = formatCheckpointSentence(event);
+      const epoch = playbackEpoch;
+      const controller = new AbortController();
+      activeControllers.add(controller);
+      const fetchPromise = fetchClip(text, lang, controller.signal).catch(() => null);
+      queue.push({ epoch, text, lang, controller, fetchPromise });
+      void pumpQueue();
       return true;
     },
     dispose() {
+      stopAllPlayback();
       channel?.removeEventListener('message', onChannelMessage);
       channel?.close();
       window.removeEventListener('storage', onStorage);
