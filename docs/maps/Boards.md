@@ -27,6 +27,7 @@ flowchart LR
 - `src/board-conversions.mjs` — brainstorm and research board conversions (folder moves, marker and checkpoint rewrites, schedule disabling, and failure rollback).
 - `src/board-rollbacks.mjs` — sprint rollback task requests, token-checked worker rollback reports, archive confirmation, Workshop rollback hooks and header views.
 - `src/board-close.mjs` — named-board closing (waiting for worker tasks, closing statements, worktree cleanup/push, checkpoint and closed-marker persistence, replication snapshots, and cancellation).
+- `src/board-continued-from.mjs` — reading, resolving and formatting a board's `.continued-from` source link and briefing context.
 - `src/boards.mjs` — board lifecycle, session capture/restore, archive/defer/delete, research lap stats, room-wide state and narrow domain ports.
 - `src/checkpoints.mjs` — local checkpoint, closed-marker and merged-work file storage (see [Checkpoints](Checkpoints.md)).
 

@@ -8023,10 +8023,12 @@ test('Reload loads the lane diagram module again while preserving live room and 
     await entered;
     const file = join(root, 'src/lanes.mjs');
     const text = readFileSync(file, 'utf8');
-    assert.match(text, /BRANCH_DIAGRAM_LIMIT = 15/);
     assert.match(text, /if \(own\.disabled\) return \{ lines: \[own\.disabled\]/);
-    writeFileSync(file, text.replace('BRANCH_DIAGRAM_LIMIT = 15', 'BRANCH_DIAGRAM_LIMIT = 16')
-      .replace('if (own.disabled) return { lines: [own.disabled]', "if (own.disabled) return { lines: ['new: ' + own.disabled]"));
+    writeFileSync(file, text.replace('if (own.disabled) return { lines: [own.disabled]', "if (own.disabled) return { lines: ['new: ' + own.disabled]"));
+    const diagramFile = join(root, 'src/lane-diagram.mjs');
+    const diagramText = readFileSync(diagramFile, 'utf8');
+    assert.match(diagramText, /BRANCH_DIAGRAM_LIMIT = 15/);
+    writeFileSync(diagramFile, diagramText.replace('BRANCH_DIAGRAM_LIMIT = 15', 'BRANCH_DIAGRAM_LIMIT = 16'));
     const workshopFile = join(root, 'src/workshop.mjs'), workshopText = readFileSync(workshopFile, 'utf8');
     assert.match(workshopText, /AUTO_DEV_CYCLES = 5/);
     writeFileSync(workshopFile, workshopText.replace('AUTO_DEV_CYCLES = 5', 'AUTO_DEV_CYCLES = 6'));

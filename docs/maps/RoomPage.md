@@ -12,7 +12,8 @@ flowchart LR
   end
 
   subgraph BrowserShell["RoomPage (Browser React shell, web/)"]
-    RoomApp["RoomApp<br/>Boards, chats, actions & dialogs"]
+    RoomApp["RoomApp<br/>Room shell, chats, actions & dialogs"]
+    BoardList["BoardList<br/>Sidebar sections, ordering & row actions"]
     ServicePanes["ServicePanes<br/>Providers, Schedule, Notes, Terminal"]
   end
 
@@ -20,6 +21,7 @@ flowchart LR
   HttpFacade -->|renders documents via| DocRenderer
   EventStream -->|"streams ResetEvent (with boardPolicy)"| RoomApp
   RoomApp -->|"posts commands & actions to"| ScreenRoutes
+  RoomApp -->|hosts| BoardList
   RoomApp -->|hosts| ServicePanes
 ```
 
@@ -29,7 +31,7 @@ flowchart LR
 - `src/screen-events.mjs` — typed room/message view shaping and live SSE broadcast helpers.
 - `src/docs.mjs`, `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-next.mjs` — reloadable HTTP facade, room input routes, file serving and Vite asset serving.
 - `src/docs-files.mjs` — file listing, Markdown diffs, CSV formulas, Mermaid/Vega-Lite rendering and reviewed-version storage.
-- `web/src/` — React room page and service panes reading server-computed `boardPolicy`.
+- `web/src/` — React room page (`App.tsx`), sidebar board list (`BoardList.tsx`, `BoardQueue.tsx`, `boardRowStatus.ts`) and service panes reading server-computed `boardPolicy`.
 
 ## What remains hard to draw
 
