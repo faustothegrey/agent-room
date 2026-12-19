@@ -690,10 +690,12 @@ function currentBoardAnnouncementState(ctx) {
   return null;
 }
 function syncBoardStateCheckpoint(ctx) {
+  const board = folderOf(ctx);
   const next = currentBoardAnnouncementState(ctx);
-  const prev = ctx.announcedBoardState ?? null;
-  ctx.announcedBoardState = next;
-  if (next !== prev && (next === 'waiting-for-input' || next === 'ready-for-auto-dev')) {
+  const prev = ctx.announcedBoardState;
+  ctx.announcedBoardState = { board, state: next };
+  if (!prev || typeof prev !== 'object' || prev.board !== board) return;
+  if (next !== prev.state && (next === 'waiting-for-input' || next === 'ready-for-auto-dev')) {
     emitCheckpoint(ctx, next);
   }
 }
@@ -1003,7 +1005,6 @@ export async function reloaded(ctx) {
   migrateReloadedContext(ctx);
   if (ctx.node) await setupReplica(ctx).catch((err) => note(ctx, `✗ Replication: ${err.message}`, true));
   wire(ctx);
-  if (ctx.announcedBoardState === undefined) ctx.announcedBoardState = currentBoardAnnouncementState(ctx);
   showHeader(ctx);
   if (ctx.hub) { ctx.hub.route = route; ctx.hub.upgrade = upgrade; } // the server's routing runs the new code too
   ctx.refreshQuota = () => refreshQuota(ctx).catch(() => {});
