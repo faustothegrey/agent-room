@@ -1799,6 +1799,8 @@ const workshopBoards = {
       started: !!ctx.logPath,
       continued: !!ctx.board?.continued,
       name,
+      folder: folderOf(ctx),
+      title: ctx.board?.title ?? null,
       dir: ctx.board?.dir ?? null,
       logPath: ctx.logPath ?? null,
       root: ctx.cwd ?? null,

@@ -1173,6 +1173,9 @@ async function runMergeIntoRoom(ctx, name, snapshot, { actionLabel, _beforeMerge
 
     if (_beforeMerge) await _beforeMerge(place);
 
+    const openedBefore = boards.openBoardHandle(ctx, d.name);
+    const wasFinished = openedBefore ? !!workshop.isBoardFinished?.(openedBefore) : false;
+
     // 1. Run normal merge (--no-ff) in the room checkout.
     const mergeTarget = expectedBranchHead || place.branch;
     try {
@@ -1238,7 +1241,7 @@ async function runMergeIntoRoom(ctx, name, snapshot, { actionLabel, _beforeMerge
       };
     }
 
-    return await afterMerge({ d, place, state, targetBranch, mergeCommit, mergeCommitFull, restart, recordError });
+    return await afterMerge({ d, place, state, targetBranch, mergeCommit, mergeCommitFull, restart, recordError, wasFinished });
   } finally {
     lock.release();
   }
@@ -1251,10 +1254,11 @@ async function mergeLane(ctx, name, snapshot, { _beforeMerge = null, _serverSour
     _serverSource,
     skipSnapshot,
     expectedBranchHead,
-    async afterMerge({ d, targetBranch, mergeCommit, restart, recordError }) {
+    async afterMerge({ d, targetBranch, mergeCommit, restart, recordError, wasFinished }) {
       const opened = boards.openBoardHandle(ctx, d.name);
       if (opened) workshop.clearWorkReady?.(opened);
       await refreshWorker(ctx).catch(() => {});
+      if (opened) workshop.announceMergedIfFinished?.(opened, wasFinished);
       if (!recordError) {
         workshop.notify(ctx, `Merged ${d.name} into ${targetBranch} as ${mergeCommit}. The board, worktree and branch stay open; nothing was pushed.`);
       }
@@ -1273,7 +1277,9 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, _server
     expectedBranchHead,
     pushOnPartial: push,
     pushTimeoutMs,
-    async afterMerge({ d, place, state, targetBranch, mergeCommit, restart, recordError }) {
+    async afterMerge({ d, place, state, targetBranch, mergeCommit, restart, recordError, wasFinished }) {
+      const opened = boards.openBoardHandle(ctx, d.name);
+      if (opened) workshop.clearWorkReady?.(opened);
       const done = [`merged ${place.branch} into ${targetBranch} as ${mergeCommit}`];
       const failAfterMerge = (step, err, notDone) =>
         failActionReport(ctx, 'Merge and Close', d.name, step, err, done, notDone, `The merge in ${targetBranch} stays.`);
@@ -1307,6 +1313,7 @@ async function closeAndMerge(ctx, name, snapshot, { _beforeMerge = null, _server
       clearLaneAndWorkerSession(ctx, d.name);
       done.push('cleared lane hold and worker session');
       await refreshWorker(ctx).catch(() => {});
+      if (opened) workshop.announceMergedIfFinished?.(opened, wasFinished);
 
       // 5. Push room branch if requested (before closing-statement.md is written).
       let pushRes = null;

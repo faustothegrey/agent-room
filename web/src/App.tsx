@@ -11,6 +11,7 @@ import { InstructionsPanel, ProvidersPanel, SchedulePanel } from './Services';
 import { providerHealth } from './RoomZones';
 import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
+import { createVoiceAnnouncer, isSpeechSupported, VOICE_ENABLED_KEY, type VoiceAnnouncer } from './voiceAnnouncements';
 import { BoardList, removeFromBoardOrder } from './BoardList';
 import { BoardQueue } from './BoardQueue';
 import type { BoardKind, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
@@ -355,6 +356,18 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const notesApi = useRef<NotesApi | null>(null);
   const [shellAlive, setShellAlive] = useState(false);
   const [serverSlot, setServerSlot] = useState<HTMLElement | null>(null); // RoomZones puts the Server menu here
+  const [voiceOn, setVoiceOn] = useState(() => { try { return localStorage.getItem(VOICE_ENABLED_KEY) === '1'; } catch { return false; } });
+  const [voiceSupported] = useState(() => isSpeechSupported());
+  const voiceAnnouncerRef = useRef<VoiceAnnouncer | null>(null);
+  useEffect(() => {
+    const announcer = createVoiceAnnouncer({ onEnabledChange: setVoiceOn });
+    voiceAnnouncerRef.current = announcer;
+    setVoiceOn(announcer.isEnabled());
+    return () => {
+      voiceAnnouncerRef.current = null;
+      announcer.dispose();
+    };
+  }, []);
   const [healthOpen, setHealthOpen] = useState(false);
   const [scheduleReload, setScheduleReload] = useState(0);
   const openService = (name: Service | null) => {
@@ -1398,6 +1411,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         }
       } else if (event.type === 'agent-failure') {
         pin(event.agent, event.error);
+      } else if (event.type === 'checkpoint') {
+        voiceAnnouncerRef.current?.announce(event);
       } else if (event.type === 'thinking') {
         setThinking(event.name); if (event.name) setYourTurn(false);
       } else if (event.type === 'turn') {
@@ -1756,7 +1771,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     <RoomZones openHealth={() => { setHealthOpen(true); openService('providers'); }} folder={room?.folder ?? null} active={room?.active ?? null} replica={replica} replicaOff={replicaOff} viewing={remote?.line ?? null} newRoom={newRoom} readOnly={!!peek || !!viewLayout}
       post={(path, body) => post(path, body)} status={(text, error) => addStatus(text, error)} navigate={(url) => notesGuard(() => navigate(url))}
       roomName={roomName} code={room?.code} gauges={quota.gauges} at={quota.at} monitor={monitor}
-      ended={ended} restarting={restarting} command={(text) => void boardCommand(text)} shutdown={() => void shutdownServer()} serverChanged={serverChanged} serverSlot={serverSlot}>
+      ended={ended} restarting={restarting} command={(text) => void boardCommand(text)} shutdown={() => void shutdownServer()} serverChanged={serverChanged} serverSlot={serverSlot}
+      voiceOn={voiceOn} voiceSupported={voiceSupported} onVoiceToggle={(next) => voiceAnnouncerRef.current?.setEnabled(next)}>
     <div id="disc-zone" className="zone disc-zone" aria-label="Activity">
       <section id="system-messages" aria-label="System messages" role="log" aria-live="polite" aria-relevant="additions">
         {failure && <div id="pinned-error" className="pinned-error"><span title={failure.error}>✗ {failure.agent} failed {failure.time}: {failure.error.split(/\r?\n/)[0]}{failure.earlier ? ` (+${failure.earlier} earlier)` : ''}</span> <button type="button" title="Dismiss" aria-label="Dismiss pinned error" onClick={() => setFailure(null)}>✕</button></div>}

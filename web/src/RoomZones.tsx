@@ -126,8 +126,9 @@ type Props = {
   post: (path: '__newroom' | '__pair', body: NewRoomRequest | PairRequest) => Promise<Response>; status: (text: string, error?: boolean) => void; navigate: (url: string) => void; code: CodeInfo | null | undefined; gauges: Gauge[] | null | undefined; at: QuotaAt | null | undefined; monitor: Monitor;
   openHealth: () => void; ended: boolean; restarting: boolean; command: (text: string) => void; shutdown: () => void; serverChanged: () => void;
   serverSlot: HTMLElement | null; // where the server menu goes: the top of the left bar
+  voiceOn?: boolean; voiceSupported?: boolean; onVoiceToggle?: (next: boolean) => void;
 };
-export function RoomZones({ children, roomName, folder, active, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot }: Props) {
+export function RoomZones({ children, roomName, folder, active, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot, voiceOn, voiceSupported, onVoiceToggle }: Props) {
   // A modal question drawn in the page, as ask() does: each button's act runs inside its click (so
   // it may open a window); the promise resolves to what it returns (undefined for Escape).
   const [question, setQuestion] = useState<Ask | null>(null);
@@ -266,6 +267,9 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
       </div><div id="server-box">
       {server.host && <span id="host">{server.host}</span>}
       {down > 0 && server.state !== 'down' && <button type="button" id="peer-warning" title={downText} aria-label={downText} onClick={() => setPeersOpen(true)}>⚠</button>}
+      {onVoiceToggle && <button type="button" id="voice-toggle" role="switch" aria-checked={!!voiceOn} aria-label="Voice announcements" disabled={voiceSupported === false}
+        title={voiceSupported === false ? 'Voice announcements are not supported in this browser' : voiceOn ? 'Voice announcements on for the last active room (click to turn off)' : 'Voice announcements off (click to speak board checkpoints for the last active room)'}
+        onClick={() => onVoiceToggle(!voiceOn)}>{voiceOn ? '🔊 Voice' : '🔇 Voice'}</button>}
       </div>
       {serverSlot && createPortal(<>
         <details className="menu" id="server-menu" ref={serverMenu} onToggle={(e) => { if (e.currentTarget.open && roomMenu.current) roomMenu.current.open = false; }}>
