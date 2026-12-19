@@ -26,6 +26,7 @@ const boardsModule = await import(`./boards.mjs${new URL(import.meta.url).search
 const monitorModule = await import(`./monitor.mjs${new URL(import.meta.url).search}`);
 const schedulerModule = await import(`./scheduler.mjs${new URL(import.meta.url).search}`);
 const queueModule = await import(`./queue.mjs${new URL(import.meta.url).search}`);
+const { detectBoardLanguage } = await import(`./screen-events.mjs${new URL(import.meta.url).search}`);
 const { SCHEDULE_TIME_RE } = schedulerModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
@@ -1285,10 +1286,14 @@ function emitCheckpoint(ctx, kind, board = null) {
   const resolved = board && (board.title || board.name)
     ? { name: board.name ?? null, title: board.title || board.name }
     : { name: folderOf(ctx), title: openBoardTitle(ctx) };
+  const lang = board?.lang === 'it' || board?.lang === 'en'
+    ? board.lang
+    : detectBoardLanguage(ctx.state?.transcript, ctx.state?.workbenchLang);
   const event = {
     type: 'checkpoint',
     id: randomBytes(8).toString('hex'),
     kind,
+    lang,
     board: resolved,
   };
   for (const c of siblings(ctx)) {

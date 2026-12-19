@@ -899,6 +899,7 @@ async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onD
     try { text = staged.placeIn(files()); placed = true; }
     catch (err) { return refuse(`Couldn't save the attachments: ${err.message}`); }
   }
+  boards.recordWorkbenchLanguage?.(ctx, text);
   const err = queueWork(ctx, text, null, null, null, { onDone, strict: !!(staged || strict) });
   if (typeof err === 'string') {
     if (moved || placed) staged.removeFrom(files());
@@ -948,7 +949,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
     origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry,
     catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent,
     worker: ctx.worker, owner: f.owner, label: f.label,
-    board: { name: f.folder ?? f.name ?? null, title: f.title ?? null },
+    board: { name: f.folder ?? f.name ?? null, title: f.title ?? null, lang: f.lang ?? 'en' },
   };
   if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped, tested: task.tested ?? null }));
   const tasks = laneState(shop, workName).tasks;
@@ -980,15 +981,17 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   // Capture the task's own board identity at start (including detached/seated workers), so a later
   // board switch on `ctx` never mislabels started, finished, or failed checkpoints.
   const checkpointBoard = t?.board?.title
-    ? { name: t.board.name ?? null, title: t.board.title }
+    ? { name: t.board.name ?? null, title: t.board.title, lang: t.board.lang ?? originFacts.lang ?? 'en' }
     : seat?.board
       ? {
           name: seat.board.name ? `${seat.brainstorm ? 'brainstorms' : 'discussions'}/${seat.board.name}` : null,
           title: seat.board.title ?? seat.board.name ?? null,
+          lang: t?.board?.lang ?? 'en',
         }
       : {
           name: t?.board?.name ?? originFacts.folder ?? originFacts.name ?? null,
           title: originFacts.title ?? t?.board?.name ?? originFacts.name ?? null,
+          lang: t?.board?.lang ?? originFacts.lang ?? 'en',
         };
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
   const record = t?.record;

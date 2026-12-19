@@ -1,9 +1,12 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { handleVoice, selectVoice } from '../src/docs-routes.mjs';
+import { detectBoardLanguage, detectMessageLanguage } from '../src/screen-events.mjs';
 import { handleLine, load, mergeLane, reloaded, setFollowUpPermission, stopWorker } from '../src/ui.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -390,4 +393,106 @@ test('baselines silently when opening, reloading, or switching to an already-wai
   assert.ok(rooms.length > roomsBeforeRepeat, 'expected real room-state publications');
   assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.readyForAutoDev, true);
   assert.deepEqual(checkpoints.map((e) => e.kind), ['ready-for-auto-dev']);
+});
+
+test('detects board language from the User latest substantive message, ignoring short replies, commands, and agents', () => {
+  assert.equal(detectMessageLanguage('OK'), null);
+  assert.equal(detectMessageLanguage('yep'), null);
+  assert.equal(detectMessageLanguage('/summary'), null);
+  assert.equal(detectMessageLanguage('Controlla questo codice per favore e dimmi cosa cambia.'), 'it');
+  assert.equal(detectMessageLanguage('Please check this code and explain what changes.'), 'en');
+
+  assert.equal(detectBoardLanguage([]), 'en');
+  assert.equal(detectBoardLanguage([
+    { speaker: 'User', text: 'Vorrei aggiungere un nuovo controllo per la voce su questa pagina.' },
+    { speaker: 'Claude', text: 'Sure, here is the English agent reply that should not change language.' },
+    { speaker: 'User', text: 'OK' },
+    { speaker: 'User', text: '/summary' },
+  ]), 'it');
+  assert.equal(detectBoardLanguage([
+    { speaker: 'User', text: 'Vorrei aggiungere un nuovo controllo per la voce.' },
+    { speaker: 'User', text: 'Actually let us switch to English for this board.' },
+    { speaker: 'User', text: 'yep' },
+  ]), 'en');
+});
+
+test('selectVoice prefers Premium then Enhanced per language, and handleVoice serves WAV and deletes the temp clip', async (t) => {
+  const sampleVoices = [
+    'Alice               it_IT    # Ciao! Mi chiamo Alice.',
+    'Federica (Premium)  it_IT    # Ciao! Mi chiamo Federica.',
+    'Luca (Enhanced)     it_IT    # Ciao! Mi chiamo Luca.',
+    'Matilda (Premium)   en_AU    # Hello! My name is Matilda.',
+    'Samantha (Enhanced) en_US    # Hello! My name is Samantha.',
+  ].join('\n');
+  assert.equal(selectVoice(sampleVoices, 'en'), 'Matilda (Premium)');
+  assert.equal(selectVoice(sampleVoices, 'it'), 'Federica (Premium)');
+  assert.equal(selectVoice('Samantha (Enhanced) en_US    # Hello!', 'en'), 'Samantha (Enhanced)');
+  assert.equal(selectVoice('Alice               it_IT    # Ciao!', 'it'), null);
+
+  const dir = mkdtempSync(join(tmpdir(), 'voice-route-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let writtenPath = null;
+  let capturedVoice = null;
+
+  const invoke = (payload, extraOpts = {}) => new Promise((resolve) => {
+    const req = new EventEmitter();
+    req.method = 'POST';
+    req.headers = { host: '127.0.0.1:5566', origin: 'http://127.0.0.1:5566', 'content-type': 'application/json' };
+    const res = {
+      status: 0,
+      headers: {},
+      writeHead(s, h) { this.status = s; this.headers = h; },
+      end(body) { resolve({ status: this.status, headers: this.headers, body }); },
+    };
+    const handled = handleVoice(req, res, new URL('http://127.0.0.1:5566/__voice'), {
+      platform: 'darwin',
+      tempDir: dir,
+      listVoices: async () => sampleVoices,
+      synthesize: async (voice, _text, outFile) => {
+        capturedVoice = voice;
+        writtenPath = outFile;
+        writeFileSync(outFile, Buffer.from('RIFFfakewavdata'));
+      },
+      ...extraOpts,
+    });
+    assert.equal(handled, true);
+    req.emit('data', JSON.stringify(payload));
+    req.emit('end');
+  });
+
+  const ok = await invoke({ text: 'Il worker ha iniziato su Voice.', lang: 'it' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['content-type'], 'audio/wav');
+  assert.equal(ok.headers['x-voice-name'], 'Federica (Premium)');
+  assert.equal(capturedVoice, 'Federica (Premium)');
+  assert.equal(Buffer.from(ok.body).toString(), 'RIFFfakewavdata');
+  assert.ok(writtenPath, 'expected a temp file path to be synthesized');
+  assert.equal(existsSync(writtenPath), false, 'temp clip must be deleted after serving');
+
+  const noVoice = await invoke({ text: 'Hello.', lang: 'en' }, { listVoices: async () => 'Samantha en_US # Hello!' });
+  assert.equal(noVoice.status, 503);
+
+  const nonMac = await invoke({ text: 'Hello.', lang: 'en' }, { platform: 'linux' });
+  assert.equal(nonMac.status, 503);
+});
+
+test('emits checkpoint lang from the User latest substantive message on that board', async (t) => {
+  const { ctx } = await makeRoom(t);
+  const events = captureCheckpoints(ctx.screen);
+
+  wireAgents(ctx, ['Discussed.', 'PASS', 'PASS', '## Summary\nScelta.\n\n## Next step\nScegli opzione A o B.', 'PASS']);
+  await handleLine('Vorrei capire quale soluzione conviene usare per questa funzione.', ctx);
+  assert.deepEqual(events.map((e) => [e.kind, e.lang]), [['waiting-for-input', 'it']]);
+
+  // Short reply keeps Italian.
+  events.length = 0;
+  wireAgents(ctx, ['OK noted.', 'PASS', 'PASS', '## Summary\nPronto.\n\n## Next step\nSend to the Worker:\n> Fai il lavoro\n\nOutcome: SEND', 'PASS']);
+  await handleLine('OK', ctx);
+  assert.deepEqual(events.map((e) => [e.kind, e.lang]), [['ready-for-auto-dev', 'it']]);
+
+  // Substantive English message switches the board back to English.
+  events.length = 0;
+  wireAgents(ctx, ['Switched.', 'PASS', 'PASS', '## Summary\nOpen.\n\n## Next step\nPlease choose an option.', 'PASS']);
+  await handleLine('Please explain the tradeoffs between these two approaches.', ctx);
+  assert.deepEqual(events.map((e) => [e.kind, e.lang]), [['waiting-for-input', 'en']]);
 });

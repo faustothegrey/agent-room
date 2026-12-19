@@ -11,6 +11,7 @@ const { createBoardConversions } = await import(`./board-conversions.mjs${versio
 const { createBoardRollbacks } = await import(`./board-rollbacks.mjs${version}`);
 const { createBoardClose } = await import(`./board-close.mjs${version}`);
 const { createBoardContinuedFrom } = await import(`./board-continued-from.mjs${version}`);
+const { detectBoardLanguage, detectMessageLanguage } = await import(`./screen-events.mjs${version}`);
 
 // Boards' own room-wide state, shared by every context open in the folder (by reference, so it
 // survives Reload): the boards closing (Close waiting or writing), rollbacks requested, each board's
@@ -1801,6 +1802,7 @@ const workshopBoards = {
       name,
       folder: folderOf(ctx),
       title: ctx.board?.title ?? null,
+      lang: detectBoardLanguage(ctx.state?.transcript, ctx.state?.workbenchLang),
       dir: ctx.board?.dir ?? null,
       logPath: ctx.logPath ?? null,
       root: ctx.cwd ?? null,
@@ -1825,6 +1827,10 @@ const workshopBoards = {
   // A workbench's first instruction opens it (its folder, from `folder` when attachments were staged
   // there, and transcript). Resolves to whether it opened.
   openWorkbench: (ctx, text, folder) => openBoard(ctx, text, folder),
+  recordWorkbenchLanguage(ctx, text) {
+    const lang = detectMessageLanguage(text);
+    if (lang && ctx.state) ctx.state.workbenchLang = lang;
+  },
   // Lane recovery: the open context of the board a worktree's owner record names (its label, or the
   // brainstorm's id), or null.
   recordOwnerContext: (ctx, { label, brainstormId }) => siblings(ctx).find((c) => !c.stopped && (label === 'brainstorm'

@@ -1,12 +1,114 @@
 // Screen HTTP routes. The facade supplies the current page and reloadable helpers.
 import { execFile } from 'node:child_process';
-import { copyFileSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { hostname, networkInterfaces } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { copyFileSync, constants, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { hostname, networkInterfaces, tmpdir } from 'node:os';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { handleShell, ownHost, refusal } from './host-shell.mjs';
 import { handleNotes } from './notes.mjs';
 
 const openInFinder = (target) => new Promise((done, fail) => execFile('open', [target], (err) => err ? fail(err) : done()));
+
+// Input endpoints accept only the page itself: same host, JSON. A page on another site can't send
+// a JSON POST here without a CORS preflight, which this server never approves, and the Host check
+// stops DNS-rebinding tricks. That matters because the agents act on what the User says.
+// The room listens on the LAN too: ownHost (host-shell.mjs) is this machine's own addresses and names.
+function fromOwnPage(req) {
+  const host = req.headers.host ?? '';
+  if (!ownHost(host)) return false;
+  if (req.headers.origin && req.headers.origin !== `http://${host}`) return false;
+  return (req.headers['content-type'] ?? '').startsWith('application/json');
+}
+
+// Picks the best installed macOS Premium or Enhanced voice for `lang` ('en' or 'it') from `say -v '?'`.
+export function selectVoice(voiceListOutput, lang) {
+  if (typeof voiceListOutput !== 'string' || (lang !== 'en' && lang !== 'it')) return null;
+  const prefix = `${lang}_`;
+  const premium = [];
+  const enhanced = [];
+  for (const line of voiceListOutput.split(/\r?\n/)) {
+    const m = line.match(/^(.+?)\s+([a-z]{2}[_-][A-Z]{2})\s+#/);
+    if (!m) continue;
+    const name = m[1].trim();
+    const locale = m[2].replace('-', '_').toLowerCase();
+    if (!locale.startsWith(prefix)) continue;
+    if (/\(Premium\)/i.test(name)) premium.push({ name, locale });
+    else if (/\(Enhanced\)/i.test(name)) enhanced.push({ name, locale });
+  }
+  const pool = premium.length ? premium : enhanced;
+  if (!pool.length) return null;
+  pool.sort((a, b) => a.name.localeCompare(b.name));
+  return pool[0].name;
+}
+
+let cachedSayVoices = null;
+const listSayVoices = () => {
+  if (cachedSayVoices) return cachedSayVoices;
+  cachedSayVoices = new Promise((done, fail) => execFile('say', ['-v', '?'], { timeout: 5000 }, (err, stdout) => {
+    if (err) { cachedSayVoices = null; return fail(err); }
+    done(String(stdout ?? ''));
+  }));
+  return cachedSayVoices;
+};
+
+const synthesizeSayWav = (voice, text, outFile) => new Promise((done, fail) => {
+  execFile('say', ['-v', voice, '-o', outFile, '--file-format=WAVE', '--data-format=LEI16@22050', text], { timeout: 15000 }, (err) => {
+    if (err) return fail(err);
+    done();
+  });
+});
+
+// POST /__voice: synthesizes a short WAV clip via macOS `say` (Premium/Enhanced voice for en/it)
+// and deletes the temporary clip as soon as it is read to serve. Returns 503 when unavailable so
+// the browser falls back to speechSynthesis.
+export function handleVoice(req, res, url, {
+  platform = process.platform,
+  listVoices = listSayVoices,
+  synthesize = synthesizeSayWav,
+  tempDir = tmpdir(),
+} = {}) {
+  if (url.pathname !== '/__voice') return false;
+  const textHeaders = { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' };
+  const replyText = (status, body = '', extra = {}) => { res.writeHead(status, { ...textHeaders, ...extra }); res.end(body); };
+  if (req.method !== 'POST') { replyText(405, 'Method Not Allowed', { allow: 'POST' }); return true; }
+  if (!fromOwnPage(req)) { replyText(403, 'Refused: only the room page can request voice clips.'); return true; }
+  if (platform !== 'darwin') { replyText(503, 'Server voice clips are only available on macOS.'); return true; }
+  let body = '', tooBig = false;
+  req.on('data', (chunk) => {
+    body += chunk;
+    if (body.length > 8_192 && !tooBig) { tooBig = true; replyText(413, 'Request too large.'); req.destroy?.(); }
+  });
+  req.on('end', async () => {
+    if (tooBig) return;
+    let parsed;
+    try { parsed = JSON.parse(body); } catch { return replyText(400, 'Invalid JSON.'); }
+    const text = typeof parsed?.text === 'string' ? parsed.text.trim() : '';
+    const lang = parsed?.lang === 'it' ? 'it' : parsed?.lang === 'en' ? 'en' : null;
+    if (!text || text.length > 500 || !lang) return replyText(400, 'Valid text and lang ("en" or "it") are required.');
+    const tmpFile = join(tempDir, `agent-room-voice-${process.pid}-${randomBytes(8).toString('hex')}.wav`);
+    try {
+      const voicesOutput = await listVoices();
+      const voice = selectVoice(voicesOutput, lang);
+      if (!voice) return replyText(503, `No Premium or Enhanced ${lang} voice installed.`);
+      await synthesize(voice, text, tmpFile);
+      const bytes = readFileSync(tmpFile);
+      if (!bytes.length) return replyText(503, 'Voice synthesis produced an empty clip.');
+      res.writeHead(200, {
+        'content-type': 'audio/wav',
+        'content-length': String(bytes.length),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-voice-name': voice,
+      });
+      res.end(bytes);
+    } catch (err) {
+      replyText(503, err?.message || 'Voice synthesis failed.');
+    } finally {
+      try { rmSync(tmpFile, { force: true }); } catch {}
+    }
+  });
+  return true;
+}
 
 // POST /__finder: opens an existing directory inside the room root in macOS Finder.
 // Refused unless from this computer with a matching Origin (refusal in host-shell.mjs) and on macOS.
@@ -60,17 +162,6 @@ function shortHost() {
   } catch {}
   try { return Object.values(networkInterfaces()).flat().find((i) => i?.family === 'IPv4' && !i.internal)?.address ?? null; } catch { return null; }
 }
-// Input endpoints accept only the page itself: same host, JSON. A page on another site can't send
-// a JSON POST here without a CORS preflight, which this server never approves, and the Host check
-// stops DNS-rebinding tricks. That matters because the agents act on what the User says.
-// The room listens on the LAN too: ownHost (host-shell.mjs) is this machine's own addresses and names.
-function fromOwnPage(req) {
-  const host = req.headers.host ?? '';
-  if (!ownHost(host)) return false;
-  if (req.headers.origin && req.headers.origin !== `http://${host}`) return false;
-  return (req.headers['content-type'] ?? '').startsWith('application/json');
-}
-
 // Attachments travel base64-encoded in the same-page JSON request and are saved in the board's files/ folder.
 const ATTACH_LIMIT = 25 * 1024 * 1024;
 const ATTACH_TOTAL = 250 * 1024 * 1024;
@@ -136,6 +227,7 @@ function handleScreen(req, res, url, dir, screen) {
   if (handleNext(req, res, url, screen)) return true;
   if (handleShell(req, res, url)) return true; // the terminal pane (host-shell.mjs)
   if (handleFinder(req, res, url, dir)) return true; // Open in Finder (macOS, local only)
+  if (handleVoice(req, res, url)) return true; // macOS say TTS clip for room announcements
   if (handleNotes(req, res, url, dir)) return true; // the Notes pane (notes.mjs)
   // The heartbeat: the page and the Dock app ask every few seconds; a new pid means a new process.
   if (url.pathname === '/__health') {
