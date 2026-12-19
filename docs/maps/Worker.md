@@ -25,13 +25,14 @@ flowchart LR
 ## Source files
 
 - `src/workshop.mjs` — per-lane worker queues, worktree task execution, auto dev cycle, waiting/attention rules, stop/retry controls and Workshop ports.
-- `src/lanes.mjs` — Git worktree primitives, merge/discard/catch-up workflows (`LaneActions`), branch-diagram rendering and worker Git facts.
+- `src/lanes.mjs` — Git worktree primitives, worker report checks, merge/discard/catch-up workflows (`LaneActions`) and worker Git facts.
+- `src/lane-diagram.mjs` — Mermaid `gitGraph` branch-diagram rendering for worker lanes.
 
 ## What remains hard to draw
 
 - Boards and Worker keep their fields on one shared `ctx`; `openContexts` and `recordOwnerContext` pass context handles, and `saveWorkerProgress` passes an unused `worker` object.
 - Switching boards while work is in flight keeps the task on its origin board with no report round, Retry or auto dev pause on the new board (see [board switch contract](../architecture.md#board-switch)).
-- `src/lanes.mjs` bundles Git primitives, shared path/time helpers, branch-diagram rendering and merge/discard workflows in one file.
+- `src/lanes.mjs` bundles Git primitives, shared path/time helpers, worker report checks and merge/discard workflows in one file.
 - `createWorkshop` receives a callback bag from `src/lanes.mjs`, Schedule, Conversation and generic helpers through `RoomWiring`.
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Conversation](Conversation.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).
