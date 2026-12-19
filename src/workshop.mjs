@@ -6,7 +6,7 @@ import { join } from 'node:path';
 export function createWorkshop({
   boards,
   appendTranscript,
-  toScreen, out, red, bold, dim, note, showHeader,
+  toScreen, emitCheckpoint = null, out, red, bold, dim, note, showHeader,
   firstLine, clock, log, saveSettings,
   refreshQuota, readSchedule = null,
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
@@ -228,8 +228,8 @@ async function pumpLane(shop, lane) {
       t.origin.workPending--;
       lane.running = t;
       const recovery = lane.blockedBy?.owner && lane.blockedBy.owner === t.owner ? lane.blockedBy : null;
-      let report = null;
-      try { ({ before: t.before, report } = await runWork(t.origin, t.text, t.run, t.cycle, recovery, t.rollback, t, recovery ? recovery.place : place)); }
+      let report = null, workerOutcome = null;
+      try { ({ before: t.before, report, workerOutcome } = await runWork(t.origin, t.text, t.run, t.cycle, recovery, t.rollback, t, recovery ? recovery.place : place)); }
       catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
       finally { lane.running = null; showHeader(t.origin); } // its stop buttons go
       // After it: edits left uncommitted hold the lane; a recovery keeps the first task's details.
@@ -240,9 +240,24 @@ async function pumpLane(shop, lane) {
         else if (dirty === false && lane.blockedBy) release(t.origin, lane);
       } catch (err) { note(t.origin, `✗ ${err.message}`, true); }
       await refreshWorker(t.origin).catch(() => {}); // lane.running is null and hold/release settled: Close actions & Worker tab see final state
+      let combinedFailurePause = false;
       try {
-        if (report && boards.showsBoard(t.origin, t.owner)) reportBack(t.origin, report.run, report.entry, report.retry, t.owner);
+        if (report && boards.showsBoard(t.origin, t.owner)) {
+          combinedFailurePause = !!reportBack(t.origin, report.run, report.entry, report.retry, t.owner);
+        }
       } catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
+      if (workerOutcome === 'finished') {
+        emitCheckpoint?.(t.origin, 'worker-finished');
+      } else if (workerOutcome === 'failed') {
+        if (combinedFailurePause) {
+          emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused');
+        } else if (t.catchUp && t.origin.autoDev?.status === 'running' && t.origin.autoDev?.autoMerge) {
+          t.origin.autoDev.autoMerge.announcedFailurePause = true;
+          emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused');
+        } else {
+          emitCheckpoint?.(t.origin, 'worker-failed');
+        }
+      }
       t.done();
       // A place is free: the lanes waiting for one can start.
       for (const other of lanesOf(shop)) if (other !== lane && other.tasks.length && !other.running) pumpLane(shop, other).catch(() => {});
@@ -553,24 +568,29 @@ function autoDevRoundOutcome({ run, current, turnFailed }) {
   const deciding = !!run && current === run && run.status === 'running';
   return { deciding, pauses: deciding && turnFailed };
 }
-function pauseAutoDev(ctx, reason) {
+function pauseAutoDev(ctx, reason, { silent = false } = {}) {
   const run = ctx.autoDev;
   if (!run || run.status !== 'running') return;
   Object.assign(run, { status: 'paused', reason, autoMerge: null });
   log(ctx, `_(auto dev paused: ${reason})_\n\n`);
   note(ctx, `Auto dev paused: ${reason}.`);
   showHeader(ctx);
+  if (!silent && !ctx.stopped) emitCheckpoint?.(ctx, 'auto-dev-paused');
 }
 // A failure is added to the conversation without starting a round. A reply is queued as a report;
 // only a retry may report after its original run has ended or been replaced. `owner`: the board the
 // task came from, which pumpLane found is still the one `ctx` shows.
+// Returns true when this failure paused a running auto dev (so the caller emits one combined checkpoint).
 function reportBack(ctx, run, entry, retry, owner) {
   if (entry.error) {
-    if (ctx.autoDev !== run || ctx.stopped) return;
+    if (ctx.autoDev !== run || ctx.stopped) return false;
     run.waiting = false;
-    if (run.status === 'running') pauseAutoDev(ctx, 'the worker failed: Retry or Retry with…');
-    else if (run.status === 'paused') { run.reason = 'the worker failed: Retry or Retry with…'; showHeader(ctx); }
-    else return;
+    let pausedNow = false;
+    if (run.status === 'running') {
+      pauseAutoDev(ctx, 'the worker failed: Retry or Retry with…', { silent: true });
+      pausedNow = true;
+    } else if (run.status === 'paused') { run.reason = 'the worker failed: Retry or Retry with…'; showHeader(ctx); }
+    else return false;
     const message = { speaker: 'Worker report', text: `The worker's attempt failed: ${entry.text}` };
     // A turn already in progress must not mark this new message as seen before its agent received it.
     if (ctx.busy && ctx.say) {
@@ -579,7 +599,7 @@ function reportBack(ctx, run, entry, retry, owner) {
     } else ctx.state.transcript.push(message);
     log(ctx, `**${message.speaker}**\n\n${message.text}\n\n`);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(message) });
-    return;
+    return pausedNow;
   }
   if (ctx.autoDev !== run && !retry) return;
   if (ctx.autoDev === run) {
@@ -601,7 +621,7 @@ function autoDevFailure(ctx) {
   const failure = ctx.workerFailures?.shift();
   if (failure && boards.showsBoard(ctx, failure.owner)) { ctx.state.transcript.push(failure.message); showHeader(ctx); }
 }
-function pauseAutoDevForMerge(ctx, run, reason) {
+function pauseAutoDevForMerge(ctx, run, reason, { silent = false } = {}) {
   if (ctx.autoDev !== run) return;
   const clean = String(reason ?? '').replace(/\.+$/, '');
   ctx.workReady = false;
@@ -609,6 +629,7 @@ function pauseAutoDevForMerge(ctx, run, reason) {
   log(ctx, `_(auto dev paused: ${clean})_\n\n`);
   note(ctx, `Auto dev paused: ${clean}.`, true);
   showHeader(ctx);
+  if (!silent && !ctx.stopped) emitCheckpoint?.(ctx, 'auto-dev-paused');
 }
 function finishAutoDevManual(ctx, run) {
   Object.assign(run, { status: 'finished', reason: null, waiting: false, autoMerge: null });
@@ -686,9 +707,16 @@ async function runAutoMergeStep(ctx, run, attempts = 0, expectedBranchHead = nul
   const verifiedHead = expectedBranchHead ?? state.branchHead;
 
   if (state.canMerge) {
+    const wasFinished = waitingState(ctx).finished;
     log(ctx, `_(auto-merge: merging ${place.branch} into ${state.targetBranch})_\n\n`);
     try {
-      const res = await mergeLane(ctx, name, null, { skipSnapshot: true, expectedBranchHead: verifiedHead });
+      ctx._autoMerging = true;
+      let res;
+      try {
+        res = await mergeLane(ctx, name, null, { skipSnapshot: true, expectedBranchHead: verifiedHead });
+      } finally {
+        ctx._autoMerging = false;
+      }
       if (res?.branchMoved) {
         return pauseAutoDevForMerge(ctx, run, `worker branch moved from ${res.expected.slice(0, 7)} to ${res.actual.slice(0, 7)} before merge; review and agree on a fresh FINISH before merging`);
       }
@@ -702,6 +730,9 @@ async function runAutoMergeStep(ctx, run, attempts = 0, expectedBranchHead = nul
         Object.assign(run, { status: 'finished', reason: null, waiting: false, autoMerge: null });
         ctx.workReady = false;
         showHeader(ctx);
+        if (!wasFinished && !ctx.stopped && waitingState(ctx).finished) {
+          emitCheckpoint?.(ctx, 'sprint-finished');
+        }
       }
       return;
     } catch (err) {
@@ -723,7 +754,7 @@ async function autoDevMerge(ctx) {
   run.autoMerge = null;
   if (am.stopped) return;
   if (am.lastError) {
-    return pauseAutoDevForMerge(ctx, run, `catch-up failed: ${am.lastError}`);
+    return pauseAutoDevForMerge(ctx, run, `catch-up failed: ${am.lastError}`, { silent: !!am.announcedFailurePause });
   }
   if (!am.previewClean) {
     const why = am.conflictFiles?.length
@@ -953,7 +984,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   // `rollback`: the rollback request's token (`{ name, id }`); a recovery of a rollback task's edits is one too.
   if (!rollback && recovery) rollback = boards.rollbackFor(ctx, label, recovery.task);
   if (rollback) boards.rollbackRunning(ctx, rollback);
-  let before = null, mainAtStart = null, report = null;
+  let before = null, mainAtStart = null, report = null, workerOutcome = null;
   const leftUsages = [];
   const history = own.handoff ? screen.worker.filter((m) => m.owner === owner && m.speaker).map((m) =>
     `${m.speaker}${m.error ? ' (failed)' : ''}:\n${m.html}`).join('\n\n') : '';
@@ -1054,6 +1085,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       if (t?.stopNow) throw new Error('stopped by the User before the worker started');
       if (told.length) boards.interruptedTold(ctx, t.workName, told.map((r) => r.id));
       if (t) t.turnStarted = true;
+      if (!seat && !ctx.stopped && isCurrentOwner()) emitCheckpoint?.(ctx, 'worker-started');
       const askedCatchUp = Boolean((mainBehind && !rollback) || isCatchUpAction);
       const formatLog = (msg, err = false) => {
         workLog(`_(${msg})_\n\n`);
@@ -1154,6 +1186,9 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     // Left meanwhile (a seat): its own transcript. A worker replaced without being detached (Reload,
     // a settings change) has no seat: the context's.
     if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker !== ctx.worker && worker.seat ? { logPath: worker.seat.logPath ?? null } : null);
+    if (!stopped && !ctx.stopped && !seat && isCurrentOwner()) {
+      workerOutcome = entry.error ? 'failed' : 'finished';
+    }
     if (stopped) stopReport(ctx, owner, started, entry.text);
     else if (run && isCurrentOwner()) {
       if (retryChanged && ctx.autoDev === run) {
@@ -1178,7 +1213,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   showHeader(ctx);
   await refreshWorker(ctx).catch(() => {}); // the tab's checks are current when the task counts as done
   refreshQuota(ctx).catch(() => {});
-  return { before, report };
+  return { before, report, workerOutcome };
 }
 
 
@@ -1261,6 +1296,12 @@ function waitingAttention(ctx, waiting) {
 const laneActionsWorkshop = {
   lanePlace: (ctx, lane) => lanePlace(ctx, lane),
   roomRoot: (ctx) => boards.boardFacts(ctx).root,
+  isBoardFinished: (ctx) => !!waitingState(ctx).finished,
+  announceMergedIfFinished(ctx, wasFinished) {
+    if (!ctx._autoMerging && !wasFinished && !ctx.stopped && waitingState(ctx).finished) {
+      emitCheckpoint?.(ctx, 'sprint-finished');
+    }
+  },
   leftovers: (ctx, place) => leftovers(ctx, place),
   currentCloseLock: (ctx) => shopOf(ctx).merging ?? null,
   acquireCloseLock(ctx, label) {

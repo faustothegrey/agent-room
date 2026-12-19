@@ -1256,6 +1256,19 @@ function stopThinking(ctx) {
 
 // Mirrors an event to every open discussion screen (none is fine).
 const toScreen = (ctx, event) => ctx.docs.broadcast(ctx.screen, event);
+// Live board checkpoint event for every open screen of this room (never replayed on reset).
+function emitCheckpoint(ctx, kind, boardCtx = ctx) {
+  if (!ctx || ctx.stopped) return;
+  const event = {
+    type: 'checkpoint',
+    id: randomBytes(8).toString('hex'),
+    kind,
+    board: { name: folderOf(boardCtx), title: openBoardTitle(boardCtx) },
+  };
+  for (const c of siblings(ctx)) {
+    if (!c.stopped && c.screen) toScreen(c, event);
+  }
+}
 function setScreenThinking(ctx, name) {
   ctx.screen.thinking = name;
   toScreen(ctx, { type: 'thinking', name });
@@ -1263,8 +1276,9 @@ function setScreenThinking(ctx, name) {
 
 // /summary: only the result is shown; every turn goes to the transcript file, marked as a summary
 // turn, and its tokens count like any other turn. `auto`: started by auto-summarize after a round.
-async function runSummary(ctx, auto = false, extra) {
+async function runSummary(ctx, auto = false, extra, { deciding = false, onPostSummary = null } = {}) {
   const t0 = Date.now();
+  const wasFinished = waitingState(ctx).finished;
   syncResearchKind(ctx);
   // A paused auto dev run: this summary (asked for, or after a User round) may finish it.
   const paused = !extra && ctx.autoDev?.status === 'paused' ? ctx.autoDev : null;
@@ -1330,6 +1344,17 @@ async function runSummary(ctx, auto = false, extra) {
   if (finishPaused) {
     captureRound(ctx);
     await finishAutoDev(ctx, paused);
+    onPostSummary?.('finish-paused');
+  } else if (!deciding && !ctx.stopped) {
+    const waiting = waitingState(ctx);
+    const att = waitingAttention(ctx, waiting);
+    if (att?.kind === 'summary-waiting') {
+      emitCheckpoint(ctx, 'summary-waiting');
+      onPostSummary?.('summary-waiting');
+    } else if (!wasFinished && waiting.finished) {
+      emitCheckpoint(ctx, 'sprint-finished');
+      onPostSummary?.('sprint-finished');
+    }
   }
   return status;
 }
@@ -1418,15 +1443,22 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
       const beforeBoard = ctx.board;
-      const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined);
+      let postSummary = null;
+      const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined, { deciding, onPostSummary: (kind) => { postSummary = kind; } });
       if (ctx.board === beforeBoard) captureRound(ctx);
       if (deciding) await decide(ctx, run, summary);
+      else if (!postSummary && !ctx.stopped && !pauses && !stoppedReason && !failedError && !suppressRoundAttention && speaker !== 'Scheduler') {
+        emitCheckpoint(ctx, 'round-ended');
+      }
       return { ending, stoppedReason, failedError, turns, spoke };
     }
     out(ctx, dim(`── your turn · ${parts.filter(Boolean).join(' · ')} ──`));
     toScreen(ctx, { type: 'turn', text: `your turn · ${parts.filter(Boolean).join(' · ')}` });
     captureRound(ctx);
     showHeader(ctx);
+    if (!ctx.stopped && !pauses && !stoppedReason && !failedError && !suppressRoundAttention && speaker !== 'Scheduler') {
+      emitCheckpoint(ctx, 'round-ended');
+    }
     return { ending, stoppedReason, failedError, turns, spoke };
   } catch (err) {
     // An unknown @name: nothing was sent or recorded.
@@ -1898,7 +1930,7 @@ const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNa
 const workshop = workshopModule.createWorkshop({
   boards: workshopBoards,
   appendTranscript: roomModule.appendToTranscript,
-  toScreen, out, red, bold, dim, note, showHeader,
+  toScreen, emitCheckpoint, out, red, bold, dim, note, showHeader,
   firstLine, clock, log, saveSettings,
   refreshQuota, readSchedule: (...args) => readSchedule(...args),
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,

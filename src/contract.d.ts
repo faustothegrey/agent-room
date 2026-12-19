@@ -277,6 +277,21 @@ export interface ResetEvent {
   page: string; webVersion: string | null; replica: Replica | null; replicaOff: string | null; viewing: unknown; peek: Peek | null;
   startup?: string | null; // the latest startup checks' summary of problems (monitor.mjs), or null
 }
+export type CheckpointKind =
+  | 'worker-started'
+  | 'worker-finished'
+  | 'worker-failed'
+  | 'worker-failed-auto-dev-paused'
+  | 'round-ended'
+  | 'summary-waiting'
+  | 'auto-dev-paused'
+  | 'sprint-finished';
+export interface CheckpointEvent {
+  type: 'checkpoint';
+  id: string;
+  kind: CheckpointKind;
+  board: { name: string | null; title: string };
+}
 export type ScreenEvent = ResetEvent
   | { type: 'message'; message: MessageView }
   | { type: 'work'; message: WorkerMessage }
@@ -295,6 +310,7 @@ export type ScreenEvent = ResetEvent
   | { type: 'reloaded'; page: string; webVersion: string | null }
   | { type: 'web-version'; webVersion: string | null }
   | { type: 'agent-failure'; agent: string; error: string }
+  | CheckpointEvent
   | { type: 'files' | 'schedule' | 'queue' | 'ended' | 'restarting' };
 
 // The minimal state the checked helpers need; streams are structural to avoid Node typings.

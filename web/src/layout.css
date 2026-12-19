@@ -12,6 +12,10 @@ h1#disc { margin: 0; font: inherit; font-size: .85rem; color: var(--dim); line-h
 h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
 #disc-zone .busy-dot { color: #f59e0b; }
 #disc-workers > span { white-space: nowrap; }
+#voice-toggle { flex: none; margin-left: .25rem; padding: .08rem .4rem; font-size: .72rem; line-height: 1.25; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--dim); cursor: pointer; white-space: nowrap; }
+#voice-toggle:hover:not(:disabled) { color: CanvasText; border-color: #5a7bd888; }
+#voice-toggle[aria-checked="true"] { background: #3b82f624; border-color: #3b82f688; color: CanvasText; font-weight: 600; }
+#voice-toggle:disabled { opacity: .5; cursor: not-allowed; }
 #busy[data-state] > span { display: none; }
 /* Boards: rows without a drag handle or menu keep the legacy row layout. */
 #board-list .discussion-row > a.entry, #board-list .discussion-row > button.entry { flex: 1; min-width: 0; }
