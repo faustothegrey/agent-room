@@ -207,6 +207,31 @@ describe('createVoiceAnnouncer', () => {
     newTab.dispose();
   });
 
+  it('cancels speech immediately when observing a new owner in localStorage during a checkpoint before ownership notifications arrive', () => {
+    const oldTab = createVoiceAnnouncer({ tabId: 'room-a' });
+    oldTab.setEnabled(true);
+    expect(oldTab.announce(checkpoint('c1', 'worker-started', 'Board A'))).toBe(true);
+    expect(synth.cancelled).toBe(0);
+
+    // Another tab writes its claim to localStorage before BroadcastChannel/storage notifications arrive.
+    localStorage.setItem(VOICE_ACTIVE_TAB_KEY, 'room-b');
+    expect(oldTab.announce(checkpoint('c2', 'worker-finished', 'Board A'))).toBe(false);
+    expect(synth.cancelled).toBe(1);
+
+    // Delivering the ownership notifications afterward does not cancel a second time.
+    const peerChannel = new FakeBroadcastChannel('agent-room:voice-announcements');
+    peerChannel.postMessage({ type: 'claim', tabId: 'room-b' });
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: VOICE_ACTIVE_TAB_KEY,
+      oldValue: 'room-a',
+      newValue: 'room-b',
+    }));
+    expect(synth.cancelled).toBe(1);
+
+    peerChannel.close();
+    oldTab.dispose();
+  });
+
   it('does not let a visible tab in an unfocused window claim ownership on load, reload, or visibilitychange, and preserves ownership when switching apps', () => {
     const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const activeTab = createVoiceAnnouncer({ tabId: 'focused-room' });

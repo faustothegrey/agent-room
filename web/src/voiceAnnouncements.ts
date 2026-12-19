@@ -138,7 +138,9 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
 
   const isActiveTab = (): boolean => {
     const stored = readStorage(VOICE_ACTIVE_TAB_KEY);
-    if (stored) activeTabId = stored;
+    if (stored && stored !== activeTabId) {
+      handleExternalClaim(stored);
+    }
     return activeTabId === tabId;
   };
 
