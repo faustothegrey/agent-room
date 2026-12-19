@@ -122,3 +122,17 @@ it('prefixes the board heading with its type icon, follows peek and return, and 
   expect(heading().textContent).toBe('Unknown board');
   expect(heading().querySelector('span')).toBeNull();
 });
+
+it('highlights both rows when peeking at one board’s chat and another archived board’s files', async () => {
+  setup(); const user = userEvent.setup(), boards = screen.getByLabelText('Boards');
+  await within(boards).findByRole('button', { name: 'Saved title' });
+  Source.current.send({ type: 'reset', room, input: true, peek: { name: '2026-11-02-closed', kind: 'sprint', title: 'Saved title', path: 'discussions/2026-11-02-closed' }, doc: null, messages: [{ speaker: 'Ada', html: '<p>Old discussion</p>' }] });
+  await user.click(within(boards).getByText('Archived · Deferred (2)'));
+  await user.click(within(boards).getByLabelText('Board actions for old'));
+  await user.click(within(within(boards).getByLabelText('Board actions for old').parentElement!).getByRole('button', { name: 'Peek files' }));
+
+  const chatRow = within(boards).getByRole('button', { name: 'Saved title' }).closest('.board-row')!;
+  const fileRow = within(boards).getByRole('button', { name: 'old' }).closest('.board-row')!;
+  expect(chatRow.classList.contains('peeking')).toBe(true);
+  expect(fileRow.classList.contains('peeking')).toBe(true);
+});

@@ -1829,8 +1829,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         canRowAct={!!(room && input && !viewing.current)}
         canAddBoards={canAddBoards}
         hasRemoteReceived={!!replica?.received.some((line) => !line.local)}
-        peekingPath={peek?.path ?? filePeek?.path ?? null}
-        isPeekingChat={!!peek}
+        chatPeekPath={peek?.path ?? null}
+        filePeekPath={filePeek?.path ?? null}
         openSections={boardSections}
         onToggleSection={sectionToggle}
         rowMenu={rowMenu}

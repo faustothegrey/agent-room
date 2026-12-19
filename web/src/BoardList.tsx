@@ -69,8 +69,8 @@ export interface BoardListProps {
   canRowAct: boolean;
   canAddBoards: boolean;
   hasRemoteReceived: boolean;
-  peekingPath: string | null;
-  isPeekingChat: boolean;
+  chatPeekPath: string | null;
+  filePeekPath: string | null;
   openSections: ReadonlySet<string>;
   onToggleSection: (key: string, open: boolean) => void;
   rowMenu: string | null;
@@ -103,8 +103,8 @@ export function BoardList({
   canRowAct,
   canAddBoards,
   hasRemoteReceived,
-  peekingPath,
-  isPeekingChat,
+  chatPeekPath,
+  filePeekPath,
   openSections,
   onToggleSection,
   rowMenu,
@@ -245,7 +245,7 @@ export function BoardList({
     const content = <>{kind === 'workbench' ? '🔧 ' : kind === 'research' ? '🔬 ' : kind === 'analysis' ? '📊 ' : ''}{label}</>;
     const index = ordering?.names.indexOf(name) ?? -1;
     const reorder = (from: string, to: number) => { if (!ordering) return; const next = ordering.names.filter((item) => item !== from); next.splice(Math.max(0, Math.min(to, next.length)), 0, from); saveOrder(ordering.kind, next); };
-    return <div className={'board-row row discussion-row' + (current ? ' in-use' : '') + (peekingPath === path ? ' peeking' : '')} key={path} onDragOver={(event) => { if (dragged && ordering?.kind === dragged.kind) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }} onDrop={(event) => { if (!dragged || !ordering || dragged.kind !== ordering.kind || dragged.name === name) return; event.preventDefault(); const remaining = dragged.names.filter((item) => item !== dragged.name); const bounds = event.currentTarget.getBoundingClientRect(); const targetIndex = remaining.indexOf(name); if (targetIndex < 0) return; remaining.splice(targetIndex + (event.clientY > bounds.top + bounds.height / 2 ? 1 : 0), 0, dragged.name); saveOrder(dragged.kind, remaining); setDragged(null); }}>
+    return <div className={'board-row row discussion-row' + (current ? ' in-use' : '') + (chatPeekPath === path || filePeekPath === path ? ' peeking' : '')} key={path} onDragOver={(event) => { if (dragged && ordering?.kind === dragged.kind) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }} onDrop={(event) => { if (!dragged || !ordering || dragged.kind !== ordering.kind || dragged.name === name) return; event.preventDefault(); const remaining = dragged.names.filter((item) => item !== dragged.name); const bounds = event.currentTarget.getBoundingClientRect(); const targetIndex = remaining.indexOf(name); if (targetIndex < 0) return; remaining.splice(targetIndex + (event.clientY > bounds.top + bounds.height / 2 ? 1 : 0), 0, dragged.name); saveOrder(dragged.kind, remaining); setDragged(null); }}>
       {ordering && ordering.names.length > 1 && <span className="drag-handle" draggable title="Drag to reorder" aria-label={`Drag ${label} to reorder`} onDragStart={(event) => { setDragged({ kind: ordering.kind, name, names: ordering.names }); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', name); }} onDragEnd={() => setDragged(null)}>⠿</span>}
       <div className="discussion-block">
       {open ? <a className={'entry ' + kind} title={path} href={open.url}>{content}</a> : <button type="button" className={'entry ' + kind} title={path} aria-current={current ? 'true' : undefined} onClick={action}>{content}</button>}
@@ -259,7 +259,7 @@ export function BoardList({
       </div>
       {canRowAct && <details className="menu row-menu" open={rowMenu === path} onToggle={(event) => onRowMenuToggle(path, event.currentTarget.open)}>
         <summary aria-label={`Board actions for ${label}`} title="Actions">⋯</summary><div className="row-menu-items menu-items" hidden={rowMenu !== path}>
-          {current && isPeekingChat && <button type="button" title={`Return to this ${kindLabel}: leave the peek.`} onClick={() => { onCloseRowMenu(); onBackToCurrent(); }}>Back to this {kindLabel}</button>}
+          {current && chatPeekPath && <button type="button" title={`Return to this ${kindLabel}: leave the peek.`} onClick={() => { onCloseRowMenu(); onBackToCurrent(); }}>Back to this {kindLabel}</button>}
           {!current && <>
             {open && !open.started && !brainstorm ? <a href={open.url} title={`Show this open ${kindLabel}: it has not started yet`}>Go to</a> : <button type="button" title={resumeTitle} onClick={() => { onCloseRowMenu(); if (open) onNavigate(open.url); else onBoardCommand('/resume ' + ref); }}>{open && brainstorm ? 'Go to' : closed ? 'Resume' : 'Continue'}</button>}
             {!(open && !open.started && !brainstorm) && <button type="button" title={`Show this ${kindPossessive} files in Explorer without ${archived ? 'moving it' : 'switching'}`} onClick={() => { onCloseRowMenu(); onPeekFiles({ path, name, title: label, readonly: archived || closed }); }}>Peek files</button>}
