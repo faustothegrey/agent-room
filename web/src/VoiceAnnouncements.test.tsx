@@ -190,6 +190,56 @@ describe('createVoiceAnnouncer', () => {
     roomB.dispose();
     tab3.dispose();
   });
+
+  it('cancels active or queued speech in the old tab when another room tab takes over', () => {
+    const oldTab = createVoiceAnnouncer({ tabId: 'room-a' });
+    oldTab.setEnabled(true);
+    expect(oldTab.announce(checkpoint('c1', 'worker-started', 'Board A'))).toBe(true);
+    expect(synth.cancelled).toBe(0);
+
+    // Another room tab takes over -> old tab cancels its active/queued speech.
+    const newTab = createVoiceAnnouncer({ tabId: 'room-b' });
+    expect(synth.cancelled).toBe(1);
+    expect(oldTab.announce(checkpoint('c2', 'worker-finished', 'Board A'))).toBe(false);
+    expect(newTab.announce(checkpoint('c3', 'worker-started', 'Board B'))).toBe(true);
+
+    oldTab.dispose();
+    newTab.dispose();
+  });
+
+  it('does not let a visible tab in an unfocused window claim ownership on load, reload, or visibilitychange, and preserves ownership when switching apps', () => {
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const activeTab = createVoiceAnnouncer({ tabId: 'focused-room' });
+    activeTab.setEnabled(true);
+
+    // Switch to another app: blur + unfocused + hidden preserves ownership on activeTab.
+    hasFocusSpy.mockReturnValue(false);
+    window.dispatchEvent(new Event('blur'));
+    setVisibility('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(localStorage.getItem(VOICE_ACTIVE_TAB_KEY)).toBe('focused-room');
+    expect(activeTab.announce(checkpoint('app-switch', 'worker-started', 'Focused Board'))).toBe(true);
+
+    // Another Chrome window is visible on screen, but unfocused (hasFocus() === false).
+    setVisibility('visible');
+    const unfocusedTab = createVoiceAnnouncer({ tabId: 'unfocused-window-tab' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(localStorage.getItem(VOICE_ACTIVE_TAB_KEY)).toBe('focused-room');
+    expect(unfocusedTab.announce(checkpoint('c-unfocused', 'round-ended', 'Other Board'))).toBe(false);
+    expect(activeTab.announce(checkpoint('c-still-focused', 'worker-finished', 'Focused Board'))).toBe(true);
+
+    // Focusing that window claims ownership and cancels speech in the old tab.
+    const cancelsBeforeFocus = synth.cancelled;
+    hasFocusSpy.mockReturnValue(true);
+    unfocusedTab.claimActive();
+    expect(localStorage.getItem(VOICE_ACTIVE_TAB_KEY)).toBe('unfocused-window-tab');
+    expect(synth.cancelled).toBe(cancelsBeforeFocus + 1);
+    expect(unfocusedTab.announce(checkpoint('c-now-focused', 'round-ended', 'Other Board'))).toBe(true);
+
+    activeTab.dispose();
+    unfocusedTab.dispose();
+    hasFocusSpy.mockRestore();
+  });
 });
 
 describe('room page voice switch', () => {

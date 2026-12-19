@@ -249,3 +249,60 @@ test('emits round-ended, summary-waiting, auto-dev-paused, and sprint-finished o
   await handleLine('/summary', ctx);
   assert.deepEqual(events.map((e) => e.kind), ['sprint-finished']);
 });
+
+test('binds worker started, finished, and failed checkpoints to the task board across board switches and detached workers', async (t) => {
+  let releaseFirst, releaseSecond;
+  let call = 0;
+  const { ctx } = await makeRoom(t, {
+    worker: async () => {
+      call++;
+      if (call === 1) {
+        await new Promise((r) => { releaseFirst = r; });
+        return 'Done.\n\nDocs: none needed, because test.';
+      }
+      await new Promise((r) => { releaseSecond = r; });
+      throw new Error('detached boom');
+    },
+  });
+
+  // Start "Old Sprint".
+  ctx.suggestTitle = async () => ({ title: 'Old Sprint' });
+  wireAgents(ctx, ['PASS', 'PASS']);
+  await handleLine('Start old sprint', ctx);
+  const oldBoardName = `discussions/${ctx.board.name}`;
+  const events = captureCheckpoints(ctx.screen);
+
+  // Queue two tasks on Old Sprint: task 1 starts immediately, task 2 waits in the queue.
+  ctx.screen.work('Old task 1');
+  ctx.screen.work('Old task 2');
+  await until(() => events.some((e) => e.kind === 'worker-started'));
+  assert.equal(events[0].board.title, 'Old Sprint');
+  assert.equal(events[0].board.name, oldBoardName);
+
+  // Switch ctx in place to a brand-new sprint ("New Sprint") while task 1 is running and task 2 is queued!
+  // This detaches Old Sprint's worker into a seat and changes ctx.board to New Sprint.
+  ctx.noScreen = true;
+  ctx.suggestTitle = async () => ({ title: 'New Sprint' });
+  await handleLine('/new', ctx);
+  ctx.noScreen = false;
+  wireAgents(ctx, ['PASS', 'PASS']);
+  await handleLine('Start new sprint', ctx);
+  assert.equal(ctx.board.title, 'New Sprint');
+
+  // Release task 1 (finished) and task 2 (starts & fails while seated/detached on Old Sprint).
+  releaseFirst();
+  await until(() => events.filter((e) => e.kind === 'worker-started').length === 2);
+  releaseSecond();
+  await until(() => events.some((e) => e.kind === 'worker-failed'));
+
+  const workerEvents = events.filter((e) => e.kind.startsWith('worker-'));
+  assert.deepEqual(
+    workerEvents.map((e) => [e.kind, e.board.name, e.board.title]),
+    [
+      ['worker-started', oldBoardName, 'Old Sprint'],
+      ['worker-finished', oldBoardName, 'Old Sprint'],
+      ['worker-started', oldBoardName, 'Old Sprint'],
+      ['worker-failed', oldBoardName, 'Old Sprint'],
+    ],
+  );
+});

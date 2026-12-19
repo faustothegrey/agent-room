@@ -228,8 +228,8 @@ async function pumpLane(shop, lane) {
       t.origin.workPending--;
       lane.running = t;
       const recovery = lane.blockedBy?.owner && lane.blockedBy.owner === t.owner ? lane.blockedBy : null;
-      let report = null, workerOutcome = null;
-      try { ({ before: t.before, report, workerOutcome } = await runWork(t.origin, t.text, t.run, t.cycle, recovery, t.rollback, t, recovery ? recovery.place : place)); }
+      let report = null, workerOutcome = null, taskBoard = t.board ?? null;
+      try { ({ before: t.before, report, workerOutcome, taskBoard } = await runWork(t.origin, t.text, t.run, t.cycle, recovery, t.rollback, t, recovery ? recovery.place : place)); }
       catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
       finally { lane.running = null; showHeader(t.origin); } // its stop buttons go
       // After it: edits left uncommitted hold the lane; a recovery keeps the first task's details.
@@ -247,15 +247,15 @@ async function pumpLane(shop, lane) {
         }
       } catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
       if (workerOutcome === 'finished') {
-        emitCheckpoint?.(t.origin, 'worker-finished');
+        emitCheckpoint?.(t.origin, 'worker-finished', taskBoard);
       } else if (workerOutcome === 'failed') {
         if (combinedFailurePause) {
-          emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused');
-        } else if (t.catchUp && t.origin.autoDev?.status === 'running' && t.origin.autoDev?.autoMerge) {
+          emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused', taskBoard);
+        } else if (t.catchUp && boards.showsBoard(t.origin, t.owner) && t.origin.autoDev?.status === 'running' && t.origin.autoDev?.autoMerge) {
           t.origin.autoDev.autoMerge.announcedFailurePause = true;
-          emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused');
+          emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused', taskBoard);
         } else {
-          emitCheckpoint?.(t.origin, 'worker-failed');
+          emitCheckpoint?.(t.origin, 'worker-failed', taskBoard);
         }
       }
       t.done();
@@ -944,7 +944,12 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   let done;
   const finished = new Promise((r) => { done = r; });
   shop.sent = (shop.sent ?? 0) + 1; // the order sent, across lanes: one worker session's tasks keep it
-  const task = { origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry, catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent, worker: ctx.worker, owner: f.owner, label: f.label };
+  const task = {
+    origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry,
+    catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent,
+    worker: ctx.worker, owner: f.owner, label: f.label,
+    board: { name: f.folder ?? f.name ?? null, title: f.title ?? null },
+  };
   if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped, tested: task.tested ?? null }));
   const tasks = laneState(shop, workName).tasks;
   if (retry) { const i = tasks.findIndex((t) => t.sent > retry.sent); tasks.splice(i < 0 ? tasks.length : i, 0, task); }
@@ -972,6 +977,19 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     brainstorm: originFacts.kind === 'brainstorm', workbench: originFacts.kind === 'workbench',
   };
   const shop = shopOf(ctx), screen = ctx.screen, label = t?.label ?? (seat ? seat.origin : originFacts.label), owner = t?.owner ?? originFacts.owner;
+  // Capture the task's own board identity at start (including detached/seated workers), so a later
+  // board switch on `ctx` never mislabels started, finished, or failed checkpoints.
+  const checkpointBoard = t?.board?.title
+    ? { name: t.board.name ?? null, title: t.board.title }
+    : seat?.board
+      ? {
+          name: seat.board.name ? `${seat.brainstorm ? 'brainstorms' : 'discussions'}/${seat.board.name}` : null,
+          title: seat.board.title ?? seat.board.name ?? null,
+        }
+      : {
+          name: t?.board?.name ?? originFacts.folder ?? originFacts.name ?? null,
+          title: originFacts.title ?? t?.board?.name ?? originFacts.name ?? null,
+        };
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
   const record = t?.record;
   const startedRecord = record ? boards.taskStarted(ctx, t.workName, record, { lane: lane?.lane ?? null }) : null;
@@ -1085,7 +1103,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       if (t?.stopNow) throw new Error('stopped by the User before the worker started');
       if (told.length) boards.interruptedTold(ctx, t.workName, told.map((r) => r.id));
       if (t) t.turnStarted = true;
-      if (!seat && !ctx.stopped && isCurrentOwner()) emitCheckpoint?.(ctx, 'worker-started');
+      if (!ctx.stopped) emitCheckpoint?.(ctx, 'worker-started', checkpointBoard);
       const askedCatchUp = Boolean((mainBehind && !rollback) || isCatchUpAction);
       const formatLog = (msg, err = false) => {
         workLog(`_(${msg})_\n\n`);
@@ -1186,7 +1204,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     // Left meanwhile (a seat): its own transcript. A worker replaced without being detached (Reload,
     // a settings change) has no seat: the context's.
     if (rollback) await boards.rollbackReport(ctx, rollback, entry, worker !== ctx.worker && worker.seat ? { logPath: worker.seat.logPath ?? null } : null);
-    if (!stopped && !ctx.stopped && !seat && isCurrentOwner()) {
+    if (!stopped && !ctx.stopped) {
       workerOutcome = entry.error ? 'failed' : 'finished';
     }
     if (stopped) stopReport(ctx, owner, started, entry.text);
@@ -1213,7 +1231,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
   showHeader(ctx);
   await refreshWorker(ctx).catch(() => {}); // the tab's checks are current when the task counts as done
   refreshQuota(ctx).catch(() => {});
-  return { before, report, workerOutcome };
+  return { before, report, workerOutcome, taskBoard: checkpointBoard };
 }
 
 

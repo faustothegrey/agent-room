@@ -142,11 +142,24 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
     return activeTabId === tabId;
   };
 
+  const handleExternalClaim = (nextTabId: string | null) => {
+    const wasActive = activeTabId === tabId;
+    activeTabId = nextTabId;
+    if (wasActive && nextTabId && nextTabId !== tabId) {
+      cancelSpeech();
+    }
+  };
+
+  const canAutoClaim = (): boolean => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return false;
+    return typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+  };
+
   const onChannelMessage = (event: MessageEvent<ChannelMessage>) => {
     const data = event.data;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'claim' && typeof data.tabId === 'string') {
-      activeTabId = data.tabId;
+      handleExternalClaim(data.tabId);
     } else if (data.type === 'enabled' && typeof data.enabled === 'boolean') {
       applyEnabled(data.enabled);
     } else if (data.type === 'spoken' && typeof data.id === 'string') {
@@ -156,14 +169,14 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
 
   const onStorage = (event: StorageEvent) => {
     if (event.key === VOICE_ACTIVE_TAB_KEY) {
-      activeTabId = event.newValue;
+      handleExternalClaim(event.newValue);
     } else if (event.key === VOICE_ENABLED_KEY) {
       applyEnabled(event.newValue === '1');
     }
   };
 
   const onVisibilityChange = () => {
-    if (document.visibilityState === 'visible') claimActive();
+    if (canAutoClaim()) claimActive();
   };
 
   const onFocus = () => {
@@ -175,8 +188,8 @@ export function createVoiceAnnouncer(options: VoiceAnnouncerOptions = {}): Voice
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('focus', onFocus);
 
-  // Claim active only when this tab is already in front (never steal from a background tab).
-  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+  // Claim active only when this tab is both visible and in a focused window.
+  if (canAutoClaim()) {
     claimActive();
   }
 

@@ -1257,13 +1257,16 @@ function stopThinking(ctx) {
 // Mirrors an event to every open discussion screen (none is fine).
 const toScreen = (ctx, event) => ctx.docs.broadcast(ctx.screen, event);
 // Live board checkpoint event for every open screen of this room (never replayed on reset).
-function emitCheckpoint(ctx, kind, boardCtx = ctx) {
+function emitCheckpoint(ctx, kind, board = null) {
   if (!ctx || ctx.stopped) return;
+  const resolved = board && (board.title || board.name)
+    ? { name: board.name ?? null, title: board.title || board.name }
+    : { name: folderOf(ctx), title: openBoardTitle(ctx) };
   const event = {
     type: 'checkpoint',
     id: randomBytes(8).toString('hex'),
     kind,
-    board: { name: folderOf(boardCtx), title: openBoardTitle(boardCtx) },
+    board: resolved,
   };
   for (const c of siblings(ctx)) {
     if (!c.stopped && c.screen) toScreen(c, event);
