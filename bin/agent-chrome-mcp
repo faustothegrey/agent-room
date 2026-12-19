@@ -41,7 +41,7 @@ if port_answers || port_listening; then
   fi
 else
   mkdir -p "${PROFILE_DIR}"
-  open -na "Google Chrome" --args \
+  open -gna "Google Chrome" --args \
     "--user-data-dir=${PROFILE_DIR}" \
     "--remote-debugging-port=${PORT}" \
     --no-first-run \
