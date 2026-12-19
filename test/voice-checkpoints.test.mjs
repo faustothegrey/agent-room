@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { handleLine, load, mergeLane, reloaded, stopWorker } from '../src/ui.mjs';
+import { handleLine, load, mergeLane, reloaded, setFollowUpPermission, stopWorker } from '../src/ui.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -39,6 +39,22 @@ function captureCheckpoints(screen) {
   };
   screen.clients.add(client);
   return events;
+}
+
+function captureStream(screen) {
+  const checkpoints = [];
+  const rooms = [];
+  const client = {
+    write(chunk) {
+      if (!String(chunk).startsWith('data: ')) return;
+      const ev = JSON.parse(String(chunk).slice(6));
+      if (ev.type === 'checkpoint') checkpoints.push(ev);
+      else if (ev.type === 'room') rooms.push(ev.room);
+    },
+    end() {},
+  };
+  screen.clients.add(client);
+  return { checkpoints, rooms };
 }
 
 async function makeRoom(t, { worker } = {}) {
@@ -200,7 +216,7 @@ test('emits worker-failed for standalone worker failure and combined worker-fail
   assert.deepEqual(events.map((e) => e.kind), ['worker-started', 'worker-failed-auto-dev-paused']);
 });
 
-test('emits round-ended, summary-waiting, auto-dev-paused, and sprint-finished on agreed FINISH merge', async (t) => {
+test('emits waiting-for-input and ready-for-auto-dev once on entry, stays silent on idle round end, and keeps auto-dev-paused and sprint-finished', async (t) => {
   let workerCommit = false;
   const { cwd, ctx, drain } = await makeRoom(t, {
     worker: async () => {
@@ -217,30 +233,47 @@ test('emits round-ended, summary-waiting, auto-dev-paused, and sprint-finished o
     },
   });
 
-  const events = captureCheckpoints(ctx.screen);
+  const { checkpoints: events, rooms } = captureStream(ctx.screen);
 
-  // 1. Pass-only round -> round-ended
+  // 1. Pass-only round ends in idle (neither waiting-for-input nor ready-for-auto-dev) -> silent
+  //    (while roundAttention for the Attention badge is still recorded).
   wireAgents(ctx, ['PASS', 'PASS']);
   await handleLine('First message', ctx);
-  assert.deepEqual(events.map((e) => e.kind), ['round-ended']);
+  assert.deepEqual(events.map((e) => e.kind), []);
+  assert.ok(ctx.roundAttention, 'Attention badge roundAttention should still be preserved');
 
-  // 2. Round with auto-summary waiting for user input -> summary-waiting (not round-ended)
+  // 2. Round with auto-summary waiting for user input -> waiting-for-input once (not repeated on further room updates)
   events.length = 0;
   wireAgents(ctx, ['Discussed.', 'PASS', 'PASS', '## Summary\nOpen choice.\n\n## Next step\nUser should pick option A or B.', 'PASS']);
   await handleLine('Second message', ctx);
-  assert.deepEqual(events.map((e) => e.kind), ['summary-waiting']);
+  assert.deepEqual(events.map((e) => e.kind), ['waiting-for-input']);
+  const roomsBeforeWaitingUpdate = rooms.length;
+  setFollowUpPermission(ctx, true);
+  setFollowUpPermission(ctx, false);
+  assert.ok(rooms.length > roomsBeforeWaitingUpdate, 'expected real room-state publications');
+  assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.waitingForInput, true);
+  assert.deepEqual(events.map((e) => e.kind), ['waiting-for-input']);
 
-  // 3. Auto dev pause on WAIT FOR USER -> auto-dev-paused
+  // 3. Summary with usable Send to the Worker offer -> ready-for-auto-dev once
   events.length = 0;
   wireAgents(ctx, ['## Summary\nSend work.\n\n## Next step\nSend to the Worker:\n> Run check\n\nOutcome: SEND', 'PASS']);
   await handleLine('/summary', ctx);
+  assert.deepEqual(events.map((e) => e.kind), ['ready-for-auto-dev']);
+  const roomsBeforeReadyUpdate = rooms.length;
+  setFollowUpPermission(ctx, true);
+  setFollowUpPermission(ctx, false);
+  assert.ok(rooms.length > roomsBeforeReadyUpdate, 'expected real room-state publications');
+  assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.readyForAutoDev, true);
+  assert.deepEqual(events.map((e) => e.kind), ['ready-for-auto-dev']);
+
+  // 4. Auto dev pause on WAIT FOR USER -> auto-dev-paused alone (no extra waiting-for-input)
   events.length = 0;
   wireAgents(ctx, ['Needs user.', 'PASS', 'PASS', '## Summary\nWaiting.\n\n## Next step\nUser must decide.\n\nOutcome: WAIT FOR USER', 'PASS']);
   await handleLine('/autodev', ctx);
   await drain();
   assert.deepEqual(events.map((e) => e.kind), ['worker-started', 'worker-finished', 'auto-dev-paused']);
 
-  // 4. Worker commits on its lane, then agreed FINISH summary + auto-merge -> sprint-finished
+  // 5. Worker commits on its lane, then agreed FINISH summary + auto-merge -> sprint-finished
   workerCommit = true;
   ctx.screen.work('Implement feature');
   await drain();
@@ -305,4 +338,56 @@ test('binds worker started, finished, and failed checkpoints to the task board a
       ['worker-failed', oldBoardName, 'Old Sprint'],
     ],
   );
+});
+
+test('baselines silently when opening, reloading, or switching to an already-waiting board, then speaks once on a genuine transition', async (t) => {
+  const { ctx } = await makeRoom(t);
+
+  // Start Board A and leave it in waiting-for-input.
+  ctx.suggestTitle = async () => ({ title: 'Board A' });
+  wireAgents(ctx, ['Discussed A.', 'PASS', 'PASS', '## Summary\nChoice A.\n\n## Next step\nUser picks A1 or A2.', 'PASS']);
+  await handleLine('Start Board A', ctx);
+  const boardAName = ctx.board.name;
+
+  // Switch in place to Board B (idle).
+  ctx.noScreen = true;
+  ctx.suggestTitle = async () => ({ title: 'Board B' });
+  await handleLine('/new', ctx);
+  wireAgents(ctx, ['PASS', 'PASS']);
+  await handleLine('Start Board B', ctx);
+  assert.equal(ctx.board.title, 'Board B');
+
+  const { checkpoints, rooms } = captureStream(ctx.screen);
+
+  // 1. Opening / starting a server on an already-waiting board (no prior announcedBoardState):
+  //    simulate a fresh server start on Board A's already-waiting transcript by clearing baseline
+  //    and calling reloaded(ctx) with Board A loaded via /resume.
+  const roomsBeforeResume = rooms.length;
+  await handleLine(`/resume ${boardAName}`, ctx);
+  ctx.noScreen = false;
+  assert.equal(ctx.board.name, boardAName);
+  assert.ok(rooms.length > roomsBeforeResume, 'switching/resuming Board A should publish room state');
+  assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.waitingForInput, true);
+  assert.deepEqual(checkpoints, [], 'switching to an already-waiting board must not announce');
+
+  // Simulate fresh open / server start with no prior baseline on that already-waiting board.
+  delete ctx.announcedBoardState;
+  const roomsBeforeFreshOpen = rooms.length;
+  await reloaded(ctx);
+  assert.ok(rooms.length > roomsBeforeFreshOpen, 'initial open/reload should publish room state');
+  assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.waitingForInput, true);
+  assert.deepEqual(checkpoints, [], 'opening an already-waiting board must baseline silently');
+
+  // 2. A genuine transition on the same board (waiting-for-input -> ready-for-auto-dev) speaks once.
+  wireAgents(ctx, ['## Summary\nReady now.\n\n## Next step\nSend to the Worker:\n> Build it\n\nOutcome: SEND', 'PASS']);
+  await handleLine('/summary', ctx);
+  assert.deepEqual(checkpoints.map((e) => e.kind), ['ready-for-auto-dev']);
+
+  // 3. Subsequent actual room-state publications stay silent.
+  const roomsBeforeRepeat = rooms.length;
+  setFollowUpPermission(ctx, true);
+  setFollowUpPermission(ctx, false);
+  assert.ok(rooms.length > roomsBeforeRepeat, 'expected real room-state publications');
+  assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.readyForAutoDev, true);
+  assert.deepEqual(checkpoints.map((e) => e.kind), ['ready-for-auto-dev']);
 });

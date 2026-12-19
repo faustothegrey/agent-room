@@ -677,9 +677,32 @@ function cachedUsageView(hub, rooms) {
 }
 
 // Every page of the folder's open discussions: they list each other.
+function currentBoardAnnouncementState(ctx) {
+  if (!ctx?.state || !ctx.logPath || ctx.stopped) return null;
+  if (isOngoing(ctx) || ctx.screen?.working || ctx.autoDev?.status === 'running') return null;
+  const waiting = waitingState(ctx);
+  if (waiting.waitingForInput) {
+    // Worker failure and auto-dev pause have their own specific checkpoints.
+    if (ctx.autoDev?.status === 'paused' || ctx.retryFailure?.available) return 'waiting-for-input-specific';
+    return 'waiting-for-input';
+  }
+  if (waiting.readyForAutoDev) return 'ready-for-auto-dev';
+  return null;
+}
+function syncBoardStateCheckpoint(ctx) {
+  const board = folderOf(ctx);
+  const next = currentBoardAnnouncementState(ctx);
+  const prev = ctx.announcedBoardState;
+  ctx.announcedBoardState = { board, state: next };
+  if (!prev || typeof prev !== 'object' || prev.board !== board) return;
+  if (next !== prev.state && (next === 'waiting-for-input' || next === 'ready-for-auto-dev')) {
+    emitCheckpoint(ctx, next);
+  }
+}
 function showHeader(ctx) {
   for (const c of siblings(ctx)) {
     if (c.stopped || !c.room || !c.worker) continue; // still loading or already stopped
+    syncBoardStateCheckpoint(c);
     c.screen.room = header(c);
     toScreen(c, { type: 'room', room: c.screen.room });
   }
@@ -1279,7 +1302,7 @@ function setScreenThinking(ctx, name) {
 
 // /summary: only the result is shown; every turn goes to the transcript file, marked as a summary
 // turn, and its tokens count like any other turn. `auto`: started by auto-summarize after a round.
-async function runSummary(ctx, auto = false, extra, { deciding = false, onPostSummary = null } = {}) {
+async function runSummary(ctx, auto = false, extra, { deciding = false } = {}) {
   const t0 = Date.now();
   const wasFinished = waitingState(ctx).finished;
   syncResearchKind(ctx);
@@ -1347,16 +1370,10 @@ async function runSummary(ctx, auto = false, extra, { deciding = false, onPostSu
   if (finishPaused) {
     captureRound(ctx);
     await finishAutoDev(ctx, paused);
-    onPostSummary?.('finish-paused');
   } else if (!deciding && !ctx.stopped) {
     const waiting = waitingState(ctx);
-    const att = waitingAttention(ctx, waiting);
-    if (att?.kind === 'summary-waiting') {
-      emitCheckpoint(ctx, 'summary-waiting');
-      onPostSummary?.('summary-waiting');
-    } else if (!wasFinished && waiting.finished) {
+    if (!wasFinished && waiting.finished) {
       emitCheckpoint(ctx, 'sprint-finished');
-      onPostSummary?.('sprint-finished');
     }
   }
   return status;
@@ -1446,22 +1463,15 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
       const beforeBoard = ctx.board;
-      let postSummary = null;
-      const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined, { deciding, onPostSummary: (kind) => { postSummary = kind; } });
+      const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined, { deciding });
       if (ctx.board === beforeBoard) captureRound(ctx);
       if (deciding) await decide(ctx, run, summary);
-      else if (!postSummary && !ctx.stopped && !pauses && !stoppedReason && !failedError && !suppressRoundAttention && speaker !== 'Scheduler') {
-        emitCheckpoint(ctx, 'round-ended');
-      }
       return { ending, stoppedReason, failedError, turns, spoke };
     }
     out(ctx, dim(`── your turn · ${parts.filter(Boolean).join(' · ')} ──`));
     toScreen(ctx, { type: 'turn', text: `your turn · ${parts.filter(Boolean).join(' · ')}` });
     captureRound(ctx);
     showHeader(ctx);
-    if (!ctx.stopped && !pauses && !stoppedReason && !failedError && !suppressRoundAttention && speaker !== 'Scheduler') {
-      emitCheckpoint(ctx, 'round-ended');
-    }
     return { ending, stoppedReason, failedError, turns, spoke };
   } catch (err) {
     // An unknown @name: nothing was sent or recorded.

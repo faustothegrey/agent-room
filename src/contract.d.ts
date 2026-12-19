@@ -282,8 +282,8 @@ export type CheckpointKind =
   | 'worker-finished'
   | 'worker-failed'
   | 'worker-failed-auto-dev-paused'
-  | 'round-ended'
-  | 'summary-waiting'
+  | 'waiting-for-input'
+  | 'ready-for-auto-dev'
   | 'auto-dev-paused'
   | 'sprint-finished';
 export interface CheckpointEvent {
