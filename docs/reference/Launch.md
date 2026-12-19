@@ -74,7 +74,7 @@ codesign --force --sign - "$app"
 
 - Drag `Agent Room.app` into the Dock. It serves nothing itself: the server is one `node src/cli.mjs` process for all rooms.
 - If a server already answers on port `5566` (wherever started and in whatever folder), the app opens its first room's page; otherwise it runs `npm start -- --open` in `/Users/fausto/Software/agent-room` without replication (to replicate with `charon`, add `--node Mac --peer charon=http://192.168.178.70:5566` to the script and rebuild; rebuild too if the checkout changes). Only the app reuses a running process: `npm start` in a terminal still picks a free port when `5566` is taken.
-- The app follows the server's 3-second heartbeat. Closing the browser leaves the server running (clicking the Dock icon opens a new tab); Restart keeps the app running. When the server stops (Shutdown server or quitting its last room), the app quits too; quitting the app from the Dock shuts the server down via `POST /__shutdown`.
+- The app follows the server's 3-second heartbeat, waiting for a slow or busy server while its remembered process is still alive. Closing the browser leaves the server running (clicking the Dock icon opens a new tab); Restart keeps the app running. When the server stops (Shutdown server or quitting its last room), the app quits too; quitting the app from the Dock shuts the server down via `POST /__shutdown`.
 - The script checks for `node`, `claude`, and `codex` through a login shell with Homebrew and `~/.local/bin` paths. Its log is `~/Library/Logs/agent-room.log` (replaced on each launch); if a server it started fails to start or ends with an error, an alert shows the log's tail. Transcripts remain in their own folders.
 
 ## Reload, Restart, Quit room and Shutdown server

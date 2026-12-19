@@ -5,16 +5,55 @@
 -- clicking the Dock icon again reopens the page, Quit shuts the server down (every room), and the
 -- app quits once the server has stopped.
 -- Globals, not properties: an applet saves properties into itself, which would break its signature.
-global roomUrl, misses, startedHere
+global roomUrl, misses, startedHere, serverPid
 
 on logFile()
     return (POSIX path of (path to library folder from user domain)) & "Logs/agent-room.log"
 end logFile
 
--- Whether an agent-room server answers at base (http://127.0.0.1:<port>).
+-- Extract the positive integer pid from a /__health JSON body, or missing value.
+on parsePid(body)
+    set marker to "\"pid\":"
+    set idx to offset of marker in body
+    if idx is 0 or idx + (length of marker) > (length of body) then return missing value
+    set restText to text (idx + (length of marker)) thru -1 of body
+    set digits to ""
+    repeat with ch in characters of restText
+        set c to contents of ch
+        if digits is "" and (c is " " or c is tab) then
+            -- skip optional whitespace
+        else if "0123456789" contains c then
+            set digits to digits & c
+        else
+            exit repeat
+        end if
+    end repeat
+    if digits is "" then return missing value
+    set pidNum to digits as integer
+    if pidNum ≤ 0 then return missing value
+    return pidNum
+end parsePid
+
+-- Whether a remembered server process is still alive.
+on pidAlive(pid)
+    if pid is missing value then return false
+    try
+        set pidNum to pid as integer
+        if pidNum ≤ 0 then return false
+        do shell script "/bin/kill -0 " & (pidNum as text)
+        return true
+    on error
+        return false
+    end try
+end pidAlive
+
+-- Whether an agent-room server answers at base (http://127.0.0.1:<port>); also remembers its PID.
 on answers(base)
     try
-        return (do shell script "/usr/bin/curl -fsm 2 " & quoted form of (base & "/__health")) contains "\"app\":\"agent-room\""
+        set body to do shell script "/usr/bin/curl -fsm 2 " & quoted form of (base & "/__health")
+        if body does not contain "\"app\":\"agent-room\"" then return false
+        set serverPid to parsePid(body)
+        return true
     on error
         return false
     end try
@@ -31,6 +70,7 @@ end showLog
 on run
     set misses to 0
     set startedHere to false
+    set serverPid to missing value
     set roomUrl to "http://127.0.0.1:5566"
     if answers(roomUrl) then
         do shell script "/usr/bin/open " & quoted form of (roomUrl & "/__room")
@@ -49,15 +89,18 @@ on run
     end if
 end run
 
--- The heartbeat, every 3 seconds. Five missed beats in a row (about 10 seconds, longer than a
--- Restart takes) mean the server has stopped; if this app started it and its log doesn't end with
--- a normal end, the log's tail is shown.
+-- The heartbeat, every 3 seconds. While the remembered server process is still alive, a slow
+-- or busy server is waited for instead of counting misses. Once the process is gone (or before
+-- its PID is learned), five missed beats in a row (about 10 seconds, longer than a Restart
+-- takes) mean the server has stopped; if this app started it and its log doesn't end with a
+-- normal end, the log's tail is shown.
 on idle
     if roomUrl is missing value then return 5
     if answers(roomUrl) then
         set misses to 0
         return 3
     end if
+    if pidAlive(serverPid) then return 3
     set misses to misses + 1
     if misses < 5 then return 2
     set roomUrl to missing value
