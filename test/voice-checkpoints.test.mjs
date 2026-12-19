@@ -200,7 +200,7 @@ test('emits worker-failed for standalone worker failure and combined worker-fail
   assert.deepEqual(events.map((e) => e.kind), ['worker-started', 'worker-failed-auto-dev-paused']);
 });
 
-test('emits round-ended, summary-waiting, auto-dev-paused, and sprint-finished on agreed FINISH merge', async (t) => {
+test('emits waiting-for-input and ready-for-auto-dev once on entry, stays silent on idle round end, and keeps auto-dev-paused and sprint-finished', async (t) => {
   let workerCommit = false;
   const { cwd, ctx, drain } = await makeRoom(t, {
     worker: async () => {
@@ -219,28 +219,38 @@ test('emits round-ended, summary-waiting, auto-dev-paused, and sprint-finished o
 
   const events = captureCheckpoints(ctx.screen);
 
-  // 1. Pass-only round -> round-ended
+  // 1. Pass-only round ends in idle (neither waiting-for-input nor ready-for-auto-dev) -> silent
+  //    (while roundAttention for the Attention badge is still recorded).
   wireAgents(ctx, ['PASS', 'PASS']);
   await handleLine('First message', ctx);
-  assert.deepEqual(events.map((e) => e.kind), ['round-ended']);
+  assert.deepEqual(events.map((e) => e.kind), []);
+  assert.ok(ctx.roundAttention, 'Attention badge roundAttention should still be preserved');
 
-  // 2. Round with auto-summary waiting for user input -> summary-waiting (not round-ended)
+  // 2. Round with auto-summary waiting for user input -> waiting-for-input once (not repeated on further updates)
   events.length = 0;
   wireAgents(ctx, ['Discussed.', 'PASS', 'PASS', '## Summary\nOpen choice.\n\n## Next step\nUser should pick option A or B.', 'PASS']);
   await handleLine('Second message', ctx);
-  assert.deepEqual(events.map((e) => e.kind), ['summary-waiting']);
+  assert.deepEqual(events.map((e) => e.kind), ['waiting-for-input']);
+  // Repeated room updates while still in waiting-for-input do not re-emit.
+  await handleLine('/usage', ctx);
+  assert.deepEqual(events.map((e) => e.kind), ['waiting-for-input']);
 
-  // 3. Auto dev pause on WAIT FOR USER -> auto-dev-paused
+  // 3. Summary with usable Send to the Worker offer -> ready-for-auto-dev once
   events.length = 0;
   wireAgents(ctx, ['## Summary\nSend work.\n\n## Next step\nSend to the Worker:\n> Run check\n\nOutcome: SEND', 'PASS']);
   await handleLine('/summary', ctx);
+  assert.deepEqual(events.map((e) => e.kind), ['ready-for-auto-dev']);
+  await handleLine('/usage', ctx);
+  assert.deepEqual(events.map((e) => e.kind), ['ready-for-auto-dev']);
+
+  // 4. Auto dev pause on WAIT FOR USER -> auto-dev-paused alone (no extra waiting-for-input)
   events.length = 0;
   wireAgents(ctx, ['Needs user.', 'PASS', 'PASS', '## Summary\nWaiting.\n\n## Next step\nUser must decide.\n\nOutcome: WAIT FOR USER', 'PASS']);
   await handleLine('/autodev', ctx);
   await drain();
   assert.deepEqual(events.map((e) => e.kind), ['worker-started', 'worker-finished', 'auto-dev-paused']);
 
-  // 4. Worker commits on its lane, then agreed FINISH summary + auto-merge -> sprint-finished
+  // 5. Worker commits on its lane, then agreed FINISH summary + auto-merge -> sprint-finished
   workerCommit = true;
   ctx.screen.work('Implement feature');
   await drain();

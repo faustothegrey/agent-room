@@ -116,8 +116,8 @@ describe('formatCheckpointSentence', () => {
     expect(formatCheckpointSentence(checkpoint('2', 'worker-finished', 'Voice'))).toBe('The worker has finished on Voice.');
     expect(formatCheckpointSentence(checkpoint('3', 'worker-failed', 'Voice'))).toBe('The worker failed on Voice.');
     expect(formatCheckpointSentence(checkpoint('4', 'worker-failed-auto-dev-paused', 'Voice'))).toBe('The worker failed on Voice. Auto dev is paused.');
-    expect(formatCheckpointSentence(checkpoint('5', 'round-ended', 'Voice'))).toBe('The round has ended on Voice.');
-    expect(formatCheckpointSentence(checkpoint('6', 'summary-waiting', 'Voice'))).toBe('A summary is waiting on Voice.');
+    expect(formatCheckpointSentence(checkpoint('5', 'waiting-for-input', 'Voice'))).toBe('Voice is waiting for your input.');
+    expect(formatCheckpointSentence(checkpoint('6', 'ready-for-auto-dev', 'Voice'))).toBe('Voice is ready for auto dev.');
     expect(formatCheckpointSentence(checkpoint('7', 'auto-dev-paused', 'Voice'))).toBe('Auto dev is paused on Voice.');
     expect(formatCheckpointSentence(checkpoint('8', 'sprint-finished', 'Voice'))).toBe('The sprint is finished on Voice.');
   });
@@ -151,8 +151,8 @@ describe('createVoiceAnnouncer', () => {
     document.dispatchEvent(new Event('visibilitychange'));
 
     expect(localStorage.getItem(VOICE_ACTIVE_TAB_KEY)).toBe('tab-1');
-    expect(a.announce(checkpoint('c1', 'round-ended'))).toBe(true);
-    expect(synth.spoken).toEqual(['The round has ended on Alpha sprint.']);
+    expect(a.announce(checkpoint('c1', 'waiting-for-input'))).toBe(true);
+    expect(synth.spoken).toEqual(['Alpha sprint is waiting for your input.']);
     a.dispose();
   });
 
@@ -169,8 +169,8 @@ describe('createVoiceAnnouncer', () => {
 
     // Switching to another room's tab hands over.
     const roomB = createVoiceAnnouncer({ tabId: 'room-b-1' });
-    expect(tab1.announce(checkpoint('a-next', 'summary-waiting', 'Board A'))).toBe(false);
-    expect(tab2.announce(checkpoint('a-next', 'summary-waiting', 'Board A'))).toBe(false);
+    expect(tab1.announce(checkpoint('a-next', 'ready-for-auto-dev', 'Board A'))).toBe(false);
+    expect(tab2.announce(checkpoint('a-next', 'ready-for-auto-dev', 'Board A'))).toBe(false);
     expect(roomB.announce(checkpoint('b-next', 'sprint-finished', 'Board B'))).toBe(true);
     expect(synth.spoken).toEqual([
       'The worker has finished on Board A.',
@@ -250,7 +250,7 @@ describe('createVoiceAnnouncer', () => {
     const unfocusedTab = createVoiceAnnouncer({ tabId: 'unfocused-window-tab' });
     document.dispatchEvent(new Event('visibilitychange'));
     expect(localStorage.getItem(VOICE_ACTIVE_TAB_KEY)).toBe('focused-room');
-    expect(unfocusedTab.announce(checkpoint('c-unfocused', 'round-ended', 'Other Board'))).toBe(false);
+    expect(unfocusedTab.announce(checkpoint('c-unfocused', 'ready-for-auto-dev', 'Other Board'))).toBe(false);
     expect(activeTab.announce(checkpoint('c-still-focused', 'worker-finished', 'Focused Board'))).toBe(true);
 
     // Focusing that window claims ownership and cancels speech in the old tab.
@@ -259,7 +259,7 @@ describe('createVoiceAnnouncer', () => {
     unfocusedTab.claimActive();
     expect(localStorage.getItem(VOICE_ACTIVE_TAB_KEY)).toBe('unfocused-window-tab');
     expect(synth.cancelled).toBe(cancelsBeforeFocus + 1);
-    expect(unfocusedTab.announce(checkpoint('c-now-focused', 'round-ended', 'Other Board'))).toBe(true);
+    expect(unfocusedTab.announce(checkpoint('c-now-focused', 'ready-for-auto-dev', 'Other Board'))).toBe(true);
 
     activeTab.dispose();
     unfocusedTab.dispose();

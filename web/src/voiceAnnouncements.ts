@@ -35,10 +35,10 @@ export function formatCheckpointSentence(event: CheckpointEvent): string {
       return `The worker failed on ${board}.`;
     case 'worker-failed-auto-dev-paused':
       return `The worker failed on ${board}. Auto dev is paused.`;
-    case 'round-ended':
-      return `The round has ended on ${board}.`;
-    case 'summary-waiting':
-      return `A summary is waiting on ${board}.`;
+    case 'waiting-for-input':
+      return `${board} is waiting for your input.`;
+    case 'ready-for-auto-dev':
+      return `${board} is ready for auto dev.`;
     case 'auto-dev-paused':
       return `Auto dev is paused on ${board}.`;
     case 'sprint-finished':
