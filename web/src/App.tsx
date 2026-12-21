@@ -650,6 +650,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       if (!previewFrame.current?.contentWindow || event.source !== previewFrame.current.contentWindow) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data.type !== 'string') return;
+      // The Chrome extension asks (from the app frame) before adding the picker: only the active
+      // preview frame, already checked above, gets an answer.
+      if (data.type === 'agent-room:preview-ready' && typeof data.nonce === 'string') {
+        try { previewFrame.current.contentWindow.postMessage({ type: 'agent-room:preview-ready-ok', nonce: data.nonce.slice(0, 100) }, target.origin); } catch {}
+        return;
+      }
       if (data.type === 'agent-room:preview-route' && typeof data.route === 'string') {
         const nextRoute = data.route.slice(0, 500);
         previewRouteRef.current = nextRoute;
@@ -2107,7 +2113,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         </div>
         <div id="preview-stage">
           {previewTarget
-            ? <iframe ref={previewFrame} id="preview-frame" name="agent-room-preview" title="App preview frame" src={previewTarget.url} onLoad={() => { try { previewFrame.current?.contentWindow?.postMessage({ type: 'agent-room:preview-ping' }, previewTarget.origin); } catch {} }} />
+            ? <iframe ref={previewFrame} id="preview-frame" title="App preview frame" src={previewTarget.url} onLoad={() => { try { previewFrame.current?.contentWindow?.postMessage({ type: 'agent-room:preview-ping' }, previewTarget.origin); } catch {} }} />
             : <p className="preview-empty">Enter a local app address above (for example <code>http://localhost:3000</code>) and click Load to preview it here.</p>}
         </div>
       </section>

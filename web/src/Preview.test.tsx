@@ -312,6 +312,25 @@ it('accepts route updates only from the configured app origin and active preview
   expect(document.querySelector('#focus-route')?.textContent).toBe('localhost:3000 · /scenes/solar-system?mode=play');
 });
 
+it('answers the extension readiness message only from the configured app origin and active preview frame', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  const frame = screen.getByTitle('App preview frame') as HTMLIFrameElement;
+  const postSpy = vi.spyOn(frame.contentWindow!, 'postMessage');
+  const ready = (origin: string, source: Window | null) => act(() => {
+    window.dispatchEvent(new MessageEvent('message', { origin, source, data: { type: 'agent-room:preview-ready', nonce: 'n1' } }));
+  });
+  ready('http://evil.example:3000', frame.contentWindow);
+  ready('http://localhost:3000', {} as Window);
+  expect(postSpy).not.toHaveBeenCalled();
+  ready('http://localhost:3000', frame.contentWindow);
+  expect(postSpy).toHaveBeenCalledTimes(1);
+  expect(postSpy).toHaveBeenCalledWith({ type: 'agent-room:preview-ready-ok', nonce: 'n1' }, 'http://localhost:3000');
+});
+
 it('computes aligned padded crops across browser zoom and viewport edges', () => {
   // 125% zoom on 2x display: viewport 1000x600 CSS px -> 2500x1500 captured frame pixels (scale = 2.5)
   const crop = computePreviewCrop({ x: 800, y: 120, width: 160, height: 100 }, { width: 1000, height: 600 }, 2500, 1500);
