@@ -109,17 +109,17 @@ Claude, Codex, and Agy agents share a separate Google Chrome instance reserved f
   ```
 
   agent-room sets `AGENT_ROOM_CHROME=1` on Agy turns. In Agy sessions outside agent-room (`AGENT_ROOM_CHROME` unset), the launcher exits `0` at once and does nothing.
-- **Quitting agents' Chrome:** this stops only the Google Chrome listening on port `9339` whose `--user-data-dir` is exactly the agents' profile, and leaves any other listener alone:
+- **Quitting agents' Chrome:** from the agent-room folder, run:
 
   ```sh
-  P="$HOME/.local/share/agent-room/chrome-profile"; for pid in $(lsof -nP -iTCP:9339 -sTCP:LISTEN -t); do case "$(ps -ww -o command= -p "$pid")" in *"Google Chrome"*"--user-data-dir=$P"|*"Google Chrome"*"--user-data-dir=$P "*) kill "$pid" && echo "stopped agents' Chrome (pid $pid)";; *) echo "pid $pid on port 9339 is not agents' Chrome; left alone";; esac; done
+  bin/agent-chrome-mcp --quit
   ```
 
-  The next Claude, Codex or Agy turn starts it again, headless. Quitting or restarting closes the tabs open in it, which can interrupt an agent working in one; cookies, sign-ins and other saved data stay in the profile and are reused on the next start.
-- **Visible Chrome on request:** only when you explicitly want to interact with the agents' exact tab or sign in to a site for the agents, quit agents' Chrome with the command above, then launch it visibly with the same profile and port:
+  It stops only the process listening on port `9339` whose executable is Google Chrome's own (`…/Google Chrome.app/Contents/MacOS/Google Chrome`) and whose command line has exactly `--user-data-dir=~/.local/share/agent-room/chrome-profile` (the same check the launcher makes before connecting), and reports what it stopped. If nothing listens on `9339` it says so and exits `0`; if another process holds the port, it leaves it alone, prints an error and exits non-zero. `--quit` works without `AGENT_ROOM_CHROME`. The next Claude, Codex or Agy turn starts agents' Chrome again, headless. Quitting or restarting closes the tabs open in it, which can interrupt an agent working in one; the saved profile data (cookies, sign-ins and the like) stays in the profile folder and is reused on the next start.
+- **Visible Chrome on request:** only when you explicitly want to interact with the agents' exact tab or sign in to a site for the agents, run `bin/agent-chrome-mcp --quit`, then launch it visibly with the same profile and port:
 
   ```sh
   open -na "Google Chrome" --args "--user-data-dir=$HOME/.local/share/agent-room/chrome-profile" --remote-debugging-port=9339 --no-first-run --no-default-browser-check
   ```
 
-  Agents reuse this visible instance while it runs. When you are done, quit it with the same command (or Chrome's Quit while that window is in front); the next agent turn starts it headless again with the saved sign-ins.
+  This opens the same saved profile, so you can sign in interactively, and agents reuse this visible instance while it runs. Whether Chrome restores the previous tabs, whether a page keeps its live state, and whether a sign-in carries over into the later headless runs depend on Chrome and on the site. When you are done, run `bin/agent-chrome-mcp --quit` again; the next agent turn starts it headless.
