@@ -493,7 +493,7 @@ function header(ctx) {
     return { path: b.path, kind: b.kind, archived: b.archived, section: b.section, current: isCurrent, open: isOpen, closed: isClosed };
   });
   const assemble = ctx.docs?.roomView ?? ((r) => r);
-  return assemble({ folder: ctx.cwd, roomType, boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, boards: rows }),
+  return assemble({ folder: ctx.cwd, roomType, previewCommand: readPreviewCommand(ctx.cwd), boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, boards: rows }),
     ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
     workerModel: workerSpec ? modelLabel(workerSpec.provider, workerSpec.model) : null, // for the Worker tab's title
     cliSessions: sessionView(ctx),
@@ -1946,7 +1946,7 @@ const boards = boardsModule.createBoards({
   }, pageOf,
   modelLabel, currentSettings, saveClosed,
 });
-export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, readRoomType, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
+export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
 const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.

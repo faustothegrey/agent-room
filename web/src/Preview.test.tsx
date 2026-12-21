@@ -79,6 +79,27 @@ it('keeps normal layout as default, validates preview URLs, and shows the exact 
   srcSpy.mockRestore();
 });
 
+it('shows the room\'s launch command before Load, copies it verbatim, and follows the room shown', async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  const command = 'cd app && PORT=3000 npm run dev -- --host 127.0.0.1 "$@" <in.txt';
+  render(<App version="one" refresh={() => {}} />);
+  reset({ room: { ...room, previewCommand: command } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(document.querySelector('#preview-frame')).toBeNull();
+  expect(document.querySelector('#preview-command-code')?.textContent).toBe(command);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy launch command' })); });
+  expect(writeText).toHaveBeenCalledWith(command);
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copied');
+
+  // Another room, without a command: no control. Then a room with its own command.
+  reset({ room: { ...room, folder: '/room/Other' } });
+  expect(document.querySelector('#preview-command')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Copy launch command' })).toBeNull();
+  reset({ room: { ...room, folder: '/room/Third', previewCommand: 'npm start' } });
+  expect(document.querySelector('#preview-command-code')?.textContent).toBe('npm start');
+});
+
 it('switches Focus mode on/off without remounting the iframe and collapses/reopens the panel', () => {
   render(<App version="one" refresh={() => {}} />);
   reset();

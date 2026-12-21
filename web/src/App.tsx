@@ -407,6 +407,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [focusCollapsed, setFocusCollapsed] = useState(false);
   const [focusUnread, setFocusUnread] = useState(0);
   const [scriptCopied, setScriptCopied] = useState(false);
+  const [commandCopied, setCommandCopied] = useState(false);
   const [pointingMode, setPointingMode] = useState(false);
   const [capturingPick, setCapturingPick] = useState(false);
   const [pointNotice, setPointNotice] = useState<string | null>(null);
@@ -794,13 +795,14 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     setPanelDragging(false);
     try { if (conversation.current?.hasPointerCapture(event.pointerId)) conversation.current.releasePointerCapture(event.pointerId); } catch {}
   };
-  const copyScriptSnippet = async () => {
+  const copyText = async (text: string, setCopied: (copied: boolean) => void) => {
     try {
-      await navigator.clipboard?.writeText(scriptSnippet);
-      setScriptCopied(true);
-      setTimeout(() => setScriptCopied(false), 1500);
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
     } catch {}
   };
+  const copyScriptSnippet = () => copyText(scriptSnippet, setScriptCopied);
   const resize = (position: number, stacked: boolean, save: boolean) => {
     const bounds = panel.current?.getBoundingClientRect();
     if (!bounds) return;
@@ -2104,6 +2106,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
             <button type="button" id="preview-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} disabled={!previewTarget} title={previewTarget ? (pointingMode ? 'Cancel pointing' : 'Point at an element in the preview') : 'Load an app address first'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>
           </form>
           {previewError && <p className="preview-error" role="alert">{previewError}</p>}
+          {/* The room's launch command (room.md previewCommand): shown as text to copy, never run. */}
+          {room?.previewCommand && <div className="preview-script" id="preview-command">
+            <span className="preview-script-label">Launch command (run in your terminal):</span>
+            <code id="preview-command-code">{room.previewCommand}</code>
+            <button type="button" className="preview-script-copy" aria-label="Copy launch command" onClick={() => void copyText(room.previewCommand!, setCommandCopied)}>{commandCopied ? 'Copied' : 'Copy'}</button>
+          </div>}
           <div className="preview-script">
             <span className="preview-script-label">Route script (paste into your dev app):</span>
             <code id="preview-script-code">{scriptSnippet}</code>

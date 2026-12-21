@@ -166,6 +166,7 @@ A path the room has, written in a message (`notes.md` or `drawings/flow.svg` for
 ### Preview and Focus mode
 
 - Open **Preview** to load a local web app (`http://` or `https://`, such as `http://localhost:3000`) in a frame alongside the conversation (normal layout stays the default).
+- If the room's `room.md` sets `previewCommand` ([setup](Boards.md#room-types-roommd)), **Preview** shows that command under the app address, even before anything is loaded, with a **Copy** button that copies it verbatim. Run it in your terminal to start the app, then click **Load**. It is shown as plain text and never run by agent-room. Each room page shows its own room's command, and rooms without one show no command or Copy button.
 - Click **◱ Focus** in **Preview** or **Document**'s bar to fill the window with the app or shown document under a thin room bar (showing the board and either the app host/route or the document's path) while the conversation and composer sit in a floating panel:
   - Drag the panel by its header bar ("Room / — Collapse") and resize it with its top-right handle; position and size are kept inside the window (if smaller than its minimum size, the window wins so the header and Collapse stay reachable) and remembered across collapse/reopen and reloads in Preview or Document Focus alike.
   - Click **— Collapse** to shrink the panel to a left-edge tab (counting new messages); click the tab or press `Esc` (when focus is in the room, not inside the app or document frame) to reopen it.

@@ -113,7 +113,7 @@ export type ContinuedFromInfo =
       from: string;
     };
 export interface Room {
-  folder: string; roomType?: RoomType; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
+  folder: string; roomType?: RoomType; previewCommand?: string | null; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   continuedFrom?: ContinuedFromInfo | null;
