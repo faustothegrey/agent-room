@@ -100,6 +100,37 @@ it('shows the room\'s launch command before Load, copies it verbatim, and follow
   expect(document.querySelector('#preview-command-code')?.textContent).toBe('npm start');
 });
 
+it('shows Copied only after the clipboard accepts the launch command, and asks for a manual copy otherwise', async () => {
+  const command = 'npm run dev';
+  render(<App version="one" refresh={() => {}} />);
+  reset({ room: { ...room, previewCommand: command } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  const copy = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy launch command' })); });
+  const manual = /select the command and copy it yourself/;
+
+  // No clipboard API.
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  await copy();
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copy');
+  expect(screen.getByRole('status').textContent).toMatch(manual);
+
+  // The write is rejected.
+  const rejected = vi.fn(async () => { throw new DOMException('denied', 'NotAllowedError'); });
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: rejected }, configurable: true });
+  await copy();
+  expect(rejected).toHaveBeenCalledWith(command);
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copy');
+  expect(screen.getByRole('status').textContent).toMatch(manual);
+
+  // The write succeeds: Copied, and the manual-copy notice goes away.
+  const accepted = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: accepted }, configurable: true });
+  await copy();
+  expect(accepted).toHaveBeenCalledWith(command);
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copied');
+  expect(document.querySelector('#preview-command-error')).toBeNull();
+});
+
 it('switches Focus mode on/off without remounting the iframe and collapses/reopens the panel', () => {
   render(<App version="one" refresh={() => {}} />);
   reset();

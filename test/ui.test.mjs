@@ -7294,6 +7294,11 @@ test('room.md previewCommand: read as text from the room\'s own front matter and
   writeFileSync(join(empty, ROOM_FILE), '---\npreviewCommand:\ntype: app\n---\npreviewCommand: npm run body-text\n');
   assert.equal(readPreviewCommand(empty), null);
   assert.equal(readRoomType(empty), 'app');
+  // type may keep its value on the next indented line; previewCommand stays on its own line.
+  const nextLine = await tmp('preview-cmd-next-line-');
+  writeFileSync(join(nextLine, ROOM_FILE), '---\ntype:\n  data-analysis\npreviewCommand:\n  npm run dev\n---\n');
+  assert.equal(readRoomType(nextLine), 'data-analysis');
+  assert.equal(readPreviewCommand(nextLine), null);
   const none = await tmp('preview-cmd-none-');
   assert.equal(readPreviewCommand(none), null);
 

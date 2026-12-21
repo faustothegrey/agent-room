@@ -407,7 +407,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [focusCollapsed, setFocusCollapsed] = useState(false);
   const [focusUnread, setFocusUnread] = useState(0);
   const [scriptCopied, setScriptCopied] = useState(false);
-  const [commandCopied, setCommandCopied] = useState(false);
+  const [commandCopy, setCommandCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [pointingMode, setPointingMode] = useState(false);
   const [capturingPick, setCapturingPick] = useState(false);
   const [pointNotice, setPointNotice] = useState<string | null>(null);
@@ -795,14 +795,24 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     setPanelDragging(false);
     try { if (conversation.current?.hasPointerCapture(event.pointerId)) conversation.current.releasePointerCapture(event.pointerId); } catch {}
   };
-  const copyText = async (text: string, setCopied: (copied: boolean) => void) => {
+  const copyScriptSnippet = async () => {
     try {
-      await navigator.clipboard?.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      await navigator.clipboard?.writeText(scriptSnippet);
+      setScriptCopied(true);
+      setTimeout(() => setScriptCopied(false), 1500);
     } catch {}
   };
-  const copyScriptSnippet = () => copyText(scriptSnippet, setScriptCopied);
+  // Copied only after the clipboard accepted the write; otherwise ask the User to copy it by hand.
+  const copyPreviewCommand = async (command: string) => {
+    try {
+      if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('no clipboard');
+      await navigator.clipboard.writeText(command);
+      setCommandCopy('copied');
+      setTimeout(() => setCommandCopy((state) => (state === 'copied' ? 'idle' : state)), 1500);
+    } catch {
+      setCommandCopy('failed');
+    }
+  };
   const resize = (position: number, stacked: boolean, save: boolean) => {
     const bounds = panel.current?.getBoundingClientRect();
     if (!bounds) return;
@@ -2110,7 +2120,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           {room?.previewCommand && <div className="preview-script" id="preview-command">
             <span className="preview-script-label">Launch command (run in your terminal):</span>
             <code id="preview-command-code">{room.previewCommand}</code>
-            <button type="button" className="preview-script-copy" aria-label="Copy launch command" onClick={() => void copyText(room.previewCommand!, setCommandCopied)}>{commandCopied ? 'Copied' : 'Copy'}</button>
+            <button type="button" className="preview-script-copy" aria-label="Copy launch command" onClick={() => void copyPreviewCommand(room.previewCommand!)}>{commandCopy === 'copied' ? 'Copied' : 'Copy'}</button>
+            {commandCopy === 'failed' && <span className="preview-error" id="preview-command-error" role="status">Couldn't copy here: select the command and copy it yourself.</span>}
           </div>}
           <div className="preview-script">
             <span className="preview-script-label">Route script (paste into your dev app):</span>

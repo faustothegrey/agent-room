@@ -163,18 +163,20 @@ type: data-analysis
 Describe what this data-analysis room covers, where its source documents live, and any conventions agents should follow.
 `;
 const hasRoomFile = (dir) => !!dir && existsSync(join(dir, ROOM_FILE));
-// One field of room.md's front matter as text (matching outer quotes removed), or null.
-function readRoomField(dir, key) {
+// One field of room.md's front matter as text (matching outer quotes removed), or null. With
+// nextLine, an empty value is read from the next line (such as an indented `type:` value), as
+// readRoomType always did.
+function readRoomField(dir, key, { nextLine = false } = {}) {
   if (!dir) return null;
   let text;
   try { text = readFileSync(join(dir, ROOM_FILE), 'utf8'); } catch { return null; }
   const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (!fm) return null;
-  const match = new RegExp(`^${key}:[ \\t]*(.+?)\\s*$`, 'm').exec(fm[1]);
+  const match = new RegExp(`^${key}:${nextLine ? '\\s*' : '[ \\t]*'}(.+?)\\s*$`, 'm').exec(fm[1]);
   if (!match) return null;
   return match[1].replace(/^(['"])(.*)\1$/, '$2').trim();
 }
-const readRoomType = (dir) => normalizeRoomType(readRoomField(dir, 'type'));
+const readRoomType = (dir) => normalizeRoomType(readRoomField(dir, 'type', { nextLine: true }));
 // The command that starts the room's local app, shown in Preview for the User to copy (never run).
 const readPreviewCommand = (dir) => readRoomField(dir, 'previewCommand') || null;
 const isDataAnalysisRoom = (dir) => readRoomType(dir) === 'data-analysis';
