@@ -2107,7 +2107,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         </div>
         <div id="preview-stage">
           {previewTarget
-            ? <iframe ref={previewFrame} id="preview-frame" title="App preview frame" src={previewTarget.url} onLoad={() => { try { previewFrame.current?.contentWindow?.postMessage({ type: 'agent-room:preview-ping' }, previewTarget.origin); } catch {} }} />
+            ? <iframe ref={previewFrame} id="preview-frame" name="agent-room-preview" title="App preview frame" src={previewTarget.url} onLoad={() => { try { previewFrame.current?.contentWindow?.postMessage({ type: 'agent-room:preview-ping' }, previewTarget.origin); } catch {} }} />
             : <p className="preview-empty">Enter a local app address above (for example <code>http://localhost:3000</code>) and click Load to preview it here.</p>}
         </div>
       </section>

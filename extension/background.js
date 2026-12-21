@@ -1,6 +1,7 @@
 import {
   DEFAULT_SETTINGS, badgeText, boardUrl, hostPattern, modeFor, newlyVisible, pruneHidden, visibleItems,
 } from './attention.js';
+import { enablePreviewPicker } from './preview.js';
 
 const ALARM = 'attention';
 let queue = Promise.resolve();
@@ -133,5 +134,10 @@ chrome.notifications.onClicked.addListener((id) => {
 chrome.notifications.onClosed.addListener((id) => {
   enqueue(() => chrome.storage.session.remove(notificationKey(id)));
 });
+
+// Each load of a local app in a room's Preview frame gets the picker (SPA navigation keeps it).
+chrome.webNavigation.onDOMContentLoaded.addListener((details) => {
+  enablePreviewPicker(chrome, details).catch((error) => console.error('agent-room Preview picker', error));
+}, { url: [{ schemes: ['http'], hostEquals: 'localhost' }, { schemes: ['http'], hostEquals: '127.0.0.1' }] });
 
 ensureAlarm().catch((error) => console.error('agent-room alarm', error));
