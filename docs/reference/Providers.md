@@ -98,6 +98,7 @@ When the server starts or Restarts (not on Reload), once every restored room has
 
 Claude, Codex, and Agy agents share a separate Google Chrome instance reserved for agents (never your everyday Chrome), launched on demand in the background (`open -gna`) by [`bin/agent-chrome-mcp`](../../bin/agent-chrome-mcp) using profile `~/.local/share/agent-room/chrome-profile` on `http://127.0.0.1:9339` and `chrome-devtools-mcp@1.16.0`. The launcher never uses `--autoConnect` and never connects to any other port; if port `9339` is held by another process (not Google Chrome with that profile), it stops with an error.
 
+- **Headless by default:** the launcher starts Chrome with `--headless`, so agents' Chrome opens no windows. If a Google Chrome using that profile is already listening on port `9339` (headless or visible), the launcher reuses it and starts nothing new.
 - **Shared across rooms and agents:** all rooms and agents share this one instance, so an agent can see tabs another left open. Because CLIs start MCP servers at turn start, agents' Chrome opens on the first Claude, Codex, or Agy turn of a session (even a text-only one) and stays open after the turn; agent-room does not stop it.
 - **Claude:** wired automatically per turn via `--mcp-config` (`agent_chrome` server with `AGENT_ROOM_CHROME=1`), `--strict-mcp-config`, and `--allowedTools` including `mcp__agent_chrome__*` (no `--chrome` extension).
 - **Codex:** wired automatically per turn via `-c mcp_servers.agent_chrome.command=…` with `AGENT_ROOM_CHROME=1`.
@@ -108,3 +109,23 @@ Claude, Codex, and Agy agents share a separate Google Chrome instance reserved f
   ```
 
   agent-room sets `AGENT_ROOM_CHROME=1` on Agy turns. In Agy sessions outside agent-room (`AGENT_ROOM_CHROME` unset), the launcher exits `0` at once and does nothing.
+- **Quitting agents' Chrome:** from the agent-room folder, run:
+
+  ```sh
+  bin/agent-chrome-mcp --quit
+  ```
+
+  It signals a process only when all of these hold: it is the listener on port `9339`; its executable is Google Chrome's own (`…/Google Chrome.app/Contents/MacOS/Google Chrome`); its command line has the argument `--user-data-dir=~/.local/share/agent-room/chrome-profile` exactly (the same two checks the launcher makes before connecting); and, because `ps` cannot show arguments that contain spaces reliably, the profile's `SingletonLock` (a symlink Chrome keeps as `<hostname>-<pid>` while it holds the profile) names that listener's pid. Only `--quit` uses the lock; launching and reconnecting do not. Outcomes:
+
+  - nothing listens on `9339`: it says so and exits `0`;
+  - another process holds the port, or the lock is missing or names another pid: it signals nothing, prints an error and exits non-zero;
+  - verified agents' Chrome: it sends it a normal quit signal (`SIGTERM`) and waits up to 10 seconds. If Chrome exits, it says what it stopped and exits `0`; if Chrome is still running, it says so and exits non-zero.
+
+  `--quit` works without `AGENT_ROOM_CHROME`. The next Claude, Codex or Agy turn starts agents' Chrome again, headless. Quitting closes the tabs open in it, which can interrupt an agent working in one; the profile folder keeps Chrome's saved data and is used on the next start.
+- **Visible Chrome on request:** only when you explicitly want to use agents' Chrome yourself, for example to sign in to a site for the agents, run `bin/agent-chrome-mcp --quit`, then launch it visibly with the same profile and port:
+
+  ```sh
+  open -na "Google Chrome" --args "--user-data-dir=$HOME/.local/share/agent-room/chrome-profile" --remote-debugging-port=9339 --no-first-run --no-default-browser-check
+  ```
+
+  This is a new Chrome process on the same saved profile, not the headless one made visible: the tabs agents had open, and their live page state, are not carried over. Agents reuse this visible instance while it runs. Whether a sign-in made here still works in the later headless runs depends on Chrome and on the site, so ask an agent to check before relying on it. When you are done, run `bin/agent-chrome-mcp --quit` again; the next agent turn starts it headless.

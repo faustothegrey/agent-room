@@ -1,7 +1,7 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -230,6 +230,139 @@ test('agent-chrome-mcp launcher: gives up within its wall-clock deadline when th
     // never looping for 40 fixed sleep iterations.
     assert.ok(calls >= 2 && calls <= 5, `expected 2..5 curl attempts within 1s wall-clock deadline, got ${calls}`);
   } finally {
+    rmSync(stubDir, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('agent-chrome-mcp launcher: launches Google Chrome headless with the agents profile and port', async () => {
+  const stubDir = mkdtempSync(join(tmpdir(), 'agent-chrome-stubs-'));
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-home-'));
+  const openLog = join(stubDir, 'open-args.txt');
+  try {
+    const writeStub = (name, body) => {
+      const p = join(stubDir, name);
+      writeFileSync(p, `#!/bin/sh\n${body}\n`);
+      chmodSync(p, 0o755);
+    };
+    // Always-failing lsof and curl are symlinks to /usr/bin/false: only `open` needs a new script.
+    symlinkSync('/usr/bin/false', join(stubDir, 'lsof'));
+    symlinkSync('/usr/bin/false', join(stubDir, 'curl'));
+    writeStub('open', `for a in "$@"; do printf '%s\\n' "$a" >> ${JSON.stringify(openLog)}; done; exit 0`);
+    await new Promise((resolve) => {
+      execFile(AGENT_CHROME_LAUNCHER, [], {
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          PATH: `${stubDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          AGENT_ROOM_CHROME: '1',
+          AGENT_ROOM_CHROME_WAIT_SECONDS: '0',
+        },
+        timeout: 10_000,
+      }, () => resolve());
+    });
+    const args = readFileSync(openLog, 'utf8').split('\n').filter(Boolean);
+    assert.deepEqual(args.slice(0, 3), ['-gna', 'Google Chrome', '--args']);
+    const chromeArgs = args.slice(3);
+    assert.ok(chromeArgs.includes('--headless'), `expected --headless in ${JSON.stringify(chromeArgs)}`);
+    assert.ok(chromeArgs.includes(`--user-data-dir=${join(fakeHome, '.local/share/agent-room/chrome-profile')}`));
+    assert.ok(chromeArgs.includes('--remote-debugging-port=9339'));
+  } finally {
+    rmSync(stubDir, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+const runLauncherQuit = (env) => new Promise((resolve) => {
+  execFile(AGENT_CHROME_LAUNCHER, ['--quit'], { env, timeout: 15_000 }, (err, stdout, stderr) => {
+    resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr });
+  });
+});
+
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('agent-chrome-mcp --quit: reports no listener and exits 0, and refuses to signal a non-Chrome listener on port 9339', async () => {
+  const stubDir = mkdtempSync(join(tmpdir(), 'agent-chrome-stubs-'));
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-home-'));
+  const bystander = spawn('sleep', ['30'], { stdio: 'ignore' });
+  try {
+    const env = { ...process.env, HOME: fakeHome, PATH: `${stubDir}:${process.env.PATH ?? '/usr/bin:/bin'}` };
+    delete env.AGENT_ROOM_CHROME;
+
+    // Nothing listens on port 9339 (lsof finds nothing).
+    symlinkSync('/usr/bin/false', join(stubDir, 'lsof'));
+    const idle = await runLauncherQuit(env);
+    assert.equal(idle.code, 0);
+    assert.match(idle.stdout, /nothing is listening on port 9339/);
+
+    // Port 9339 held by a process that is not agents' Chrome (a `sleep`, as the real ps reports it).
+    rmSync(join(stubDir, 'lsof'));
+    writeFileSync(join(stubDir, 'lsof'), `#!/bin/sh\necho ${bystander.pid}\n`);
+    chmodSync(join(stubDir, 'lsof'), 0o755);
+    const refused = await runLauncherQuit(env);
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.stderr, /port 9339 is held by another process.*not stopping it/);
+    assert.ok(isAlive(bystander.pid), '--quit must not signal a process that is not agents\' Chrome');
+  } finally {
+    bystander.kill();
+    rmSync(stubDir, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('agent-chrome-mcp --quit: stops only a listener whose executable is Google Chrome with the exact agents profile and whose pid that profile\'s SingletonLock names', async () => {
+  const stubDir = mkdtempSync(join(tmpdir(), 'agent-chrome-stubs-'));
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-home-'));
+  const target = spawn('sleep', ['30'], { stdio: 'ignore' });
+  const exited = new Promise((resolve) => target.once('exit', (code, signal) => resolve(signal)));
+  try {
+    const exe = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    const profile = join(fakeHome, '.local/share/agent-room/chrome-profile');
+    // One script serves as both lsof (the stand-in's pid listens on 9339) and ps (it reports the
+    // stand-in as Google Chrome, with the profile chosen by PS_PROFILE).
+    const stub = join(stubDir, 'stub');
+    writeFileSync(stub, [
+      '#!/bin/sh',
+      `case "$(basename "$0")" in lsof) echo ${target.pid}; exit 0 ;; esac`,
+      `case "$*" in *comm=*) echo ${JSON.stringify(exe)} ;; *) echo ${JSON.stringify(exe)} "--user-data-dir=$PS_PROFILE" --remote-debugging-port=9339 ;; esac`,
+      '',
+    ].join('\n'));
+    chmodSync(stub, 0o755);
+    symlinkSync(stub, join(stubDir, 'lsof'));
+    symlinkSync(stub, join(stubDir, 'ps'));
+    const env = { ...process.env, HOME: fakeHome, PATH: `${stubDir}:${process.env.PATH ?? '/usr/bin:/bin'}` };
+    delete env.AGENT_ROOM_CHROME;
+
+    // Chrome, but with a profile whose path only starts with the agents' profile: refused.
+    const prefix = await runLauncherQuit({ ...env, PS_PROFILE: `${profile}-other` });
+    assert.notEqual(prefix.code, 0);
+    assert.ok(isAlive(target.pid));
+
+    // Chrome with the exact profile on its command line, but ownership of the profile is not
+    // corroborated by its SingletonLock ("<hostname>-<pid>"): missing, or naming another pid.
+    const noLock = await runLauncherQuit({ ...env, PS_PROFILE: profile });
+    assert.notEqual(noLock.code, 0);
+    assert.match(noLock.stderr, /not confirmed to own .*SingletonLock is missing.*not stopping it/);
+    assert.ok(isAlive(target.pid));
+    mkdirSync(profile, { recursive: true });
+    const lock = join(profile, 'SingletonLock');
+    for (const other of [`host-${target.pid + 1}`, `host-1${target.pid}`, `host-${target.pid}0`]) {
+      rmSync(lock, { force: true });
+      symlinkSync(other, lock);
+      const wrongLock = await runLauncherQuit({ ...env, PS_PROFILE: profile });
+      assert.notEqual(wrongLock.code, 0, `lock ${other} must not confirm pid ${target.pid}`);
+      assert.match(wrongLock.stderr, new RegExp(`SingletonLock is ${other}, not <hostname>-${target.pid}; not stopping it`));
+      assert.ok(isAlive(target.pid));
+    }
+    rmSync(lock, { force: true });
+    symlinkSync(`host-${target.pid}`, lock);
+
+    const stopped = await runLauncherQuit({ ...env, PS_PROFILE: profile });
+    assert.equal(stopped.code, 0, stopped.stderr);
+    assert.match(stopped.stdout, new RegExp(`stopped agents' Chrome \\(pid ${target.pid}\\) on port 9339`));
+    assert.equal(await exited, 'SIGTERM');
+  } finally {
+    target.kill();
     rmSync(stubDir, { recursive: true, force: true });
     rmSync(fakeHome, { recursive: true, force: true });
   }
