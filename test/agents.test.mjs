@@ -310,7 +310,7 @@ test('agent-chrome-mcp --quit: reports no listener and exits 0, and refuses to s
   }
 });
 
-test('agent-chrome-mcp --quit: stops only a listener whose executable is Google Chrome with the exact agents profile', async () => {
+test('agent-chrome-mcp --quit: stops only a listener whose executable is Google Chrome with the exact agents profile and whose pid that profile\'s SingletonLock names', async () => {
   const stubDir = mkdtempSync(join(tmpdir(), 'agent-chrome-stubs-'));
   const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-home-'));
   const target = spawn('sleep', ['30'], { stdio: 'ignore' });
@@ -337,6 +337,25 @@ test('agent-chrome-mcp --quit: stops only a listener whose executable is Google 
     const prefix = await runLauncherQuit({ ...env, PS_PROFILE: `${profile}-other` });
     assert.notEqual(prefix.code, 0);
     assert.ok(isAlive(target.pid));
+
+    // Chrome with the exact profile on its command line, but ownership of the profile is not
+    // corroborated by its SingletonLock ("<hostname>-<pid>"): missing, or naming another pid.
+    const noLock = await runLauncherQuit({ ...env, PS_PROFILE: profile });
+    assert.notEqual(noLock.code, 0);
+    assert.match(noLock.stderr, /not confirmed to own .*SingletonLock is missing.*not stopping it/);
+    assert.ok(isAlive(target.pid));
+    mkdirSync(profile, { recursive: true });
+    const lock = join(profile, 'SingletonLock');
+    for (const other of [`host-${target.pid + 1}`, `host-1${target.pid}`, `host-${target.pid}0`]) {
+      rmSync(lock, { force: true });
+      symlinkSync(other, lock);
+      const wrongLock = await runLauncherQuit({ ...env, PS_PROFILE: profile });
+      assert.notEqual(wrongLock.code, 0, `lock ${other} must not confirm pid ${target.pid}`);
+      assert.match(wrongLock.stderr, new RegExp(`SingletonLock is ${other}, not <hostname>-${target.pid}; not stopping it`));
+      assert.ok(isAlive(target.pid));
+    }
+    rmSync(lock, { force: true });
+    symlinkSync(`host-${target.pid}`, lock);
 
     const stopped = await runLauncherQuit({ ...env, PS_PROFILE: profile });
     assert.equal(stopped.code, 0, stopped.stderr);
