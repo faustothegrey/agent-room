@@ -407,6 +407,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [focusCollapsed, setFocusCollapsed] = useState(false);
   const [focusUnread, setFocusUnread] = useState(0);
   const [scriptCopied, setScriptCopied] = useState(false);
+  const [commandCopy, setCommandCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [pointingMode, setPointingMode] = useState(false);
   const [capturingPick, setCapturingPick] = useState(false);
   const [pointNotice, setPointNotice] = useState<string | null>(null);
@@ -650,6 +651,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       if (!previewFrame.current?.contentWindow || event.source !== previewFrame.current.contentWindow) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data.type !== 'string') return;
+      // The Chrome extension asks (from the app frame) before adding the picker: only the active
+      // preview frame, already checked above, gets an answer.
+      if (data.type === 'agent-room:preview-ready' && typeof data.nonce === 'string') {
+        try { previewFrame.current.contentWindow.postMessage({ type: 'agent-room:preview-ready-ok', nonce: data.nonce.slice(0, 100) }, target.origin); } catch {}
+        return;
+      }
       if (data.type === 'agent-room:preview-route' && typeof data.route === 'string') {
         const nextRoute = data.route.slice(0, 500);
         previewRouteRef.current = nextRoute;
@@ -794,6 +801,17 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       setScriptCopied(true);
       setTimeout(() => setScriptCopied(false), 1500);
     } catch {}
+  };
+  // Copied only after the clipboard accepted the write; otherwise ask the User to copy it by hand.
+  const copyPreviewCommand = async (command: string) => {
+    try {
+      if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('no clipboard');
+      await navigator.clipboard.writeText(command);
+      setCommandCopy('copied');
+      setTimeout(() => setCommandCopy((state) => (state === 'copied' ? 'idle' : state)), 1500);
+    } catch {
+      setCommandCopy('failed');
+    }
   };
   const resize = (position: number, stacked: boolean, save: boolean) => {
     const bounds = panel.current?.getBoundingClientRect();
@@ -2098,6 +2116,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
             <button type="button" id="preview-point" className={'point-btn' + (pointingMode ? ' active' : '')} aria-pressed={pointingMode} disabled={!previewTarget} title={previewTarget ? (pointingMode ? 'Cancel pointing' : 'Point at an element in the preview') : 'Load an app address first'} onClick={() => void togglePreviewPoint()}>{pointingMode ? '◎ Point (on)' : '◎ Point'}</button>
           </form>
           {previewError && <p className="preview-error" role="alert">{previewError}</p>}
+          {/* The room's launch command (room.md previewCommand): shown as text to copy, never run. */}
+          {room?.previewCommand && <div className="preview-script" id="preview-command">
+            <span className="preview-script-label">Launch command (run in your terminal):</span>
+            <code id="preview-command-code">{room.previewCommand}</code>
+            <button type="button" className="preview-script-copy" aria-label="Copy launch command" onClick={() => void copyPreviewCommand(room.previewCommand!)}>{commandCopy === 'copied' ? 'Copied' : 'Copy'}</button>
+            {commandCopy === 'failed' && <span className="preview-error" id="preview-command-error" role="status">Couldn't copy here: select the command and copy it yourself.</span>}
+          </div>}
           <div className="preview-script">
             <span className="preview-script-label">Route script (paste into your dev app):</span>
             <code id="preview-script-code">{scriptSnippet}</code>

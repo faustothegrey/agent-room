@@ -153,6 +153,7 @@ function roomView(room) {
   return {
     folder: room.folder,
     roomType: room.roomType,
+    previewCommand: room.previewCommand ?? null,
     boardPolicy: room.boardPolicy,
     ownCheckout: room.ownCheckout,
     agents: room.agents,

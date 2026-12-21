@@ -79,6 +79,58 @@ it('keeps normal layout as default, validates preview URLs, and shows the exact 
   srcSpy.mockRestore();
 });
 
+it('shows the room\'s launch command before Load, copies it verbatim, and follows the room shown', async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  const command = 'cd app && PORT=3000 npm run dev -- --host 127.0.0.1 "$@" <in.txt';
+  render(<App version="one" refresh={() => {}} />);
+  reset({ room: { ...room, previewCommand: command } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(document.querySelector('#preview-frame')).toBeNull();
+  expect(document.querySelector('#preview-command-code')?.textContent).toBe(command);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy launch command' })); });
+  expect(writeText).toHaveBeenCalledWith(command);
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copied');
+
+  // Another room, without a command: no control. Then a room with its own command.
+  reset({ room: { ...room, folder: '/room/Other' } });
+  expect(document.querySelector('#preview-command')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Copy launch command' })).toBeNull();
+  reset({ room: { ...room, folder: '/room/Third', previewCommand: 'npm start' } });
+  expect(document.querySelector('#preview-command-code')?.textContent).toBe('npm start');
+});
+
+it('shows Copied only after the clipboard accepts the launch command, and asks for a manual copy otherwise', async () => {
+  const command = 'npm run dev';
+  render(<App version="one" refresh={() => {}} />);
+  reset({ room: { ...room, previewCommand: command } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  const copy = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy launch command' })); });
+  const manual = /select the command and copy it yourself/;
+
+  // No clipboard API.
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  await copy();
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copy');
+  expect(screen.getByRole('status').textContent).toMatch(manual);
+
+  // The write is rejected.
+  const rejected = vi.fn(async () => { throw new DOMException('denied', 'NotAllowedError'); });
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: rejected }, configurable: true });
+  await copy();
+  expect(rejected).toHaveBeenCalledWith(command);
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copy');
+  expect(screen.getByRole('status').textContent).toMatch(manual);
+
+  // The write succeeds: Copied, and the manual-copy notice goes away.
+  const accepted = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: accepted }, configurable: true });
+  await copy();
+  expect(accepted).toHaveBeenCalledWith(command);
+  expect(screen.getByRole('button', { name: 'Copy launch command' }).textContent).toBe('Copied');
+  expect(document.querySelector('#preview-command-error')).toBeNull();
+});
+
 it('switches Focus mode on/off without remounting the iframe and collapses/reopens the panel', () => {
   render(<App version="one" refresh={() => {}} />);
   reset();
@@ -310,6 +362,25 @@ it('accepts route updates only from the configured app origin and active preview
     }));
   });
   expect(document.querySelector('#focus-route')?.textContent).toBe('localhost:3000 · /scenes/solar-system?mode=play');
+});
+
+it('answers the extension readiness message only from the configured app origin and active preview frame', () => {
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.change(screen.getByLabelText('App address'), { target: { value: 'http://localhost:3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  const frame = screen.getByTitle('App preview frame') as HTMLIFrameElement;
+  const postSpy = vi.spyOn(frame.contentWindow!, 'postMessage');
+  const ready = (origin: string, source: Window | null) => act(() => {
+    window.dispatchEvent(new MessageEvent('message', { origin, source, data: { type: 'agent-room:preview-ready', nonce: 'n1' } }));
+  });
+  ready('http://evil.example:3000', frame.contentWindow);
+  ready('http://localhost:3000', {} as Window);
+  expect(postSpy).not.toHaveBeenCalled();
+  ready('http://localhost:3000', frame.contentWindow);
+  expect(postSpy).toHaveBeenCalledTimes(1);
+  expect(postSpy).toHaveBeenCalledWith({ type: 'agent-room:preview-ready-ok', nonce: 'n1' }, 'http://localhost:3000');
 });
 
 it('computes aligned padded crops across browser zoom and viewport edges', () => {

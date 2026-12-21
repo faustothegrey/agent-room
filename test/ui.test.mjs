@@ -7278,6 +7278,40 @@ test('acceptance fixture: adding .analysis to an existing sprint folder and usin
   assert.match(prompts[0], /knowledge\//);
 });
 
+test('room.md previewCommand: read as text from the room\'s own front matter and sent with the room, null when absent', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { ROOM_FILE, readPreviewCommand, readRoomType, reloaded } = await import('../src/ui.mjs');
+  const withCommand = await tmp('preview-cmd-');
+  const command = 'cd app && PORT=3000 npm run dev -- --host 127.0.0.1 "$@" | tee log.txt';
+  writeFileSync(join(withCommand, ROOM_FILE), `---\ntype: data-analysis\npreviewCommand: ${command}\n---\n\nApp room.\n`);
+  assert.equal(readPreviewCommand(withCommand), command);
+  assert.equal(readRoomType(withCommand), 'data-analysis');
+  const quoted = await tmp('preview-cmd-quoted-');
+  writeFileSync(join(quoted, ROOM_FILE), "---\npreviewCommand: 'npm start'\n---\n");
+  assert.equal(readPreviewCommand(quoted), 'npm start');
+  const empty = await tmp('preview-cmd-empty-');
+  writeFileSync(join(empty, ROOM_FILE), '---\npreviewCommand:\ntype: app\n---\npreviewCommand: npm run body-text\n');
+  assert.equal(readPreviewCommand(empty), null);
+  assert.equal(readRoomType(empty), 'app');
+  // type may keep its value on the next indented line; previewCommand stays on its own line.
+  const nextLine = await tmp('preview-cmd-next-line-');
+  writeFileSync(join(nextLine, ROOM_FILE), '---\ntype:\n  data-analysis\npreviewCommand:\n  npm run dev\n---\n');
+  assert.equal(readRoomType(nextLine), 'data-analysis');
+  assert.equal(readPreviewCommand(nextLine), null);
+  const none = await tmp('preview-cmd-none-');
+  assert.equal(readPreviewCommand(none), null);
+
+  const rooms = [];
+  for (const [dir, key] of [[withCommand, '?preview-cmd-1'], [none, '?preview-cmd-2']]) {
+    const ctx = { ...freshCtx(), cwd: dir, agentSpecs: 'claude:A,codex:B', workerSpec: 'claude:W', noScreen: true };
+    Object.assign(ctx, await load(ctx, key));
+    await reloaded(ctx);
+    rooms.push(ctx.screen.room.previewCommand);
+  }
+  assert.deepEqual(rooms, [command, null]);
+});
+
 test('room.md room types: app vs data-analysis gating, first-prompt room.md context, newRoom checkbox, and brainstorm/research to analysis conversions', async () => {
   const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
