@@ -98,6 +98,7 @@ When the server starts or Restarts (not on Reload), once every restored room has
 
 Claude, Codex, and Agy agents share a separate Google Chrome instance reserved for agents (never your everyday Chrome), launched on demand in the background (`open -gna`) by [`bin/agent-chrome-mcp`](../../bin/agent-chrome-mcp) using profile `~/.local/share/agent-room/chrome-profile` on `http://127.0.0.1:9339` and `chrome-devtools-mcp@1.16.0`. The launcher never uses `--autoConnect` and never connects to any other port; if port `9339` is held by another process (not Google Chrome with that profile), it stops with an error.
 
+- **Headless by default:** the launcher starts Chrome with `--headless`, so agents' Chrome opens no windows. If a Google Chrome using that profile is already listening on port `9339` (headless or visible), the launcher reuses it and starts nothing new.
 - **Shared across rooms and agents:** all rooms and agents share this one instance, so an agent can see tabs another left open. Because CLIs start MCP servers at turn start, agents' Chrome opens on the first Claude, Codex, or Agy turn of a session (even a text-only one) and stays open after the turn; agent-room does not stop it.
 - **Claude:** wired automatically per turn via `--mcp-config` (`agent_chrome` server with `AGENT_ROOM_CHROME=1`), `--strict-mcp-config`, and `--allowedTools` including `mcp__agent_chrome__*` (no `--chrome` extension).
 - **Codex:** wired automatically per turn via `-c mcp_servers.agent_chrome.command=…` with `AGENT_ROOM_CHROME=1`.
@@ -108,3 +109,17 @@ Claude, Codex, and Agy agents share a separate Google Chrome instance reserved f
   ```
 
   agent-room sets `AGENT_ROOM_CHROME=1` on Agy turns. In Agy sessions outside agent-room (`AGENT_ROOM_CHROME` unset), the launcher exits `0` at once and does nothing.
+- **Quitting agents' Chrome:** this stops only the Google Chrome listening on port `9339` whose `--user-data-dir` is exactly the agents' profile, and leaves any other listener alone:
+
+  ```sh
+  P="$HOME/.local/share/agent-room/chrome-profile"; for pid in $(lsof -nP -iTCP:9339 -sTCP:LISTEN -t); do case "$(ps -ww -o command= -p "$pid")" in *"Google Chrome"*"--user-data-dir=$P"|*"Google Chrome"*"--user-data-dir=$P "*) kill "$pid" && echo "stopped agents' Chrome (pid $pid)";; *) echo "pid $pid on port 9339 is not agents' Chrome; left alone";; esac; done
+  ```
+
+  The next Claude, Codex or Agy turn starts it again, headless. Quitting or restarting closes the tabs open in it, which can interrupt an agent working in one; cookies, sign-ins and other saved data stay in the profile and are reused on the next start.
+- **Visible Chrome on request:** only when you explicitly want to interact with the agents' exact tab or sign in to a site for the agents, quit agents' Chrome with the command above, then launch it visibly with the same profile and port:
+
+  ```sh
+  open -na "Google Chrome" --args "--user-data-dir=$HOME/.local/share/agent-room/chrome-profile" --remote-debugging-port=9339 --no-first-run --no-default-browser-check
+  ```
+
+  Agents reuse this visible instance while it runs. When you are done, quit it with the same command (or Chrome's Quit while that window is in front); the next agent turn starts it headless again with the saved sign-ins.

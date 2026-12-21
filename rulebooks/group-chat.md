@@ -57,7 +57,9 @@
 - **Rendered pages:** All discussion agents (Claude, Codex and Agy) can open pages in the
   separate agents' Chrome (which may be signed into the User's personal account; no agent uses
   the User's everyday Chrome), for example a local prototype on `localhost`, and take screenshots
-  to see what the code actually draws. Open pages with `new_page` and `background: true`, and
+  to see what the code actually draws. That Chrome runs headless by default, so the User cannot
+  see its tabs: to show the User a page, share a screenshot, and when the User explicitly asks to
+  try a live prototype, give them a URL they can open in their own browser. Open pages with `new_page` and `background: true`, and
   never use `bringToFront: true`, so the User's window keeps focus. Close the tabs you open. In an app the User asks you to
   test (including an instance you launch for that test), you may fill in forms, click and make
   ordinary state changes. On other pages—including agent-room's own UI—do not fill in forms or

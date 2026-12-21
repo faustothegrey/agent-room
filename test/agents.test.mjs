@@ -235,6 +235,43 @@ test('agent-chrome-mcp launcher: gives up within its wall-clock deadline when th
   }
 });
 
+test('agent-chrome-mcp launcher: launches Google Chrome headless with the agents profile and port', async () => {
+  const stubDir = mkdtempSync(join(tmpdir(), 'agent-chrome-stubs-'));
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agent-chrome-home-'));
+  const openLog = join(stubDir, 'open-args.txt');
+  try {
+    const writeStub = (name, body) => {
+      const p = join(stubDir, name);
+      writeFileSync(p, `#!/bin/sh\n${body}\n`);
+      chmodSync(p, 0o755);
+    };
+    writeStub('lsof', 'exit 1');
+    writeStub('open', `for a in "$@"; do printf '%s\\n' "$a" >> ${JSON.stringify(openLog)}; done; exit 0`);
+    writeStub('curl', 'exit 7');
+    await new Promise((resolve) => {
+      execFile(AGENT_CHROME_LAUNCHER, [], {
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          PATH: `${stubDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          AGENT_ROOM_CHROME: '1',
+          AGENT_ROOM_CHROME_WAIT_SECONDS: '0',
+        },
+        timeout: 10_000,
+      }, () => resolve());
+    });
+    const args = readFileSync(openLog, 'utf8').split('\n').filter(Boolean);
+    assert.deepEqual(args.slice(0, 3), ['-gna', 'Google Chrome', '--args']);
+    const chromeArgs = args.slice(3);
+    assert.ok(chromeArgs.includes('--headless'), `expected --headless in ${JSON.stringify(chromeArgs)}`);
+    assert.ok(chromeArgs.includes(`--user-data-dir=${join(fakeHome, '.local/share/agent-room/chrome-profile')}`));
+    assert.ok(chromeArgs.includes('--remote-debugging-port=9339'));
+  } finally {
+    rmSync(stubDir, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
 test('codex events: last agent_message wins, noise lines are ignored, turn.failed throws', () => {
   const out = [
     'not json',
