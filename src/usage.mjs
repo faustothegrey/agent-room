@@ -3,7 +3,7 @@
 // Missing quota data does not prevent the room from running.
 // Loaded by ui.mjs, so /reload swaps it too.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readdir, readFile, stat, mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,9 @@ const { run } = await import(`./agents.mjs${new URL(import.meta.url).search}`);
 
 export const METER_URL = process.env.AGENT_ROOM_METER || null;
 export const QUOTA_STALE_MS = 15 * 60_000;
+// The poll asks a provider's CLI directly once its reading is this old, and waits this long after a failed query.
+export const QUOTA_QUERY_AGE_MS = 60 * 60_000;
+export const QUOTA_RETRY_MS = 10 * 60_000;
 
 // Parse the meter's `last_update` timestamp ("YYYY-MM-DD HH:MM:SS" in local time, or ISO with zone).
 export function parseMeterTime(text) {
@@ -24,6 +27,23 @@ export function parseMeterTime(text) {
   }
   const ms = Date.parse(s);
   return Number.isNaN(ms) ? null : ms;
+}
+
+// The label of the first of a provider's quota windows that has reset since its reading, or null.
+function resetSinceReading(quota, p, measuredMs, now) {
+  const block = quota[p === 'agy' ? 'antigravity' : p];
+  const readings = p === 'agy' && block?.parsed?.groups
+    ? Object.entries(block.parsed.groups).flatMap(([group, data]) => Object.entries(data?.windows ?? {})
+      .map(([name, window]) => ({ label: `${p} (${group}) ${name === 'weekly' ? 'week' : name}`, window })))
+    : p === 'agy' && Array.isArray(block?.parsed?.models)
+      ? block.parsed.models.map((w) => ({ label: `${p}${w.group ? ` (${w.group})` : ''} ${w.window === 'weekly' ? 'week' : w.window}`, window: w }))
+      : windows(quota, p).map(([label, window]) => ({ label: `${p} ${label}`, window }));
+  for (const { label, window } of readings) {
+    if (!window) continue;
+    const reset = quotaResetTime(window, measuredMs);
+    if (reset !== null && reset > measuredMs && reset <= now) return label;
+  }
+  return null;
 }
 
 // Check that the quota meter reading is present, fresh, and every provider has at least `floor`%
@@ -45,18 +65,8 @@ export function checkQuotaFloor(quota, providers, floor = 20, { now = Date.now()
       const missing = [!has5h && '5h', !hasWeek && 'weekly'].filter(Boolean).join(' and ');
       return { ok: false, needsRefresh: true, reason: `${p} ${missing} quota reading is missing` };
     }
-    const block = quota[p === 'agy' ? 'antigravity' : p];
-    const readings = p === 'agy' && block?.parsed?.groups
-      ? Object.entries(block.parsed.groups).flatMap(([group, data]) => Object.entries(data?.windows ?? {})
-        .map(([name, window]) => ({ label: `${p} (${group}) ${name === 'weekly' ? 'week' : name}`, window })))
-      : p === 'agy' && Array.isArray(block?.parsed?.models)
-        ? block.parsed.models.map((w) => ({ label: `${p}${w.group ? ` (${w.group})` : ''} ${w.window === 'weekly' ? 'week' : w.window}`, window: w }))
-        : windows(quota, p).map(([label, window]) => ({ label: `${p} ${label}`, window }));
-    for (const { label, window } of readings) {
-      if (!window) continue;
-      const reset = quotaResetTime(window, measuredMs);
-      if (reset !== null && reset > measuredMs && reset <= now) return { ok: false, needsRefresh: true, reason: `${label} quota reset since its reading; a new reading is required` };
-    }
+    const reset = resetSinceReading(quota, p, measuredMs, now);
+    if (reset) return { ok: false, needsRefresh: true, reason: `${reset} quota reset since its reading; a new reading is required` };
     for (const g of gauges) {
       const remaining = 100 - g.used;
       if (remaining < floor) {
@@ -137,14 +147,17 @@ export async function readCodexQuota(root = join(process.env.CODEX_HOME || join(
     if (best) break;
   }
   if (!best) return { ok: false, source: 'codex-sessions' };
+  return codexQuota(best.rl, 'codex-sessions', best.time);
+}
+function codexQuota(limits, source, time) {
   const parsed = {};
   for (const [slot, fallback] of [['primary', 'five_hour_limit'], ['secondary', 'weekly_limit']]) {
-    const w = best.rl[slot]; if (!w) continue;
+    const w = limits[slot]; if (!w) continue;
     const value = quotaWindow(w.used_percent, w.resets_at);
     if (value) parsed[w.window_minutes === 300 ? 'five_hour_limit' : w.window_minutes === 10080 ? 'weekly_limit' : fallback] = { ...value, window_minutes: w.window_minutes };
   }
-  if (best.rl.plan_type) parsed.plan_type = best.rl.plan_type;
-  return { ok: !!(parsed.five_hour_limit || parsed.weekly_limit), source: 'codex-sessions', updated_at: stamp(best.time), parsed };
+  if (limits.plan_type) parsed.plan_type = limits.plan_type;
+  return { ok: !!(parsed.five_hour_limit || parsed.weekly_limit), source, updated_at: stamp(time), parsed };
 }
 export function parseAgyQuota(data, now = Date.now()) {
   const groups = {}, models = [];
@@ -180,6 +193,112 @@ export async function readAgyQuota(exec = runDetached) {
   } catch { return { ok: false, source: 'agy-json' }; }
   finally { if (dir) await rm(dir, { recursive: true, force: true }); }
 }
+
+// Direct queries: ask the claude and codex CLIs for the account's current usage, without a model turn.
+// `Dec 25 at 12:30am (Europe/Rome)`, or `12:30am (…)` for the next one, as Unix ms; null if unreadable.
+// The text names no year: the closest one is meant.
+function claudeResetTime(text, now) {
+  const m = /^(?:([A-Za-z]{3}) (\d{1,2}) at )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?: \(([^)]+)\))?$/i.exec(text.trim());
+  if (!m) return null;
+  const [, monthName, day, h, minute = '0', period, zone] = m;
+  const month = monthName ? MONTHS.findIndex((x) => x.toLowerCase() === monthName.toLowerCase()) : null;
+  if (month === -1 || Number(h) < 1 || Number(h) > 12 || Number(minute) > 59 || (day && (Number(day) < 1 || Number(day) > 31))) return null;
+  let format;
+  try { format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }); }
+  catch { return null; } // Not a time zone.
+  // What the zone's clock shows at `ms`, as if it were UTC.
+  const clock = (ms) => {
+    const p = Object.fromEntries(format.formatToParts(ms).map((x) => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  };
+  const toMs = (wall) => { const guess = wall - (clock(wall) - wall); return guess - (clock(guess) - wall); };
+  const today = new Date(clock(now)), y = today.getUTCFullYear();
+  const at = (year, mon, date) => toMs(Date.UTC(year, mon, date, Number(h) % 12 + (/pm/i.test(period) ? 12 : 0), Number(minute)));
+  if (month === null) return [0, 1].map((d) => at(y, today.getUTCMonth(), today.getUTCDate() + d)).find((ms) => ms > now) ?? null;
+  return [y - 1, y, y + 1].map((year) => at(year, month, Number(day))).reduce((a, b) => Math.abs(b - now) < Math.abs(a - now) ? b : a);
+}
+// The text of `claude -p /usage`. Both windows must be readable: anything else is a failed query, never 0%.
+export function parseClaudeUsage(text, now = Date.now()) {
+  const parsed = {};
+  for (const [key, name] of [['current_session', 'Current session'], ['current_week_all_models', 'Current week \\(all models\\)']]) {
+    const m = new RegExp(`^\\s*${name}: (\\d+(?:\\.\\d+)?)% used\\b(.*)$`, 'm').exec(String(text ?? ''));
+    if (!m) return { ok: false, source: 'claude-usage' };
+    const resets = /\bresets\b\s*(.*)$/.exec(m[2])?.[1] ?? null;
+    const at = resets === null ? null : claudeResetTime(resets, now);
+    if (resets !== null && at === null) return { ok: false, source: 'claude-usage' };
+    parsed[key] = quotaWindow(Number(m[1]), at === null ? null : at / 1000);
+  }
+  return { ok: true, source: 'claude-usage', updated_at: stamp(now), parsed };
+}
+// The result of codex app-server's `account/rateLimits/read`.
+export function parseCodexRateLimits(result, now = Date.now()) {
+  const limits = result?.rateLimits;
+  if (!limits || (limits.limitId != null && limits.limitId !== 'codex')) return { ok: false, source: 'codex-app-server' };
+  const slot = (w) => typeof w?.usedPercent === 'number' ? { used_percent: w.usedPercent, window_minutes: w.windowDurationMins, resets_at: w.resetsAt } : null;
+  return codexQuota({ primary: slot(limits.primary), secondary: slot(limits.secondary), plan_type: limits.planType }, 'codex-app-server', now);
+}
+async function inEmptyFolder(prefix, fn) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  try { return await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
+}
+export async function queryClaudeQuota({ timeoutMs = 30_000 } = {}) {
+  try {
+    const out = await inEmptyFolder('claude-quota-', (cwd) => run('claude',
+      ['-p', '/usage', '--output-format', 'json', '--no-session-persistence', '--strict-mcp-config', '--tools', ''], { cwd, timeoutMs }));
+    const data = JSON.parse(out);
+    // Claude leaves an empty session-env/<session id>/ even without session persistence.
+    if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.session_id)) {
+      await rm(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'session-env', data.session_id), { recursive: true, force: true }).catch(() => {});
+    }
+    return data.is_error ? { ok: false, source: 'claude-usage' } : parseClaudeUsage(data.result);
+  } catch { return { ok: false, source: 'claude-usage' }; }
+}
+export async function queryCodexQuota({ timeoutMs = 30_000 } = {}) {
+  try { return parseCodexRateLimits(await inEmptyFolder('codex-quota-', (cwd) => codexRateLimits(cwd, timeoutMs))); }
+  catch { return { ok: false, source: 'codex-app-server' }; }
+}
+// One app-server conversation over stdio JSON lines. Settles only once the program has ended: closing
+// its stdin ends it, and its process group is killed if it hasn't ended soon after (or on timeout).
+const APP_SERVER_EXIT_MS = 2000;
+function codexRateLimits(cwd, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('codex', ['app-server'], { cwd, detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const kill = () => { try { process.kill(-proc.pid, 'SIGKILL'); } catch {} };
+    const send = (message) => proc.stdin.write(JSON.stringify(message) + '\n');
+    let outcome = null, buffer = '', exitTimer;
+    const finish = (error, result) => {
+      if (outcome) return;
+      outcome = { error, result };
+      clearTimeout(timer);
+      proc.stdin.end();
+      exitTimer = setTimeout(kill, APP_SERVER_EXIT_MS);
+    };
+    const timer = setTimeout(() => { finish(new Error('codex app-server timed out')); kill(); }, timeoutMs);
+    proc.stdin.on('error', () => {}); // It ended early: 'close' reports that.
+    proc.stdout.setEncoding('utf8').on('data', (chunk) => {
+      const lines = (buffer + chunk).split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        let message; try { message = JSON.parse(line); } catch { continue; }
+        if (message?.method || ![1, 2].includes(message?.id)) continue; // Notifications and its own requests.
+        if (message.error) finish(new Error('codex app-server: request failed'));
+        else if (message.id === 1) { send({ method: 'initialized' }); send({ id: 2, method: 'account/rateLimits/read' }); }
+        else finish(null, message.result);
+      }
+    });
+    proc.on('error', (err) => { clearTimeout(timer); clearTimeout(exitTimer); reject(err); });
+    const ended = () => {
+      clearTimeout(timer); clearTimeout(exitTimer);
+      kill(); // Anything it started and left behind.
+      if (outcome && !outcome.error) resolve(outcome.result);
+      else reject(outcome?.error ?? new Error('codex app-server ended without an answer'));
+    };
+    // After an outcome its exit is enough: something it started may still hold the output open.
+    proc.on('exit', () => { if (outcome) { proc.stdout.destroy(); ended(); } });
+    proc.on('close', ended);
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'agent-room', version: '1' } } });
+  });
+}
 // A Claude turn's reading (parseClaudeStream in agents.mjs) as the cache's claude entry, in the
 // shape readClaudeQuota gives; updated_at is when the turn received it.
 export function claudeStreamQuota(reading) {
@@ -205,7 +324,33 @@ function storeQuota(cache, key, result) {
   } else if (old.ok) {
     value[key] = { ...old, refreshFailed: true };
   }
+  // The older reading still on disk does not undo a failed direct query's mark.
+  const failedAt = cache.queryFailed?.[key];
+  if (failedAt && value[key]?.ok && parseMeterTime(value[key].updated_at) < failedAt) value[key] = { ...value[key], refreshFailed: true };
   cache.value = value;
+}
+// Whether the poll should query this provider directly now: its last valid reading is missing, over
+// an hour old or from before a reset of one of its windows, and no query failed in the last 10 minutes.
+export function quotaQueryDue(provider, cache = quotaCache, now = Date.now()) {
+  const key = provider === 'agy' ? 'antigravity' : provider;
+  const failedAt = cache.queryFailed?.[key];
+  if (failedAt && now - failedAt < QUOTA_RETRY_MS) return false;
+  const block = cache.value?.[key], measuredMs = block?.ok ? parseMeterTime(block.updated_at) : null;
+  return measuredMs === null || now - measuredMs > QUOTA_QUERY_AGE_MS || resetSinceReading(cache.value, provider, measuredMs, now) !== null;
+}
+// Queries one provider directly into the cache. Callers that coincide share one query, kept on the
+// cache so that it is shared across rooms and a Reload.
+export function queryProviderQuota(provider, cache = quotaCache, readers = { claude: queryClaudeQuota, codex: queryCodexQuota, agy: readAgyQuota }) {
+  const key = provider === 'agy' ? 'antigravity' : provider;
+  if (!readers[provider]) return Promise.resolve();
+  const inFlight = cache.queries ??= {};
+  return inFlight[key] ??= (async () => {
+    try {
+      const result = await readers[provider]();
+      (cache.queryFailed ??= {})[key] = result.ok ? null : Date.now();
+      storeQuota(cache, key, result);
+    } finally { delete inFlight[key]; }
+  })();
 }
 export async function refreshQuotaCache(cache = quotaCache, readers = [readClaudeQuota, readCodexQuota, readAgyQuota]) {
   if (cache.running) return;

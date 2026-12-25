@@ -32,9 +32,14 @@ This file covers choosing providers and models, usage and quota gauges, provider
   - Claude: each turn's rate-limit event (`--output-format stream-json --verbose`), falling back to cached usage in `~/.claude.json` (which headless turns no longer write).
   - Codex: newest rate-limit event in the newest usable session file under `~/.codex/sessions` (checking at most 30 files).
   - Agy: `agy -p /usage --output-format json`.
-  - One background cache polls every 2 minutes; requests never wait for Agy. After each agent or worker turn, that provider's entry updates at once (Agy via `agy -p /usage`) and gauges refresh. A reading replaces an entry only when at least as recent. Readings retain the time the provider recorded them, so they can become stale while idle.
+  - One background cache polls every 2 minutes; requests never wait for Agy. After each agent or worker turn, that provider's entry updates at once (Agy via `agy -p /usage`) and gauges refresh. A reading replaces an entry only when at least as recent, and keeps the time the provider recorded it.
+  - **Direct queries** ask the Claude or Codex CLI for the account's current usage, without a model turn: `claude -p /usage --output-format json --no-session-persistence --strict-mcp-config --tools ""` (its English text is parsed; text that isn't recognised is a failed query, never 0%) and `codex app-server` (`account/rateLimits/read`). Each runs detached in a temporary empty folder with a 30-second timeout. They run, for each provider separately:
+    - on the 2-minute poll, after the disk read, when a provider used by an open room has no valid reading, or one over 1 hour old or from before a reset of one of its windows;
+    - when auto dev's quota check finds a reading it can't use (see [Auto dev quota guard](Worker.md#auto-dev-quota-guard));
+    - on **Check now**, for all providers.
+  - The last two also refresh Agy, through its usual command. Triggers that coincide share one query per provider, and each answer updates the gauges in every open room at once. A failed query keeps the last valid reading and its time; the poll then waits 10 minutes before querying that provider again (auto dev and **Check now** don't wait).
   - The quota guard rejects a provider's reading when it is over 15 minutes old or a quota window has reset since the reading, waiting for a reading taken after that reset.
-  - Set `AGENT_ROOM_METER` to use that HTTP meter's `/usage` instead. The room still works when readings are unavailable.
+  - Set `AGENT_ROOM_METER` to use that HTTP meter's `/usage` instead; no direct queries run then. The room still works when readings are unavailable.
 - **Per-prompt usage line:** each discussion agent and worker prompt starts with its own cumulative reported session usage and cached provider quota (including reading age; missing values are reported as unavailable).
 - **Scheduled Test prompts:** before a scheduled run's quota guard, the Claude Test prompt feeds its reply's quota reading into the local cache; the scheduled Codex Test prompt saves its own session file and refreshes the local Codex reading from disk (Provider health's Codex Test prompt still runs in an ephemeral session).
 
@@ -49,7 +54,7 @@ This file covers choosing providers and models, usage and quota gauges, provider
 - Hover or focus a provider name for problems and state: login (`"Claude reports login ends …"` from `loginExpiresAt` in `claude auth status`; `"logged in, no expiry given"` from `codex login status`) and how many of this room's programs are running. Agy login is not monitored.
 - Login is checked once per server at startup and every 10 minutes (covering only providers used in an open room; other providers are checked only with **Check now**).
 - Clicking a provider name or its `⚠` opens **Providers** with its server-wide health section expanded (the folded section shows `⚠` when this room's header reports a problem). Lines are grouped under short headings: Providers, Launch environment, Model lists, Configured models, Prompt tests, Capabilities, Operations, Sessions, Programs agent-room started, CLI processes visible to this server, and Quota meter.
-- **Check now** checks all three CLI paths and versions (CLI checks run only on request), logins, leftovers, and quota meters together; for CLI, login, and leftover checks, the latest error and its time remain visible separately from the last successful result. Leftover checks continue at their usual 1-minute interval; opening Providers does not run them.
+- **Check now** checks all three CLI paths and versions (CLI checks run only on request), logins, leftovers, and quota together, asking all three providers' CLIs for their current usage (see [Usage and quota](#usage-and-quota)); for CLI, login, and leftover checks, the latest error and its time remain visible separately from the last successful result. Leftover checks continue at their usual 1-minute interval; opening Providers does not run them.
 
 ### Model lists, operations and sessions
 
@@ -81,7 +86,7 @@ Two sections are filled only by an explicit **Check now** (not by opening Provid
 
 ### Startup checks
 
-When the server starts or Restarts (not on Reload), once every restored room has loaded, it runs in the background everything **Check now** does except the two diagnostics sections above, plus one Test prompt per provider with its CLI default model (so Claude's gauge appears immediately).
+When the server starts or Restarts (not on Reload), once every restored room has loaded, it runs in the background everything **Check now** does except the two diagnostics sections above and the direct quota queries (the usual poll decides those), plus one Test prompt per provider with its CLI default model (so Claude's gauge appears immediately).
 
 - **Counted problems:** non-ok Claude or Codex login, CLI check error, unavailable model list, Codex or Agy configured/default model not in its list, leftovers check error, failed Test prompt, or a problem/unknown permission mode.
 - Any problems add one line to every open room's System messages (e.g. `"Startup checks: 2 problems (codex login, agy test prompt) · see Providers"`; nothing when all pass), kept for pages that connect later and updated or cleared (`"the problems are resolved"`) by a later Check now or Test prompt.

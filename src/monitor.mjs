@@ -178,7 +178,22 @@ function feedQuota(ctx, provider, reading) {
   const hub = hubOf(ctx), usage = ctx.usage;
   if (!hub.quotaCache || !usage?.refreshProviderQuota || usage.METER_URL) return Promise.resolve();
   return usage.refreshProviderQuota(provider, reading, hub.quotaCache)
-    .then(() => Promise.all(loadedRooms(hub).map((r) => refreshQuota(r).catch(() => null)))).catch(() => {});
+    .then(() => refreshAllQuotas(hub)).catch(() => {});
+}
+const refreshAllQuotas = (hub) => Promise.all(loadedRooms(hub).map((r) => refreshQuota(r).catch(() => null)));
+// Asks these providers' CLIs directly, in parallel; each answer updates every open room's gauges at
+// once. Nothing with an HTTP meter. The poll, auto dev's quota check and Check now use it.
+async function queryQuotas(hub, providers) {
+  const usage = loadedRooms(hub)[0]?.usage;
+  if (!hub.quotaCache || !usage?.queryProviderQuota || usage.METER_URL) return;
+  await Promise.all(providers.map((p) => usage.queryProviderQuota(p, hub.quotaCache).then(() => refreshAllQuotas(hub)).catch(() => {})));
+}
+// The 2-minute poll: what the last turns left on disk (and agy's /usage), then a direct query of each
+// Claude or Codex provider a loaded room uses whose reading is still too old.
+async function pollQuotas(hub, usage) {
+  await usage.refreshQuotaCache(hub.quotaCache);
+  const used = new Set(loadedRooms(hub).flatMap(providersOf));
+  await queryQuotas(hub, ['claude', 'codex'].filter((p) => used.has(p) && usage.quotaQueryDue(p, hub.quotaCache)));
 }
 
 // The monitor panel's warnings (see docs/reference/Providers.md, "Provider health and monitoring"), checked once per server: each provider's
@@ -198,7 +213,7 @@ function watchMonitor(ctx) {
   if (ctx.usage.useQuotaCache) {
     hub.quotaCache ??= { value: null };
     ctx.usage.useQuotaCache(hub.quotaCache);
-    hub.refreshQuotaCache = () => ctx.usage.refreshQuotaCache(hub.quotaCache);
+    hub.refreshQuotaCache = () => pollQuotas(hub, ctx.usage);
     if (!hub.quotaCacheTimer && !ctx.usage.METER_URL) {
       hub.refreshQuotaCache();
       hub.quotaCacheTimer = setInterval(() => hub.refreshQuotaCache(), 120_000).unref();
@@ -494,12 +509,14 @@ function healthView(ctx) {
     running: loadedRooms(hub).flatMap((r) => [...(r.programs?.running ?? [])].map((p) => ({ pid: p.pid, provider: p.provider, ...p.monitorInfo }))),
     quota: loadedRooms(hub).map((r) => ({ room: r.cwd, reachable: r.screen.quota === undefined ? null : r.screen.quota !== null, ...r.screen.quotaAt })) };
 }
-// `diagnostics`: Check now only (not the startup checks), which also runs checkDiagnostics.
+// `diagnostics`: Check now only (not the startup checks), which also queries every provider's quota
+// directly and runs checkDiagnostics.
 async function checkProviderHealth(ctx, { diagnostics = false } = {}) {
   const hub = hubOf(ctx);
   codexModels();
   await Promise.all([agyModels.refresh(), checkLogins(hub, true, ['claude', 'codex', 'agy'], { authMode: diagnostics }), checkLeftovers(hub), checkPermissions(hub),
-    ...['claude', 'codex', 'agy'].map((p) => checkCli(hub, p)), ...loadedRooms(hub).map((r) => refreshQuota(r).catch(() => null))]);
+    ...['claude', 'codex', 'agy'].map((p) => checkCli(hub, p)),
+    (diagnostics ? queryQuotas(hub, PROVIDERS) : Promise.resolve()).then(() => refreshAllQuotas(hub))]);
   if (diagnostics) await checkDiagnostics(hub);
   updateStartupSummary(hub);
   return healthView(ctx);
@@ -607,6 +624,6 @@ function showMonitor(ctx) {
 }
 
 
-return { monitorAgentTurns, refreshQuota, watchMonitor, checkLogins, checkLeftovers, checkCli,
+return { monitorAgentTurns, refreshQuota, queryQuotas, watchMonitor, checkLogins, checkLeftovers, checkCli,
   runPromptTest, runCapabilityTest, healthView, checkProviderHealth, checkDiagnostics, monitorView, showMonitor, startupChecks, startupProblems, checkPermissions };
 }

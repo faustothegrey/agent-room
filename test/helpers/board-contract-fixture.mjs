@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const uiUrl = pathToFileURL(resolve(process.cwd(), 'src/ui.mjs')).href;
+const offlineClis = resolve(process.cwd(), 'test/helpers/offline-clis'); // As offlinePath in run-tests.mjs.
 
 const FIXTURE_SCRIPT = `
 import { realpathSync } from 'node:fs';
@@ -110,7 +111,7 @@ export async function startBoardContractFixture({ roomType, initialFiles }) {
 
   const child = spawn(process.execPath, ['--input-type=module', '-e', FIXTURE_SCRIPT], {
     cwd: process.cwd(),
-    env: { ...process.env, HOME: dir, FIXTURE_DIR: dir, FIXTURE_ROOM_TYPE: roomType, AGENT_ROOM_NO_STARTUP_CHECKS: '1' },
+    env: { ...process.env, HOME: dir, PATH: `${offlineClis}:${process.env.PATH}`, FIXTURE_DIR: dir, FIXTURE_ROOM_TYPE: roomType, AGENT_ROOM_NO_STARTUP_CHECKS: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
