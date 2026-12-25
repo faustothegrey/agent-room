@@ -1916,7 +1916,7 @@ async function pairWith(ctx, peer, confirm) {
 const monitor = monitorModule.createMonitor({ hubOf, toScreen, currentSettings, claudeModels, codexModels, agyModels,
   modelAlignment, readDefaults, sessionView, folderOf: (...args) => folderOf(...args), launchCapabilities: LAUNCH_CAPABILITIES });
 export const { monitorAgentTurns, checkLogins, checkLeftovers, checkCli, runPromptTest, runCapabilityTest, monitorView, startupChecks, startupProblems } = monitor;
-const { refreshQuota, watchMonitor, healthView, checkProviderHealth, showMonitor } = monitor;
+const { refreshQuota, queryQuotas, watchMonitor, healthView, checkProviderHealth, showMonitor } = monitor;
 
 // Board callbacks are rebound with each UI version; running operations keep their original set.
 const boards = boardsModule.createBoards({
@@ -1955,7 +1955,7 @@ const workshop = workshopModule.createWorkshop({
   appendTranscript: roomModule.appendToTranscript,
   toScreen, emitCheckpoint, out, red, bold, dim, note, showHeader,
   firstLine, clock, log, saveSettings,
-  refreshQuota, readSchedule: (...args) => readSchedule(...args),
+  refreshQuota, queryQuotas: (ctx, providers) => queryQuotas(hubOf(ctx), providers), readSchedule: (...args) => readSchedule(...args),
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),

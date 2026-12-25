@@ -36,6 +36,9 @@ export function updateTimings(events, slow, timings, report = console.log) {
   }
 }
 
+// Tests never run the real provider CLIs: a server under test would otherwise query them for usage.
+export const offlinePath = (path = process.env.PATH ?? '/usr/bin:/bin') => `${fileURLToPath(new URL('offline-clis', import.meta.url))}:${path}`;
+
 export function writeTestGitConfig(homeDir) {
   writeFileSync(join(homeDir, '.gitconfig'), '[user]\n\tname = agent-room test\n\temail = test@agent-room.local\n');
 }
@@ -64,7 +67,7 @@ async function main() {
   const fast = suite === 'fast';
   const runLimitMs = 600000;
   const result = spawnSync(process.execPath, ['--test', ...(fast ? ['--test-timeout=60000'] : []), '--test-reporter=spec', `--test-reporter-destination=stdout`, `--test-reporter=${fileURLToPath(new URL('reporter.mjs', import.meta.url))}`, `--test-reporter-destination=${report}`, ...files], {
-    stdio: 'inherit', env: { ...process.env, HOME: directory, AGENT_ROOM_TEST_SUITE: suite, AGENT_ROOM_NO_STARTUP_CHECKS: '1' },
+    stdio: 'inherit', env: { ...process.env, HOME: directory, PATH: offlinePath(), AGENT_ROOM_TEST_SUITE: suite, AGENT_ROOM_NO_STARTUP_CHECKS: '1' },
     ...(fast ? { timeout: runLimitMs } : {}),
   });
   if (result.error?.code === 'ETIMEDOUT') {

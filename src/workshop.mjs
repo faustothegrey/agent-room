@@ -8,7 +8,7 @@ export function createWorkshop({
   appendTranscript,
   toScreen, emitCheckpoint = null, out, red, bold, dim, note, showHeader,
   firstLine, clock, log, saveSettings,
-  refreshQuota, readSchedule = null,
+  refreshQuota, queryQuotas = null, readSchedule = null,
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
@@ -646,10 +646,16 @@ async function checkAutoDevQuota(ctx) {
     ...(ctx.room?.agents ?? []).filter((a) => !disabled.includes(a.name)).map((a) => a.provider),
   ].filter(Boolean);
   if (!providers.length) return { ok: true };
-  const quota = ctx.usage.fetchQuota ? await Promise.resolve(ctx.usage.fetchQuota()).catch(() => null) : null;
+  const fetchQuota = async () => ctx.usage.fetchQuota ? Promise.resolve(ctx.usage.fetchQuota()).catch(() => null) : null;
+  const check = (quota, of) => ctx.usage.checkQuotaFloor(quota, of, readSchedule ? readSchedule(ctx)?.quotaFloor : undefined);
+  const quota = await fetchQuota();
   refreshQuota(ctx, quota).catch(() => {});
-  const floor = readSchedule ? readSchedule(ctx)?.quotaFloor : undefined;
-  return ctx.usage.checkQuotaFloor(quota, providers, floor);
+  // Readings the guard can't use are refreshed once, together, before it decides. The callers check
+  // that the run and the room are still there after the wait.
+  const stale = [...new Set(providers)].filter((p) => check(quota, [p]).needsRefresh);
+  if (!stale.length || !queryQuotas || ctx.usage.METER_URL) return check(quota, providers);
+  await queryQuotas(ctx, stale);
+  return check(await fetchQuota(), providers);
 }
 async function startAutoCatchUp(ctx, run, name, place, state, attempts) {
   if (attempts >= MAX_AUTO_CATCHUP) {

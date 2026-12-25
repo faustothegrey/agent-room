@@ -56,7 +56,8 @@ The latest failed instruction in a sprint offers **Retry** (current worker setti
 
 - **Start auto dev** and **Restart auto dev** count as your approval of the next cycle and send it at any quota.
 - Before every later automatic worker task (subsequent agreed `SEND` cycles and automatic catch-up merges after `FINISH`), auto dev checks the quota meter against the room's Schedule **quota floor** (default `20%`, no Test prompt) for the worker's and active discussion agents' providers.
-- If a provider is below the floor or its reading is missing or stale, auto dev pauses with the reason: an unsent `SEND` summary stays available for **Restart auto dev**, and a held catch-up tells you to catch up and merge from the Worker tab.
+- If a provider's reading is missing, over 15 minutes old, or from before a reset of one of its windows, auto dev first asks the CLIs of all such providers for their current usage, in parallel and once (up to about 30 seconds; not with `AGENT_ROOM_METER`), then checks again. Stopping auto dev or closing the room meanwhile ends it there.
+- If a provider is below the floor or its reading is still missing or stale, auto dev pauses with the reason: an unsent `SEND` summary stays available for **Restart auto dev**, and a held catch-up tells you to catch up and merge from the Worker tab.
 - The guard never stops a running worker task, leaves manual instructions unchecked, and guarantees only that quota was above the floor when queued (one task and its review round can overshoot).
 
 ## Merge and Close

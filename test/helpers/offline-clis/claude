@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for the real claude in tests (see offlinePath in run-tests.mjs).
+exit 1

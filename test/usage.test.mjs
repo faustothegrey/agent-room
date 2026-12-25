@@ -6,7 +6,7 @@ import { chmod, mkdtemp, mkdir, writeFile, readFile, utimes, rm } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addUsage, agentUsageLine, checkLogin, checkQuotaFloor, fetchQuota, parseClaudeAuth, parseCodexLogin, formatUsage, quotaGauges, quotaSummary, usageReport, readClaudeQuota, readCodexQuota, parseAgyQuota, refreshQuotaCache, useQuotaCache, claudeStreamQuota, refreshProviderQuota } from '../src/usage.mjs';
+import { addUsage, agentUsageLine, checkLogin, checkQuotaFloor, fetchQuota, parseClaudeAuth, parseCodexLogin, formatUsage, quotaGauges, quotaSummary, usageReport, readClaudeQuota, readCodexQuota, parseAgyQuota, refreshQuotaCache, useQuotaCache, claudeStreamQuota, refreshProviderQuota, parseClaudeUsage, parseCodexRateLimits, queryClaudeQuota, queryCodexQuota, queryProviderQuota, quotaQueryDue } from '../src/usage.mjs';
 
 // The shape the quota meter returned on 2026-10-20 (trimmed).
 const QUOTA = {
@@ -457,4 +457,281 @@ test('background agy probes run detached without a controlling terminal (/dev/tt
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('parseClaudeUsage reads both windows and their resets, and refuses text it does not recognise', () => {
+  const now = Date.parse('2026-12-24T19:36:00Z');
+  const session = 'Current session: 2% used · 6m of 5h · resets Dec 25 at 12:30am (Europe/Rome)';
+  const week = 'Current week (all models): 0% used · day 2 of 7 · resets Dec 30 at 8am (Europe/Rome)';
+  const text = `You are currently using your subscription\n\n${session}\n${week}\n\nLast 7d · 25%  Start fresh`;
+  const q = parseClaudeUsage(text, now);
+  assert.equal(q.ok, true);
+  assert.equal(q.updated_at, '2026-12-24T19:36:00.000Z');
+  assert.equal(q.parsed.current_session.used_percent, 2);
+  assert.equal(q.parsed.current_session.resets_at, '2026-12-24T23:30:00.000Z');
+  assert.equal(q.parsed.current_week_all_models.used_percent, 0);
+  assert.equal(q.parsed.current_week_all_models.resets_at, '2026-12-30T07:00:00.000Z');
+  assert.deepEqual(quotaGauges({ claude: q }, ['claude']).map((g) => [g.label, g.used]), [['5h', 2], ['week', 0]]);
+
+  const reset = (value, at = now) => parseClaudeUsage(`Current session: 1% used · resets ${value}\n${week}`, at).parsed?.current_session.resets_at;
+  assert.equal(reset('Jan 2 at 8:15pm (America/New_York)'), '2027-01-03T01:15:00.000Z', 'the next year');
+  assert.equal(reset('11pm (Europe/Rome)'), '2026-12-24T22:00:00.000Z', 'later today');
+  assert.equal(reset('1am (Europe/Rome)'), '2026-12-25T00:00:00.000Z', 'tomorrow');
+  assert.equal(reset('Jul 1 at 12pm (Europe/Rome)', Date.parse('2026-06-30T10:00:00Z')), '2026-07-01T10:00:00.000Z', 'summer time');
+  assert.equal(parseClaudeUsage(`Current session: 0% used\n${week}`, now).parsed.current_session.resets_at, undefined);
+
+  for (const bad of [undefined, '', 'Usage is unavailable', session, week, `Current session: unknown\n${week}`, `Current session: % used\n${week}`,
+    `Current session: 2% used · resets soon\n${week}`, `Current session: 2% used · resets Dec 25 at 1am (Nowhere/Land)\n${week}`]) {
+    const failed = parseClaudeUsage(bad, now);
+    assert.equal(failed.ok, false, String(bad));
+    assert.deepEqual(quotaGauges({ claude: failed }, ['claude']), []);
+  }
+});
+
+test('parseCodexRateLimits maps windows by their length, and refuses output it does not recognise', () => {
+  const now = Date.parse('2026-12-24T19:36:00Z');
+  const q = parseCodexRateLimits({ rateLimits: { limitId: 'codex', planType: 'pro',
+    primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1798160000 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1798560000 } } }, now);
+  assert.equal(q.ok, true);
+  assert.equal(q.updated_at, '2026-12-24T19:36:00.000Z');
+  assert.equal(q.parsed.five_hour_limit.used_percent, 12);
+  assert.equal(q.parsed.five_hour_limit.resets_at, new Date(1798160000 * 1000).toISOString());
+  assert.equal(q.parsed.weekly_limit.used_percent, 40);
+  assert.equal(q.parsed.plan_type, 'pro');
+  const weekOnly = parseCodexRateLimits({ rateLimits: { primary: { usedPercent: 5, windowDurationMins: 10080, resetsAt: 1798560000 }, secondary: null } }, now);
+  assert.deepEqual([weekOnly.parsed.five_hour_limit, weekOnly.parsed.weekly_limit.used_percent], [undefined, 5]);
+  for (const bad of [undefined, {}, { rateLimits: null }, { rateLimits: { primary: null, secondary: null } }, { rateLimits: { primary: { usedPercent: null } } },
+    { rateLimits: { primary: { usedPercent: '' } } }, { rateLimits: { limitId: 'other', primary: { usedPercent: 5, windowDurationMins: 300 } } }]) {
+    assert.equal(parseCodexRateLimits(bad, now).ok, false, JSON.stringify(bad));
+  }
+});
+
+const HOUR = 3600_000;
+const claudeEntry = (at, resetsAt) => ({ ok: true, updated_at: new Date(at).toISOString(), parsed: {
+  current_session: { used_percent: 5, ...(resetsAt && { resets_at: new Date(resetsAt).toISOString() }) }, current_week_all_models: { used_percent: 5 } } });
+const codexEntry = (at) => ({ ok: true, updated_at: new Date(at).toISOString(), parsed: { five_hour_limit: { used_percent: 5 }, weekly_limit: { used_percent: 5 } } });
+
+test('a direct query is due when a reading is missing, over an hour old or from before a reset, each provider on its own clock', () => {
+  const now = Date.parse('2026-12-24T12:00:00Z');
+  const due = (value) => ['claude', 'codex'].filter((p) => quotaQueryDue(p, { value }, now));
+  assert.deepEqual(due(null), ['claude', 'codex']);
+  assert.deepEqual(due({ claude: { ok: false }, codex: codexEntry(now) }), ['claude']);
+  assert.deepEqual(due({ claude: claudeEntry(now - HOUR), codex: codexEntry(now - 2 * 60_000) }), [], 'an hour old exactly is still fresh');
+  assert.deepEqual(due({ claude: claudeEntry(now - 2 * 60_000), codex: codexEntry(now - HOUR - 1) }), ['codex']);
+  assert.deepEqual(due({ claude: claudeEntry(now - 10 * 60_000, now - 60_000), codex: codexEntry(now) }), ['claude'], 'the window reset since the reading');
+  assert.deepEqual(due({ claude: claudeEntry(now - 10 * 60_000, now + 60_000), codex: codexEntry(now) }), []);
+});
+
+test('coinciding triggers share one direct query per provider; a failure keeps the old reading and delays only the poll', async () => {
+  const old = claudeEntry(Date.now() - 2 * HOUR), cache = { value: { claude: old, codex: codexEntry(Date.now() - 2 * HOUR) } };
+  let calls = 0, answer;
+  const readers = { claude: () => { calls++; return new Promise((resolve) => { answer = resolve; }); }, codex: async () => codexEntry(Date.now()) };
+  const both = [queryProviderQuota('claude', cache, readers), queryProviderQuota('claude', cache, readers), queryProviderQuota('codex', cache, readers)];
+  assert.equal(calls, 1);
+  answer({ ok: false });
+  await Promise.all(both);
+  assert.equal(cache.value.claude.updated_at, old.updated_at);
+  assert.deepEqual(cache.value.claude.parsed, old.parsed);
+  assert.equal(cache.value.claude.refreshFailed, true);
+  assert.equal(quotaQueryDue('codex', cache), false, 'codex was refreshed');
+  // The poll's disk read finds the same old reading: still marked as not refreshed.
+  await refreshQuotaCache(cache, [async () => old, async () => ({ ok: false }), async () => ({ ok: false })]);
+  assert.equal(cache.value.claude.refreshFailed, true);
+
+  const failedAt = cache.queryFailed.claude;
+  assert.equal(quotaQueryDue('claude', cache, failedAt + 10 * 60_000 - 1), false);
+  assert.equal(quotaQueryDue('claude', cache, failedAt + 10 * 60_000), true);
+
+  // Another caller (auto dev, Check now) may query during the delay; success ends it.
+  const again = queryProviderQuota('claude', cache, readers);
+  assert.equal(calls, 2);
+  answer(claudeEntry(Date.now()));
+  await again;
+  assert.equal(cache.value.claude.refreshFailed, undefined);
+  assert.equal(quotaQueryDue('claude', cache, Date.now() + HOUR + 60_000), true, 'no delay left from the earlier failure');
+});
+
+test('direct queries run the CLIs in an empty temporary folder and leave no process or folder behind', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-quota-')), path = process.env.PATH, config = process.env.CLAUDE_CONFIG_DIR;
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const gone = async (pid) => { for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20)); return !alive(pid); };
+  const { existsSync } = await import('node:fs');
+  const fake = async (name, body) => {
+    await writeFile(join(dir, name), `#!${process.execPath}
+const { writeFileSync, readdirSync } = require('node:fs');
+const log = (more) => writeFileSync(${JSON.stringify(join(dir, 'log'))}, JSON.stringify({ pid: process.pid, args: process.argv.slice(2), cwd: process.cwd(), files: readdirSync('.'), ...more }));
+${body}`);
+    await chmod(join(dir, name), 0o755);
+  };
+  const log = async () => JSON.parse(await readFile(join(dir, 'log'), 'utf8'));
+  const text = 'Current session: 7% used · resets 11pm (UTC)\nCurrent week (all models): 3% used · resets 11pm (UTC)';
+  const id = '0e63473b-74eb-49fb-b207-2eb180f8111b', sessions = join(dir, 'session-env');
+  for (const name of [id, 'another']) { await mkdir(join(sessions, name), { recursive: true }); await writeFile(join(sessions, name, 'starter'), ''); }
+  process.env.PATH = `${dir}:${path}`; process.env.CLAUDE_CONFIG_DIR = dir;
+  try {
+    await fake('claude', `log(); console.log(JSON.stringify({ type: 'result', session_id: '${id}', is_error: false, result: ${JSON.stringify(text)} }));`);
+    const claude = await queryClaudeQuota();
+    assert.deepEqual([claude.ok, claude.parsed.current_session.used_percent, claude.parsed.current_week_all_models.used_percent], [true, 7, 3]);
+    assert.deepEqual([existsSync(join(sessions, id)), existsSync(join(sessions, 'another'))], [false, true], 'only its own session folder is removed');
+    let ran = await log();
+    assert.deepEqual(ran.args, ['-p', '/usage', '--output-format', 'json', '--no-session-persistence', '--strict-mcp-config', '--tools', '']);
+    assert.deepEqual(ran.files, []);
+    assert.equal(existsSync(ran.cwd), false);
+    await fake('claude', `console.log(JSON.stringify({ is_error: true, result: ${JSON.stringify(text)} }));`);
+    assert.equal((await queryClaudeQuota()).ok, false);
+
+    // Answers only in the protocol's order, among notifications, and starts a program of its own that
+    // would outlive it.
+    await fake('codex', `
+const child = require('node:child_process').spawn('sleep', ['60'], { stdio: 'inherit' });
+const seen = [];
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line); seen.push(m.method); log({ child: child.pid, seen });
+  const reply = (x) => process.stdout.write(JSON.stringify(x) + '\\n');
+  if (m.method === 'initialize') { reply({ method: 'some/notification', params: {} }); reply({ id: m.id, result: { userAgent: 'x' } }); }
+  if (m.method === 'account/rateLimits/read') reply({ id: m.id, result: { rateLimits: { primary: { usedPercent: 9, windowDurationMins: 300, resetsAt: 1798160000 }, secondary: { usedPercent: 4, windowDurationMins: 10080, resetsAt: 1798560000 } } } });
+}).on('close', () => process.exit(0));`);
+    const codex = await queryCodexQuota();
+    assert.deepEqual([codex.ok, codex.parsed.five_hour_limit.used_percent, codex.parsed.weekly_limit.used_percent], [true, 9, 4]);
+    ran = await log();
+    assert.deepEqual([ran.args, ran.files, ran.seen], [['app-server'], [], ['initialize', 'initialized', 'account/rateLimits/read']]);
+    assert.equal(existsSync(ran.cwd), false);
+    assert.ok(await gone(ran.pid) && await gone(ran.child), 'nothing it started survives');
+
+    // Never answers: stopped at the timeout.
+    await fake('codex', 'log(); setInterval(() => {}, 1000);');
+    assert.equal((await queryCodexQuota({ timeoutMs: 300 })).ok, false);
+    ran = await log();
+    assert.ok(await gone(ran.pid));
+    assert.equal(existsSync(ran.cwd), false);
+    await fake('codex', 'process.exit(1);');
+    assert.equal((await queryCodexQuota()).ok, false);
+  } finally {
+    process.env.PATH = path;
+    if (config === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = config;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the poll and Check now query directly and update every open room; never with AGENT_ROOM_METER', async () => {
+  const usage = await import('../src/usage.mjs');
+  const { createMonitor } = await import('../src/monitor.mjs');
+  const { offlinePath } = await import('./helpers/run-tests.mjs');
+  const catalog = { status: () => ({ loaded: true, checked: 'x', models: [], error: null }), refresh: async () => {} };
+  const make = (value, { providers = ['claude', 'codex'], meter = null } = {}) => {
+    const queried = [], events = [];
+    const m = createMonitor({ hubOf: (c) => c.hub, toScreen: (c, e) => { if (e.type === 'quota') events.push([c.cwd, e.gauges]); },
+      currentSettings: () => ({ agents: [], worker: { provider: 'claude', model: '' } }), claudeModels: [], codexModels: Object.assign(() => [], catalog), agyModels: catalog,
+      modelAlignment: () => 'as saved', readDefaults: () => null, sessionView: () => ({ agents: [], worker: {} }), folderOf: () => null });
+    const hub = { rooms: new Map(), quotaCache: { value }, quotaCacheTimer: {}, monitorTimers: [] };
+    const read = (p, entry) => async () => { queried.push(p); return entry(Date.now()); };
+    const readers = { claude: read('claude', claudeEntry), codex: read('codex', codexEntry), agy: read('agy', () => ({ ok: false })) };
+    const roomUsage = { ...usage, METER_URL: meter, checkLogin: async () => ({ state: 'ok' }), fetchQuota: async () => hub.quotaCache.value,
+      refreshQuotaCache: (cache) => usage.refreshQuotaCache(cache, [async () => ({ ok: false }), async () => ({ ok: false }), async () => ({ ok: false })]),
+      queryProviderQuota: (p, cache) => usage.queryProviderQuota(p, cache, readers) };
+    for (const cwd of ['/a', '/b']) {
+      hub.rooms.set(cwd, { cwd, hub, usage: roomUsage, room: { agents: providers.map((provider) => ({ name: provider, provider })) }, worker: { name: 'W', provider: providers[0] },
+        screen: { clients: new Set(), transcript: [] }, programs: { running: new Set() }, findLeftovers: async () => [], recordedPids: () => [], state: {}, sessions: new Map() });
+    }
+    const ctx = hub.rooms.get('/a');
+    m.watchMonitor(ctx);
+    return { m, hub, ctx, queried, events };
+  };
+  const path = process.env.PATH;
+  process.env.PATH = offlinePath();
+  try {
+    const now = Date.now();
+    // Only the stale provider, then nothing while fresh.
+    const poll = make({ claude: claudeEntry(now - 2 * HOUR), codex: codexEntry(now) });
+    await poll.hub.refreshQuotaCache();
+    assert.deepEqual(poll.queried, ['claude']);
+    assert.deepEqual([...new Set(poll.events.map(([cwd]) => cwd))], ['/a', '/b']);
+    await poll.hub.refreshQuotaCache();
+    assert.deepEqual(poll.queried, ['claude']);
+
+    // Only providers a loaded room uses.
+    const claudeOnly = make(null, { providers: ['claude'] });
+    await claudeOnly.hub.refreshQuotaCache();
+    assert.deepEqual(claudeOnly.queried, ['claude']);
+
+    // Check now: all of them, however fresh, even in the delay after a failure; startup checks: none.
+    const check = make({ claude: claudeEntry(now), codex: codexEntry(now) }, { providers: ['claude'] });
+    check.hub.quotaCache.queryFailed = { codex: now };
+    await check.m.checkProviderHealth(check.ctx);
+    assert.deepEqual(check.queried, []);
+    await check.m.checkProviderHealth(check.ctx, { diagnostics: true });
+    assert.deepEqual(check.queried.sort(), ['agy', 'claude', 'codex']);
+    assert.ok(check.events.some(([cwd]) => cwd === '/b'));
+
+    const metered = make(null, { meter: 'http://127.0.0.1:1' });
+    await metered.hub.refreshQuotaCache();
+    await metered.m.checkProviderHealth(metered.ctx, { diagnostics: true });
+    await metered.m.queryQuotas(metered.hub, ['claude', 'codex']);
+    assert.deepEqual(metered.queried, []);
+  } finally { process.env.PATH = path; }
+});
+
+// A monitor over one room, with this usage module and no timers of its own unless a test asks.
+async function agyMonitor(usage, hub) {
+  const { createMonitor } = await import('../src/monitor.mjs');
+  const catalog = { status: () => ({ loaded: true, checked: 'x', models: [], error: null }), refresh: async () => {} };
+  const m = createMonitor({ hubOf: (c) => c.hub, toScreen: () => {}, currentSettings: () => ({ agents: [], worker: { provider: 'agy', model: '' } }),
+    claudeModels: [], codexModels: Object.assign(() => [], catalog), agyModels: catalog, modelAlignment: () => 'as saved', readDefaults: () => null,
+    sessionView: () => ({ agents: [], worker: {} }), folderOf: () => null });
+  const ctx = { cwd: '/a', hub, usage, room: { agents: [{ name: 'A', provider: 'agy' }] }, worker: { name: 'W', provider: 'agy' },
+    screen: { clients: new Set(), transcript: [] }, programs: { running: new Set() }, findLeftovers: async () => [], recordedPids: () => [], state: {}, sessions: new Map() };
+  hub.rooms = new Map([['/a', ctx]]);
+  m.watchMonitor(ctx);
+  return { m, ctx };
+}
+
+test('a poll, a turn end and Check now that overlap launch one Agy query', async () => {
+  const usage = await import('../src/usage.mjs');
+  const { offlinePath } = await import('./helpers/run-tests.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'agy-shared-')), path = process.env.PATH, log = join(dir, 'log'), go = join(dir, 'go');
+  // Its /usage answers only once the test says so, so that all three triggers overlap.
+  await writeFile(join(dir, 'agy'), `#!/bin/sh
+[ "$1" = "-p" ] || exit 0
+echo "$*" >> '${log}'
+while [ ! -e '${go}' ]; do sleep 0.02; done
+echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini","buckets":[{"id":"gemini-5h","remaining_fraction":0.8}]}]}}}'
+`);
+  await chmod(join(dir, 'agy'), 0o755);
+  process.env.PATH = `${dir}:${offlinePath()}`;
+  try {
+    const hub = { quotaCache: { value: null }, quotaCacheTimer: {}, monitorTimers: [] };
+    const { m, ctx } = await agyMonitor({ ...usage, METER_URL: null, checkLogin: async () => ({ state: 'ok' }), fetchQuota: async () => hub.quotaCache.value }, hub);
+    const agent = m.monitorAgentTurns({ name: 'A', provider: 'agy', turn: async () => 'done' }, 'session', new Map(), ctx);
+    const poll = hub.refreshQuotaCache();
+    await agent.turn('x');
+    const check = m.checkProviderHealth(ctx, { diagnostics: true });
+    await new Promise((r) => setTimeout(r, 100));
+    await writeFile(go, '');
+    await Promise.all([poll, check]);
+    assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['-p /usage --output-format json']);
+    assert.equal(hub.quotaCache.value.antigravity.parsed.groups.gemini.windows['5h'].used_percent, 20);
+    // Once it has answered, the next trigger asks again.
+    await usage.refreshProviderQuota('agy', null, hub.quotaCache);
+    assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 2);
+  } finally {
+    process.env.PATH = path;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the poll queries Agy again 2 minutes after a failure', async (t) => {
+  const usage = await import('../src/usage.mjs');
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+  const hub = { quotaCache: { value: null }, monitorTimers: [] };
+  let calls = 0;
+  const idle = async () => { do await new Promise((r) => setImmediate(r)); while (hub.quotaCache.running); };
+  await agyMonitor({ ...usage, METER_URL: null, checkLogin: async () => ({ state: 'ok' }), fetchQuota: async () => hub.quotaCache.value,
+    refreshQuotaCache: (cache) => usage.refreshQuotaCache(cache, [async () => ({ ok: false }), async () => ({ ok: false }), async () => { calls++; return { ok: false }; }]) }, hub);
+  await idle();
+  assert.equal(calls, 1);
+  assert.equal(hub.quotaCache.queryFailed.antigravity, Date.now());
+  t.mock.timers.tick(119_999); await idle();
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1); await idle();
+  assert.equal(calls, 2);
 });

@@ -1196,6 +1196,7 @@ function makeQuotaGuardHarness({
   agents = [{ name: 'A', provider: 'claude' }, { name: 'B', provider: 'codex' }],
   disabledAgents = [],
   holdLanePlace = false,
+  queryQuotas = null,
   mergeReadiness = async () => ({ show: true, canMerge: false, catchUp: true, targetBranch: 'main', branchHead: '1111111111111111111111111111111111111111', behind: 1 }),
 } = {}) {
   const notes = [];
@@ -1246,6 +1247,7 @@ function makeQuotaGuardHarness({
     log: () => {},
     saveSettings: () => {},
     refreshQuota: async (_h, q) => { refreshQuotaCalls.push(q); },
+    queryQuotas,
     readSchedule: () => ({ quotaFloor: currentFloor, tasks: [] }),
     defaultInstructions,
     defaultFormattedTurn: async () => ({ text: '', problems: [], retried: false }),
@@ -1440,6 +1442,61 @@ test('workshop quota guard: stale reading pauses cycle 2 and catch-up with its s
   assert.equal(h2.catchUpCalls.length, 0);
   assert.equal(run2.status, 'paused');
   assert.match(run2.reason, /^quota guard: \w+ quota reading is stale \(\d+m old, updated .+\); catch up and merge from the Worker tab$/);
+});
+
+test('workshop quota guard: stale readings are refreshed together once, then auto dev continues, pauses or stays stopped', async () => {
+  const ageMs = 20 * 60_000;
+  const stale = quotaReading({ ageMs }), fresh = quotaReading();
+  const setup = (quota, onQuery) => {
+    const queries = [];
+    const h = makeQuotaGuardHarness({ quota, quotaFloor: 50, holdLanePlace: true,
+      queryQuotas: async (_ctx, providers) => { queries.push(providers); await onQuery?.(h); } });
+    const run = { status: 'running', cycle: 1, limit: 5, reason: null, waiting: false };
+    h.handle.autoDev = run;
+    h.handle.state.transcript.push({ speaker: 'Summary', outcome: 'agreed', text: '**Agreed**\n- next\n\n**Next step**\n- Send to the Worker: "Refreshed task"\n\nOutcome: SEND' });
+    const tasks = () => h.workshop.workerLane(h.handle, '2026-12-13-guard').tasks.length;
+    return { h, run, queries, tasks, decide: () => h.workshop.decide(h.handle, run, 'agreed') };
+  };
+
+  // Both providers are stale: one refresh for the two of them, and the cycle goes on.
+  const both = setup(stale, (h) => h.setQuota(fresh));
+  await both.decide();
+  assert.deepEqual(both.queries, [['codex', 'claude']]);
+  assert.deepEqual([both.run.status, both.tasks()], ['running', 1]);
+
+  // Only the stale one is refreshed; the floor still applies to the new reading.
+  const one = setup({ ...fresh, claude: stale.claude }, (h) => h.setQuota(quotaReading({ claude: { used5h: 68, usedWeek: 10 } })));
+  await one.decide();
+  assert.deepEqual(one.queries, [['claude']]);
+  assert.match(one.run.reason, /^quota guard: claude 5h has 32% remaining/);
+  assert.equal(one.tasks(), 0);
+
+  // The refresh fails: the old reading stays and auto dev pauses, without trying again.
+  const failed = setup(stale);
+  await failed.decide();
+  assert.equal(failed.queries.length, 1);
+  assert.equal(failed.run.status, 'paused');
+  assert.match(failed.run.reason, /quota reading is stale/);
+  assert.equal(failed.tasks(), 0);
+
+  // Fresh readings, even below the floor, and an HTTP meter: no refresh.
+  const low = setup(quotaReading({ claude: { used5h: 68, usedWeek: 10 } }));
+  await low.decide();
+  assert.deepEqual([low.queries, low.run.status], [[], 'paused']);
+  const metered = setup(stale);
+  metered.h.handle.usage.METER_URL = 'http://127.0.0.1:1';
+  await metered.decide();
+  assert.deepEqual([metered.queries, metered.run.status], [[], 'paused']);
+
+  // Stopped, or the room closed, while waiting: nothing more happens, whatever the answer.
+  for (const stop of [(h) => { h.handle.autoDev.status = 'paused'; h.handle.autoDev.reason = 'you wrote'; }, (h) => { h.handle.stopped = true; }]) {
+    for (const answer of [fresh, stale]) {
+      let before;
+      const stopped = setup(stale, (h) => { h.setQuota(answer); stop(h); before = { ...h.handle.autoDev }; });
+      await stopped.decide();
+      assert.deepEqual([{ ...stopped.run }, stopped.tasks(), stopped.h.notes.length], [before, 0, 0]);
+    }
+  }
 });
 
 test('waitingState: finished is derived from agreed FINISH summary and durable merge facts, and cleared by new activity', () => {
