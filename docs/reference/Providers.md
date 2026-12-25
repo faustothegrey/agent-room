@@ -37,7 +37,7 @@ This file covers choosing providers and models, usage and quota gauges, provider
     - on the 2-minute poll, after the disk read, when a provider used by an open room has no valid reading, or one over 1 hour old or from before a reset of one of its windows;
     - when auto dev's quota check finds a reading it can't use (see [Auto dev quota guard](Worker.md#auto-dev-quota-guard));
     - on **Check now**, for all providers.
-  - The last two also refresh Agy, through its usual command. Triggers that coincide share one query per provider, and each answer updates the gauges in every open room at once. A failed query keeps the last valid reading and its time; the poll then waits 10 minutes before querying that provider again (auto dev and **Check now** don't wait).
+  - The last two also refresh Agy, through its usual command. Triggers that coincide share one query per provider, and each answer updates the gauges in every open room at once. Agy's 2-minute poll and turn-end reads join a query already running too. A failed query keeps the last valid reading and its time; the poll then waits 10 minutes before querying Claude or Codex again (auto dev and **Check now** don't wait, and Agy is still polled every 2 minutes).
   - The quota guard rejects a provider's reading when it is over 15 minutes old or a quota window has reset since the reading, waiting for a reading taken after that reset.
   - Set `AGENT_ROOM_METER` to use that HTTP meter's `/usage` instead; no direct queries run then. The room still works when readings are unavailable.
 - **Per-prompt usage line:** each discussion agent and worker prompt starts with its own cumulative reported session usage and cached provider quota (including reading age; missing values are reported as unavailable).

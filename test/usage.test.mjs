@@ -670,3 +670,68 @@ test('the poll and Check now query directly and update every open room; never wi
     assert.deepEqual(metered.queried, []);
   } finally { process.env.PATH = path; }
 });
+
+// A monitor over one room, with this usage module and no timers of its own unless a test asks.
+async function agyMonitor(usage, hub) {
+  const { createMonitor } = await import('../src/monitor.mjs');
+  const catalog = { status: () => ({ loaded: true, checked: 'x', models: [], error: null }), refresh: async () => {} };
+  const m = createMonitor({ hubOf: (c) => c.hub, toScreen: () => {}, currentSettings: () => ({ agents: [], worker: { provider: 'agy', model: '' } }),
+    claudeModels: [], codexModels: Object.assign(() => [], catalog), agyModels: catalog, modelAlignment: () => 'as saved', readDefaults: () => null,
+    sessionView: () => ({ agents: [], worker: {} }), folderOf: () => null });
+  const ctx = { cwd: '/a', hub, usage, room: { agents: [{ name: 'A', provider: 'agy' }] }, worker: { name: 'W', provider: 'agy' },
+    screen: { clients: new Set(), transcript: [] }, programs: { running: new Set() }, findLeftovers: async () => [], recordedPids: () => [], state: {}, sessions: new Map() };
+  hub.rooms = new Map([['/a', ctx]]);
+  m.watchMonitor(ctx);
+  return { m, ctx };
+}
+
+test('a poll, a turn end and Check now that overlap launch one Agy query', async () => {
+  const usage = await import('../src/usage.mjs');
+  const { offlinePath } = await import('./helpers/run-tests.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'agy-shared-')), path = process.env.PATH, log = join(dir, 'log'), go = join(dir, 'go');
+  // Its /usage answers only once the test says so, so that all three triggers overlap.
+  await writeFile(join(dir, 'agy'), `#!/bin/sh
+[ "$1" = "-p" ] || exit 0
+echo "$*" >> '${log}'
+while [ ! -e '${go}' ]; do sleep 0.02; done
+echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini","buckets":[{"id":"gemini-5h","remaining_fraction":0.8}]}]}}}'
+`);
+  await chmod(join(dir, 'agy'), 0o755);
+  process.env.PATH = `${dir}:${offlinePath()}`;
+  try {
+    const hub = { quotaCache: { value: null }, quotaCacheTimer: {}, monitorTimers: [] };
+    const { m, ctx } = await agyMonitor({ ...usage, METER_URL: null, checkLogin: async () => ({ state: 'ok' }), fetchQuota: async () => hub.quotaCache.value }, hub);
+    const agent = m.monitorAgentTurns({ name: 'A', provider: 'agy', turn: async () => 'done' }, 'session', new Map(), ctx);
+    const poll = hub.refreshQuotaCache();
+    await agent.turn('x');
+    const check = m.checkProviderHealth(ctx, { diagnostics: true });
+    await new Promise((r) => setTimeout(r, 100));
+    await writeFile(go, '');
+    await Promise.all([poll, check]);
+    assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['-p /usage --output-format json']);
+    assert.equal(hub.quotaCache.value.antigravity.parsed.groups.gemini.windows['5h'].used_percent, 20);
+    // Once it has answered, the next trigger asks again.
+    await usage.refreshProviderQuota('agy', null, hub.quotaCache);
+    assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 2);
+  } finally {
+    process.env.PATH = path;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the poll queries Agy again 2 minutes after a failure', async (t) => {
+  const usage = await import('../src/usage.mjs');
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.parse('2026-12-25T12:00:00Z') });
+  const hub = { quotaCache: { value: null }, monitorTimers: [] };
+  let calls = 0;
+  const idle = async () => { do await new Promise((r) => setImmediate(r)); while (hub.quotaCache.running); };
+  await agyMonitor({ ...usage, METER_URL: null, checkLogin: async () => ({ state: 'ok' }), fetchQuota: async () => hub.quotaCache.value,
+    refreshQuotaCache: (cache) => usage.refreshQuotaCache(cache, [async () => ({ ok: false }), async () => ({ ok: false }), async () => { calls++; return { ok: false }; }]) }, hub);
+  await idle();
+  assert.equal(calls, 1);
+  assert.equal(hub.quotaCache.queryFailed.antigravity, Date.now());
+  t.mock.timers.tick(119_999); await idle();
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1); await idle();
+  assert.equal(calls, 2);
+});

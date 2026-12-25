@@ -356,17 +356,19 @@ export async function refreshQuotaCache(cache = quotaCache, readers = [readClaud
   if (cache.running) return;
   cache.running = true;
   try {
-    await Promise.all(['claude', 'codex', 'antigravity'].map((key, i) => [key, readers[i]]).map(async ([key, read]) => {
-      storeQuota(cache, key, await read());
-    }));
+    const [claude, codex, agy] = readers;
+    await Promise.all([
+      ...[['claude', claude], ['codex', codex]].map(async ([key, read]) => storeQuota(cache, key, await read())),
+      queryProviderQuota('agy', cache, { agy }), // Every poll, also after a failure.
+    ]);
   } finally { cache.running = false; }
 }
 // After one turn of `provider`: its entry alone, from the turn's own reading for Claude (or
-// ~/.claude.json without one), the rollouts for Codex, `agy -p /usage` for agy.
+// ~/.claude.json without one), the rollouts for Codex, the shared `agy -p /usage` query for agy.
 export async function refreshProviderQuota(provider, reading, cache = quotaCache, readers = { claude: readClaudeQuota, codex: readCodexQuota, agy: readAgyQuota }) {
-  const key = provider === 'agy' ? 'antigravity' : provider;
   if (!readers[provider]) return;
-  storeQuota(cache, key, provider === 'claude' && reading ? claudeStreamQuota(reading) : await readers[provider]());
+  if (provider === 'agy') return queryProviderQuota(provider, cache, readers);
+  storeQuota(cache, provider, provider === 'claude' && reading ? claudeStreamQuota(reading) : await readers[provider]());
 }
 // The override keeps the old HTTP behavior; internal reads return the background snapshot immediately.
 export async function fetchQuota(url = METER_URL, timeoutMs = 1500) {
