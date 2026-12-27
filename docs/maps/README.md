@@ -29,6 +29,7 @@ flowchart LR
 - [RoomWiring](RoomWiring.md) — joins reloadable domains, routes slash commands and HTTP requests, combines attention items, and publishes assembled room state.
 - [Conversation](Conversation.md) — runs multi-agent discussion rounds and summary or closing-statement agreement using the prompt catalog and layered rulebooks.
 - [Providers](Providers.md) — runs provider CLIs, owns model catalogs, records live programs, tracks token and quota usage, and runs health checks.
+- [Settings](Settings.md) — validates agent and worker choices, determines where changes apply, and reads and writes shared defaults.
 - [Boards](Boards.md) — owns board-kind policy per room type, board folders, lifecycle, session capture/restore, conversions, rollbacks and research lap stats.
 - [Checkpoints](Checkpoints.md) — stores and lists local board checkpoints, closed markers and merged-work records from plain room roots.
 - [Worker](Worker.md) — owns per-board worker queues, auto dev cycles, waiting state, Git worktrees, branch diagrams and lane merge/discard actions.

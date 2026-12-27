@@ -1,0 +1,25 @@
+# Settings
+
+**Promise:** Validate agent and worker choices, determine where changes apply, and read and write shared defaults.
+
+```mermaid
+flowchart LR
+  Specs["Specs<br/>Parse & format agent/worker specs"]
+  Validator["Validator<br/>Check providers, names & models"]
+  Planner["Planner<br/>Scope rules for unstarted vs started boards"]
+  DefaultsStore["DefaultsStore<br/>Atomic read & write of defaults.json"]
+
+  Specs -->|feeds specs to| Planner
+  Validator -->|checks choices for| Planner
+  Validator -->|checks loaded file for| DefaultsStore
+```
+
+## Source files
+
+- `src/settings.mjs` — spec parsing and formatting, settings validation, pure scope planning (`planSettings`) and atomic reading/writing of `~/.config/agent-room/defaults.json`.
+
+## What remains hard to draw
+
+- `src/settings.mjs` is stateless and holds nothing in `ctx`; [RoomWiring](RoomWiring.md) gathers live room state, reloads the room and writes defaults only after validation and loading succeed.
+
+Use the links below to navigate: [Top map](README.md) · [RoomWiring](RoomWiring.md) · Details in [docs/architecture.md](../architecture.md).

@@ -31,4 +31,4 @@ flowchart LR
 - Boards and Worker share one `ctx` whose owner changes on board switch (see [board switch contract](../architecture.md#board-switch)).
 - `load` adopts room-wide Maps (`closing`, `rollbacks`, `work`) by reference so in-flight contexts survive Reload.
 
-Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Worker](Worker.md) · [Schedule](Schedule.md) · [Queue](Queue.md) · [Providers](Providers.md) · Details in [docs/architecture.md](../architecture.md).
+Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Worker](Worker.md) · [Schedule](Schedule.md) · [Queue](Queue.md) · [Providers](Providers.md) · [Settings](Settings.md) · Details in [docs/architecture.md](../architecture.md).

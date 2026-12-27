@@ -26,8 +26,11 @@ const boardsModule = await import(`./boards.mjs${new URL(import.meta.url).search
 const monitorModule = await import(`./monitor.mjs${new URL(import.meta.url).search}`);
 const schedulerModule = await import(`./scheduler.mjs${new URL(import.meta.url).search}`);
 const queueModule = await import(`./queue.mjs${new URL(import.meta.url).search}`);
+const settingsModule = await import(`./settings.mjs${new URL(import.meta.url).search}`);
 const { detectBoardLanguage } = await import(`./screen-events.mjs${new URL(import.meta.url).search}`);
 const { SCHEDULE_TIME_RE } = schedulerModule;
+export const { defaultsFile, validateSettings, readDefaults } = settingsModule;
+const { parseSpec, specFor, writeDefaults, planSettings } = settingsModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
 const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, workerGitFacts, checkMergeTreeClean, baseKey, pad, clock, real, normalizeTestEvidence } = laneModule;
@@ -93,35 +96,6 @@ Refresh the browser after /reload to see page changes.`;
 // How long one worker instruction may run before it is stopped (a room turn gets 5 minutes).
 const WORKER_TIMEOUT_MS = 30 * 60 * 1000;
 
-// Shared defaults are read only at startup; explicit CLI choices take precedence.
-export const defaultsFile = () => join(homedir(), '.config', 'agent-room', 'defaults.json');
-const parseSpec = (spec, worker = false) => {
-  const [provider, name = worker ? 'Worker' : provider[0].toUpperCase() + provider.slice(1), model = ''] = spec.trim().split(':');
-  return { provider, name, model };
-};
-const specFor = ({ provider, name, model }) => `${provider}:${name}:${model}`;
-export function validateSettings(value) {
-  if (!value || !Array.isArray(value.agents) || !value.agents.length || value.agents.length > 8)
-    throw new Error('Choose between 1 and 8 discussion agents.');
-  const names = new Set();
-  const agent = (a, isWorker = false) => {
-    const allowed = isWorker ? ['claude', 'codex', 'agy', 'hermes'] : ['claude', 'codex', 'agy'];
-    if (!a || !allowed.includes(a.provider)) throw new Error(isWorker ? 'Choose Claude, Codex, Agy or Hermes.' : 'Choose Claude, Codex or Agy.');
-    if (typeof a.name !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(a.name)) throw new Error('Names must use letters, numbers, underscores or hyphens.');
-    if (names.has(a.name.toLowerCase())) throw new Error('Each agent and the worker need a different name.');
-    names.add(a.name.toLowerCase());
-    if (typeof a.model !== 'string' || !/^[A-Za-z0-9._/[\]()-]*$/.test(a.model) || a.model.length > 150) throw new Error('Invalid model ID.');
-    return { provider: a.provider, name: a.name, model: a.model };
-  };
-  return { agents: value.agents.map((a) => agent(a, false)), worker: agent(value.worker, true) };
-}
-export function readDefaults(file = defaultsFile()) {
-  try { return validateSettings(JSON.parse(readFileSync(file, 'utf8'))); }
-  catch (err) {
-    if (err.code !== 'ENOENT') console.error(`Could not read agent defaults (${file}): ${err.message}. Using CLI defaults.`);
-    return null;
-  }
-}
 function currentSettings(ctx) {
   return { agents: ctx.agentSpecs.split(',').map((s) => parseSpec(s)), worker: parseSpec(ctx.workerSpec, true) };
 }
@@ -133,10 +107,7 @@ let agyModelsWarmed = false;
 export async function saveDefaultSettings(ctx, value, file = defaultsFile()) {
   const settings = validateSettings(value);
   if (!settingsStarted(ctx)) return saveSettings(ctx, settings, file);
-  mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(settings, null, 2) + '\n', { mode: 0o600 });
-  renameSync(temp, file);
+  writeDefaults(settings, file);
   const launch = roomDefaults(ctx);
   launch.agents = settings.agents.map(specFor).join(',');
   launch.worker = specFor(settings.worker);
@@ -146,51 +117,36 @@ export async function saveDefaultSettings(ctx, value, file = defaultsFile()) {
 // Work in another open discussion must not change this discussion's settings boundary.
 const settingsStarted = (ctx) => !!ctx.agentsStarted || !!ctx.logPath || !!ctx.state.transcript.length;
 export async function saveSettings(ctx, value, file = defaultsFile()) {
-  const applied = !settingsStarted(ctx);
-  const scope = value?.scope;
   const current = ctx.agentSpecs ? currentSettings(ctx) : { agents: value.agents, worker: parseSpec(ctx.workerSpec, true) };
   const launch = roomDefaults(ctx, current);
   const defaults = readDefaults(file) ?? { agents: launch.agents.split(',').map((s) => parseSpec(s)), worker: parseSpec(launch.worker, true) };
-  // Once work has started, the worker tab validates against the running agents, not future defaults.
-  const settings = validateSettings(!applied && scope === 'work' ? { ...value, agents: current.agents } : value);
-  const worker = !applied && scope === 'talk' ? current.worker : settings.worker;
-  if (!applied && ctx.room.agents.some((a) => a.name.toLowerCase() === worker.name.toLowerCase()))
-    throw new Error('The worker needs a different name from the running discussion agents.');
-  // Discussion changes still save as defaults. A started discussion's worker changes do not.
-  const saved = validateSettings({ agents: scope === 'work' ? defaults.agents : settings.agents,
-    worker: applied && scope !== 'talk' ? worker : defaults.worker });
-  const next = { ...ctx, agentSpecs: settings.agents.map(specFor).join(','), workerSpec: specFor(worker),
-    sessions: new Map(), state: { ...ctx.state, seen: new Map(ctx.state.seen) } };
-  const workerChanged = next.workerSpec !== ctx.workerSpec;
-  const previous = parseSpec(ctx.workerSpec, true);
-  const freshWorker = previous.provider !== worker.provider || previous.name !== worker.name;
-  if (!applied) {
-    next.sessions = new Map(ctx.sessions);
-    if (freshWorker) next.sessions.set(`worker:${worker.name}`, {});
-  }
-  // The two launch defaults must also form a valid room when a panel updates one of them.
-  validateSettings({ agents: (scope !== 'work' ? settings.agents : launch.agents.split(',').map((s) => parseSpec(s))),
-    worker: applied && scope !== 'talk' ? worker : parseSpec(launch.worker, true) });
+  const plan = planSettings({
+    value,
+    started: settingsStarted(ctx),
+    current,
+    runningAgentNames: ctx.room?.agents?.map((a) => a.name) ?? [],
+    launch,
+    defaults,
+    previousWorkerSpec: ctx.workerSpec,
+  });
+  const next = { ...ctx, agentSpecs: plan.agentSpecs, workerSpec: plan.workerSpec,
+    sessions: plan.applied ? new Map() : new Map(ctx.sessions),
+    state: { ...ctx.state, seen: new Map(ctx.state.seen) } };
+  if (!plan.applied && plan.freshWorker) next.sessions.set(`worker:${plan.worker.name}`, {});
   // Build first so validation/loading errors cannot replace defaults or the running room.
   const loaded = await load(next, new URL(import.meta.url).search);
-  if (applied || JSON.stringify(saved) !== JSON.stringify(defaults)) {
-    mkdirSync(dirname(file), { recursive: true });
-    const temp = `${file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(saved, null, 2) + '\n', { mode: 0o600 });
-    renameSync(temp, file);
-  }
-  if (scope !== 'work') launch.agents = settings.agents.map(specFor).join(',');
-  if (applied && scope !== 'talk') launch.worker = specFor(worker);
-  if (applied) {
+  if (plan.writeFile) writeDefaults(plan.saved, file);
+  Object.assign(launch, plan.launchUpdates);
+  if (plan.applied) {
     Object.assign(ctx, loaded, { agentSpecs: next.agentSpecs, workerSpec: next.workerSpec, sessions: next.sessions, state: next.state });
     wire(ctx);
-  } else if (workerChanged) {
+  } else if (plan.workerChanged) {
     ctx.worker = loaded.worker;
     ctx.makeWorker = loaded.makeWorker;
     ctx.closingStatement = loaded.closingStatement;
     ctx.workerSpec = next.workerSpec;
-    ctx.sessions.set(`worker:${worker.name}`, next.sessions.get(`worker:${worker.name}`));
-    if (freshWorker) {
+    ctx.sessions.set(`worker:${plan.worker.name}`, next.sessions.get(`worker:${plan.worker.name}`));
+    if (plan.freshWorker) {
       ctx.workerBriefed = null;
       ctx.workerTree = null;
       ctx.workerLabel = null;
@@ -199,7 +155,7 @@ export async function saveSettings(ctx, value, file = defaultsFile()) {
     saveCheckpoint(ctx);
   }
   showHeader(ctx);
-  return { applied, workerApplied: true, settings: saved };
+  return { applied: plan.applied, workerApplied: true, settings: plan.saved };
 }
 
 // Imports fresh copies of the modules and the rulebook layers and builds a room on ctx.state, and the worker. Returns
