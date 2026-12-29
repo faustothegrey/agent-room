@@ -141,10 +141,12 @@ export const WORKER_NO_SPRINT = `No sprint is active now: {dir} is no longer the
 export function workerLocation(own, place, ctx, NOTES) {
   if (own.tree === place.cwd) return '';
   const moved = own.tree ? fill(WORKER_MOVED, { old: own.tree, cwd: place.cwd, branch: place.branch }) + ' ' : '';
-  return moved + fill(WORKER_LOCATION, { cwd: place.cwd, branch: place.branch, root: ctx.cwd, notes: `${place.path}/${NOTES}` }) + '\n\n';
+  const template = place.repo ? WORKER_LOCATION_REPO : WORKER_LOCATION;
+  return moved + fill(template, { cwd: place.cwd, branch: place.branch, root: ctx.cwd, repo: place.top, notes: `${place.path}/${NOTES}` }) + '\n\n';
 }
 export const WORKER_MOVED = `Your worktree has changed: until now you worked in {old}; from now on you work in {cwd}, on the branch {branch}. Leave {old} alone from now on: it is another lane's.`;
 export const WORKER_LOCATION = `Your working directory is {cwd}, your own Git worktree of the project, on the branch {branch}. Make your changes there, never in the room's root, {root}: that is the User's working copy (only the sprint folder there is yours for notes, and {root}/discussions/queue/ for new queued board files). Commit every completed task on {branch}, labelled as each instruction says, and give the commit ID in your reply; the User reviews and merges it into main. Your scratch notes go in {notes}/<task>/, one folder per task: Git ignores them, never commit them, and delete them only when the User says "stage accepted". Plans and notes for the User's review still go in the sprint's folder; queued boards go as new Markdown files in {root}/discussions/queue/ (never in your worktree or committed on {branch}).`;
+export const WORKER_LOCATION_REPO = `Your working directory is {cwd}, your own Git worktree of the repository, on the branch {branch}. Make your changes there, never in the repository, {repo}: that is the User's working copy. The room's root is {root}: only the sprint folder there is yours for notes, and {root}/discussions/queue/ for new queued board files. Commit every completed task on {branch}, labelled as each instruction says, and give the commit ID in your reply; the User reviews and merges it into main. Your scratch notes go in {notes}/<task>/, one folder per task: Git ignores them, never commit them, and delete them only when the User says "stage accepted". Plans and notes for the User's review still go in the sprint's folder; queued boards go as new Markdown files in {root}/discussions/queue/ (never in your worktree or committed on {branch}).`;
 
 // Its origin's label for the commit, once per worker session (again if it changes).
 export function workerCommit(own, label, place) {

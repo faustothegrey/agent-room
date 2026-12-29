@@ -13,6 +13,22 @@ const { createBoardClose } = await import(`./board-close.mjs${version}`);
 const { createBoardContinuedFrom } = await import(`./board-continued-from.mjs${version}`);
 const { detectBoardLanguage, detectMessageLanguage } = await import(`./screen-events.mjs${version}`);
 
+// Room file (room.md) constants and front-matter field reader, shared with lanes.mjs (via versioned import).
+export const ROOM_FILE = 'room.md';
+// One field of room.md's front matter as text (matching outer quotes removed), or null. With
+// nextLine, an empty value is read from the next line (such as an indented `type:` value), as
+// readRoomType always did.
+export function readRoomField(dir, key, { nextLine = false } = {}) {
+  if (!dir) return null;
+  let text;
+  try { text = readFileSync(join(dir, ROOM_FILE), 'utf8'); } catch { return null; }
+  const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (!fm) return null;
+  const match = new RegExp(`^${key}:${nextLine ? '\\s*' : '[ \\t]*'}(.+?)\\s*$`, 'm').exec(fm[1]);
+  if (!match) return null;
+  return match[1].replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
 // Boards' own room-wide state, shared by every context open in the folder (by reference, so it
 // survives Reload): the boards closing (Close waiting or writing), rollbacks requested, each board's
 // worker task records (Work in flight), and the count of contexts opened beside. `seed` adopts a
@@ -155,7 +171,6 @@ function listedBoards(ctx) {
   }
   return rows;
 }
-const ROOM_FILE = 'room.md';
 const APP_ROOM_TEMPLATE = `---
 type: app
 ---
@@ -178,19 +193,6 @@ Describe the folder structure of this room (for example where source documents, 
 `;
 const hasRoomFile = (dir) => !!dir && existsSync(join(dir, ROOM_FILE));
 const hasBoardDirs = (dir) => !!dir && (isDirectoryPath(join(dir, 'discussions')) || isDirectoryPath(join(dir, BRAINSTORMS)));
-// One field of room.md's front matter as text (matching outer quotes removed), or null. With
-// nextLine, an empty value is read from the next line (such as an indented `type:` value), as
-// readRoomType always did.
-function readRoomField(dir, key, { nextLine = false } = {}) {
-  if (!dir) return null;
-  let text;
-  try { text = readFileSync(join(dir, ROOM_FILE), 'utf8'); } catch { return null; }
-  const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-  if (!fm) return null;
-  const match = new RegExp(`^${key}:${nextLine ? '\\s*' : '[ \\t]*'}(.+?)\\s*$`, 'm').exec(fm[1]);
-  if (!match) return null;
-  return match[1].replace(/^(['"])(.*)\1$/, '$2').trim();
-}
 const readRoomType = (dir) => normalizeRoomType(readRoomField(dir, 'type', { nextLine: true }));
 // The command that starts the room's local app, shown in Preview for the User to copy (never run).
 const readPreviewCommand = (dir) => readRoomField(dir, 'previewCommand') || null;

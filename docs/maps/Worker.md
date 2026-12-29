@@ -25,7 +25,7 @@ flowchart LR
 ## Source files
 
 - `src/workshop.mjs` — per-lane worker queues, worktree task execution, auto dev cycle, waiting/attention rules, stop/retry controls and Workshop ports.
-- `src/lanes.mjs` — Git worktree primitives, worker report checks, merge/discard/catch-up workflows (`LaneActions`) and worker Git facts.
+- `src/lanes.mjs` — Git worktree primitives (including optional `repo` resolution from `room.md` via `boards.mjs`'s `readRoomField`), worker report checks, merge/discard/catch-up workflows (`LaneActions`) and worker Git facts.
 - `src/lane-diagram.mjs` — Mermaid `gitGraph` branch-diagram rendering for worker lanes.
 
 ## What remains hard to draw

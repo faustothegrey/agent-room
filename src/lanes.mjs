@@ -1,9 +1,9 @@
 // Git primitives, worker worktree lifecycle, report checks, and merge/discard/catch-up workflows. Loaded with the room's Reload version.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const runGit = (dir, args, maxBuffer = 1 << 22) => new Promise((done) => {
   execFile('git', ['-C', dir, ...args], { maxBuffer }, (error, stdout, stderr) => done({ error, stdout, stderr }));
@@ -38,8 +38,10 @@ const SERVER_SOURCE = dirname(fileURLToPath(import.meta.url));
 export const restartOnlyChanges = (top, files, serverSource = SERVER_SOURCE) =>
   files.map((f) => join(top, f)).filter((p) => dirname(p) === serverSource && RESTART_ONLY.includes(basename(p))).map((p) => basename(p));
 
-// ── Branch diagram for the Worker tab (loaded with Reload version) ──
-const laneDiagramModule = await import(`./lane-diagram.mjs${new URL(import.meta.url).search}`);
+// ── Branch diagram for the Worker tab & room.md reader (loaded with Reload version) ──
+const version = new URL(import.meta.url).search;
+const laneDiagramModule = await import(`./lane-diagram.mjs${version}`);
+const { readRoomField } = await import(`./boards.mjs${version}`);
 export const BRANCH_DIAGRAM_LIMIT = laneDiagramModule.BRANCH_DIAGRAM_LIMIT;
 export const { branchDiagram } = laneDiagramModule.createLaneDiagram({ git, gitOk, plural });
 
@@ -73,24 +75,91 @@ export const real = (p) => (existsSync(p) ? realpathSync(p) : p);
 
 // A discussion's folder name as the end of a branch name (worker/<name>), or null if Git refuses it.
 const branchSafe = (name) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !name.includes('..') && !/(\.lock|\.)$/.test(name);
+function findDirectGitSubfolders(root) {
+  let entries;
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return []; }
+  const found = [];
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
+    const full = join(root, e.name);
+    let isDir = e.isDirectory();
+    if (!isDir && e.isSymbolicLink()) {
+      try {
+        const target = realpathSync(full);
+        const rel = relative(root, target);
+        isDir = statSync(target).isDirectory() && rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+      } catch { isDir = false; }
+    }
+    if (isDir && existsSync(join(full, '.git'))) found.push(e.name);
+  }
+  return found.sort();
+}
+
 // Where the room's worker works for `lane` (a discussion's folder name; null: a brainstorm, or no
-// discussion yet): { root, top, path, cwd, branch, lane } (cwd: the room's subfolder inside the
-// worktree, when the room isn't the repository's top), or { disabled: why }.
-// A room's repository, once found usable, stays so: its top folder is asked once (lanes ask often).
+// discussion yet): { root, top, repo?, path, cwd, branch, lane } (cwd: the worktree top when `repo`
+// is set in room.md, else the room's subfolder inside the worktree), or { disabled: why }.
+// Read `repo` before checking `usableTops` and key the cache by the resolved repository so adding,
+// changing or removing `repo` takes effect at the next instruction without a restart.
 const usableTops = new Map();
 export async function workerPlace(roomRoot, lane = null) {
   const root = real(roomRoot);
-  let top = usableTops.get(root);
-  if (!top) {
-    try { top = await git(root, 'rev-parse', '--show-toplevel'); } catch { return { disabled: NO_GIT }; }
-    if (!(await gitOk(top, 'rev-parse', '--verify', '-q', 'HEAD^{commit}'))) return { disabled: `${NO_GIT} This one has no commit yet.` };
-    const [own, common] = await Promise.all([git(top, 'rev-parse', '--absolute-git-dir'), git(top, 'rev-parse', '--path-format=absolute', '--git-common-dir')]);
-    if (real(own) !== real(common)) return { disabled: `${top} is itself a linked Git worktree (such as a worker's): open the room in the main checkout instead.` };
-    usableTops.set(root, top);
+  const rawRepo = readRoomField(root, 'repo');
+  let top;
+  if (rawRepo !== null) {
+    if (!rawRepo) return { disabled: 'Worker disabled: room.md has an empty repo field.' };
+    if (isAbsolute(rawRepo)) return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which must be a relative path inside the room.` };
+    const candidate = resolve(root, rawRepo);
+    if (!existsSync(candidate)) return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", but that folder does not exist.` };
+    let isDir = false;
+    try { isDir = statSync(candidate).isDirectory(); } catch {}
+    if (!isDir) return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which is not a folder.` };
+    const repoReal = realpathSync(candidate);
+    const rel = relative(root, repoReal);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which resolves outside the room.` };
+    }
+    top = usableTops.get(repoReal);
+    if (!top) {
+      let foundTop;
+      try { foundTop = real(await git(repoReal, 'rev-parse', '--show-toplevel')); }
+      catch { return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which is not a Git repository.` }; }
+      if (foundTop !== repoReal) {
+        return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which is not the top folder of its own Git repository.` };
+      }
+      if (!(await gitOk(foundTop, 'rev-parse', '--verify', '-q', 'HEAD^{commit}'))) {
+        return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which has no commit yet.` };
+      }
+      const [own, common] = await Promise.all([git(foundTop, 'rev-parse', '--absolute-git-dir'), git(foundTop, 'rev-parse', '--path-format=absolute', '--git-common-dir')]);
+      if (real(own) !== real(common)) {
+        return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which is itself a linked Git worktree: point repo at the main checkout instead.` };
+      }
+      top = foundTop;
+      usableTops.set(repoReal, top);
+    }
+  } else {
+    top = usableTops.get(root);
+    if (!top) {
+      try { top = real(await git(root, 'rev-parse', '--show-toplevel')); }
+      catch {
+        const subs = findDirectGitSubfolders(root);
+        if (subs.length === 1) {
+          return { disabled: `${NO_GIT} Found a Git repository in subfolder ${subs[0]}: add \`repo: ${subs[0]}\` to room.md front matter.` };
+        }
+        if (subs.length > 1) {
+          return { disabled: `${NO_GIT} Found Git repositories in subfolders ${subs.join(', ')}: add \`repo: <folder>\` (for example \`repo: ${subs[0]}\`) to room.md front matter.` };
+        }
+        return { disabled: NO_GIT };
+      }
+      if (!(await gitOk(top, 'rev-parse', '--verify', '-q', 'HEAD^{commit}'))) return { disabled: `${NO_GIT} This one has no commit yet.` };
+      const [own, common] = await Promise.all([git(top, 'rev-parse', '--absolute-git-dir'), git(top, 'rev-parse', '--path-format=absolute', '--git-common-dir')]);
+      if (real(own) !== real(common)) return { disabled: `${top} is itself a linked Git worktree (such as a worker's): open the room in the main checkout instead.` };
+      usableTops.set(root, top);
+    }
   }
   if (lane && !branchSafe(lane)) return { disabled: `The sprint's folder name "${lane}" can't be a Git branch name (worker/${lane}), so its worker has no worktree. Rename the folder (letters, digits, ".", "_" and "-").` };
   const path = lane ? join(dirname(top), `${basename(top)}.workers`, lane) : join(dirname(top), `${basename(top)}.worker`);
-  return { root, top, path, cwd: join(path, relative(top, root)), branch: lane ? `worker/${lane}` : WORKER_BRANCH, lane };
+  const cwd = rawRepo !== null ? path : join(path, relative(top, root));
+  return { root, top, ...(rawRepo !== null && { repo: rawRepo }), path, cwd, branch: lane ? `worker/${lane}` : WORKER_BRANCH, lane };
 }
 // The lane of a task: its discussion's when it was queued, else worker/main.
 export const lanePlace = async (ctx, lane) => sharedWorktree(ctx, await workerPlace(ctx.cwd, lane ?? null));
@@ -179,7 +248,8 @@ export async function appendExclude(place, entry) {
 // worker's code and tests run without installing again. The link is ignored locally, so it never
 // dirties the worktree; the worktree and its room are on one filesystem, so the link is valid.
 export async function linkDeps(place) {
-  const source = [join(place.root, 'node_modules'), join(place.top, 'node_modules')].find((p) => existsSync(p));
+  const candidates = place.repo ? [join(place.top, 'node_modules')] : [join(place.root, 'node_modules'), join(place.top, 'node_modules')];
+  const source = candidates.find((p) => existsSync(p));
   if (!source) return;                    // nothing installed to link
   const target = join(place.path, 'node_modules');
   try { if (lstatSync(target).isSymbolicLink()) return; } catch {} // already linked
@@ -211,7 +281,9 @@ export function parsePorcelainConflicts(raw) {
 // the commit it's based on, and uncommitted changes (the room's outside discussions/, the worktree's).
 export async function worktreeStatus(place) {
   const head = await git(place.top, 'rev-parse', 'HEAD');
-  const roomDirty = (await git(place.root, 'status', '--porcelain', '--', '.', ':(exclude)discussions', ':(exclude).agent-room')) !== '';
+  const roomDirty = place.repo
+    ? (await git(place.top, 'status', '--porcelain')) !== ''
+    : (await git(place.root, 'status', '--porcelain', '--', '.', ':(exclude)discussions', ':(exclude).agent-room')) !== '';
   const exists = existsSync(place.path) && (await worktrees(place.top)).some((w) => w.path === real(place.path) && w.branch === place.branch);
   if (!exists) return { exists, head, roomDirty };
   const count = async (range) => Number(await git(place.top, 'rev-list', '--count', range));
@@ -1002,7 +1074,9 @@ async function mergeReadiness(ctx, place) {
     worktreeDirty = (await git(place.path, 'status', '--porcelain')) !== '';
   }
   const roomOp = worktreeOperation(roomGitDir);
-  const roomTrackedDirty = (await git(place.root, 'status', '--porcelain', '--untracked-files=no', '--', '.', ':(exclude)discussions', ':(exclude).agent-room')) !== '';
+  const roomTrackedDirty = place.repo
+    ? (await git(place.top, 'status', '--porcelain', '--untracked-files=no')) !== ''
+    : (await git(place.root, 'status', '--porcelain', '--untracked-files=no', '--', '.', ':(exclude)discussions', ':(exclude).agent-room')) !== '';
   const behind = Number(await git(place.top, 'rev-list', '--count', `${branchHead}..${roomHead}`));
 
   // Order of checks: active tasks / worktree state / room state first.
@@ -1015,7 +1089,7 @@ async function mergeReadiness(ctx, place) {
   if (worktreeDirty) return block('The worker\'s worktree has uncommitted edits.');
   if (!targetBranch) return block('The room\'s checkout is on a detached HEAD.');
   if (roomOp) return block(`The room's checkout is mid-${roomOp}.`);
-  if (roomTrackedDirty) return block('The room\'s checkout has tracked edits outside discussions/.');
+  if (roomTrackedDirty) return block(place.repo ? 'The repository has tracked edits.' : 'The room\'s checkout has tracked edits outside discussions/.');
 
   // Target branch has moved: offer Catch up with <branch> instead of merging.
   if (behind > 0) {

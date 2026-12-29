@@ -93,7 +93,7 @@ Shown only when discarding would lose commits not in the room's current branch, 
 
 ## The worker's worktrees
 
-The worker never edits the room's own files. It works in a per-sprint Git worktree: `<repo>.workers/<folder-name>/` on branch `worker/<folder-name>` (tasks sent before a sprint's first message use `<repo>.worker/` on `worker/main`). Notes still go in the room's sprint folder.
+The worker never edits the room's own files. It works in a per-sprint Git worktree: `<repo>.workers/<folder-name>/` on branch `worker/<folder-name>` (tasks sent before a sprint's first message use `<repo>.worker/` on `worker/main`). Notes still go in the room's sprint folder. When `room.md` sets `repo: <relative-path>` to a nested Git repository inside the room, worktrees still go beside that repository (`<repo>.workers/<folder-name>/` and `<repo>.worker/`), the worker's working directory is the top of its worktree (linking only that repository's `node_modules`), and discussions, brainstorms, notes, and the queue stay in the room's root. Adding, changing, or removing `repo` takes effect at the next instruction without a restart — change `repo` only when no worker branch has pending work.
 
 ### Queues, creation and legacy `worker/main` guard
 
