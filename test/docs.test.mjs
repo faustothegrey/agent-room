@@ -1983,3 +1983,135 @@ test('hiding and reopening Document mid-chart render without an edit: older rend
     }
   }
 });
+
+test('Show changes toggle: off by default, omitted at 0 changes, toggles body.show-changes, keeps state across in-place saves and Mark reviewed', async () => {
+  const dir = fixture();
+  const screen = { clients: new Set(), transcript: [] };
+  const notesPath = join(dir, 'plan.md');
+  const v1 = [
+    '# Plan',
+    '',
+    'Keep ~~written strike~~ and old **bold** and old [link](https://example.com) here.',
+    '',
+    '1. First item',
+    '2. Removed item',
+    '3. Third item',
+  ].join('\n');
+  writeFileSync(notesPath, v1);
+
+  const s = await serve(dir, screen);
+  try {
+    // 0 changes: no toggle button in review bar, body has no show-changes.
+    const html0 = await (await s.get('/plan.md')).text();
+    assert.doesNotMatch(html0, /id="toggle-changes"/);
+
+    // Edit document: remove words next to bold/link and remove a numbered list item.
+    const v2 = [
+      '# Plan',
+      '',
+      'Keep ~~written strike~~ and **bold** and [link](https://example.com) here.',
+      '',
+      '1. First item',
+      '2. Third item',
+    ].join('\n');
+    writeFileSync(notesPath, v2);
+
+    const html1 = await (await s.get('/plan.md')).text();
+    // Toggle appears between change count and Mark reviewed, with aria-pressed="false".
+    assert.match(html1, /<span class="review-status">[^<]*2 changes<\/span><button type="button" id="toggle-changes" aria-pressed="false">Show changes<\/button><button type="button" id="mark-reviewed">/);
+    // No stray separator spaces outside <del class="diff-del">.
+    assert.match(html1, /<strong><del class="diff-del">old<\/del>bold<\/strong>/);
+    assert.match(html1, /<a href="https:\/\/example\.com"><del class="diff-del">old<\/del>link<\/a>/);
+    // Document-authored ~~written strike~~ is plain <del>, not .diff-del.
+    assert.match(html1, /<del>written strike<\/del>/);
+    // CSS hides change marks unless body.show-changes is set, and keeps .diff-ins un-underlined.
+    assert.match(html1, /body:not\(\.show-changes\) \.diff-del,\s*body:not\(\.show-changes\) \.diff-del-block,\s*body:not\(\.show-changes\) \.diff-chart-badge,\s*body:not\(\.show-changes\) #removed-list \{ display: none; \}/);
+    assert.match(html1, /\.diff-ins \{ text-decoration: none; \}/);
+
+    // Standalone view (outside room): no in-room, no show-changes.
+    const soloDom = new JSDOM(html1, {
+      url: `${s.base}/plan.md`,
+      runScripts: 'dangerously',
+      beforeParse(win) {
+        win.setInterval = () => 1;
+        win.scrollTo = () => {};
+        win.fetch = () => new Promise(() => {});
+      },
+    });
+    try {
+      assert.equal(soloDom.window.document.body.classList.contains('in-room'), false);
+      assert.equal(soloDom.window.document.body.classList.contains('show-changes'), false);
+    } finally {
+      soloDom.window.close();
+    }
+
+    // Embedded in room: default off, toggle on/off, survives in-place save and Mark reviewed.
+    let pollFn = null;
+    const dom = new JSDOM(html1, {
+      url: `${s.base}/plan.md`,
+      runScripts: 'dangerously',
+      beforeParse(win) {
+        Object.defineProperty(win, 'parent', { value: { postMessage() {} } });
+        win.setInterval = (fn) => { pollFn = fn; return 1; };
+        win.scrollTo = () => {};
+        win.fetch = (u, opts) => fetch(new URL(String(u), `${s.base}/plan.md`), opts);
+      },
+    });
+    try {
+      const d = dom.window.document;
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.equal(d.body.classList.contains('in-room'), true);
+      assert.equal(d.body.classList.contains('show-changes'), false);
+      const toggle1 = d.getElementById('toggle-changes');
+      assert.ok(toggle1);
+      assert.equal(toggle1.getAttribute('aria-pressed'), 'false');
+
+      // Toggle on.
+      toggle1.click();
+      assert.equal(d.body.classList.contains('show-changes'), true);
+      assert.equal(toggle1.getAttribute('aria-pressed'), 'true');
+
+      // Toggle off, then back on.
+      toggle1.click();
+      assert.equal(d.body.classList.contains('show-changes'), false);
+      assert.equal(toggle1.getAttribute('aria-pressed'), 'false');
+      toggle1.click();
+      assert.equal(d.body.classList.contains('show-changes'), true);
+      assert.equal(toggle1.getAttribute('aria-pressed'), 'true');
+
+      // In-place update from an agent save: review bar innerHTML is replaced, state is restored.
+      const v3 = v2 + '\n\nAdded paragraph.\n';
+      writeFileSync(notesPath, v3);
+      await pollFn();
+      await new Promise((r) => setTimeout(r, 40));
+      const toggle2 = d.getElementById('toggle-changes');
+      assert.ok(toggle2);
+      assert.notEqual(toggle2, toggle1);
+      assert.equal(d.body.classList.contains('show-changes'), true);
+      assert.equal(toggle2.getAttribute('aria-pressed'), 'true');
+      assert.match(d.querySelector('#review-bar .review-status').textContent, /3 changes/);
+
+      // Mark reviewed with no newer save -> 0 changes, toggle hidden, show-changes stays on.
+      d.getElementById('mark-reviewed').click();
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(d.getElementById('toggle-changes'), null);
+      assert.equal(d.body.classList.contains('show-changes'), true);
+      assert.match(d.querySelector('#review-bar .review-status').textContent, /0 changes since you reviewed/);
+
+      // Another agent save lands -> toggle reappears with aria-pressed="true".
+      writeFileSync(notesPath, v3 + '\nAnother edit.\n');
+      await pollFn();
+      await new Promise((r) => setTimeout(r, 40));
+      const toggle3 = d.getElementById('toggle-changes');
+      assert.ok(toggle3);
+      assert.equal(d.body.classList.contains('show-changes'), true);
+      assert.equal(toggle3.getAttribute('aria-pressed'), 'true');
+    } finally {
+      dom.window.close();
+    }
+  } finally {
+    s.close();
+    rmSync(reviewedDir(dir), { recursive: true, force: true });
+  }
+});

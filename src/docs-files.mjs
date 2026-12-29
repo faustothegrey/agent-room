@@ -383,12 +383,12 @@ function diffHtmlWords(oldHtml, newHtml) {
   let out = '', wi = 0;
   for (const piece of pieces) {
     if (piece.kind !== 'word') { out += piece.html; continue; }
-    if (deletedBefore[wi].length) out += `<del class="diff-del">${esc(deletedBefore[wi].join(' '))}</del> `;
+    if (deletedBefore[wi].length) out += `<del class="diff-del">${esc(deletedBefore[wi].join(' '))}</del>`;
     out += inserted[wi] ? `<ins class="diff-ins">${piece.html}</ins>` : piece.html;
     wi++;
   }
   if (deletedBefore[newWords.length].length) {
-    out += `${newWords.length ? ' ' : ''}<del class="diff-del">${esc(deletedBefore[newWords.length].join(' '))}</del>`;
+    out += `<del class="diff-del${newWords.length ? ' diff-del-tail' : ''}">${esc(deletedBefore[newWords.length].join(' '))}</del>`;
   }
   return out.replace(/<\/ins>(\s+)<ins class="diff-ins">/g, '$1');
 }
@@ -706,10 +706,13 @@ function reviewBarHtml(meta) {
     : (meta.changeCount === 0
       ? '0 changes since you reviewed'
       : `${meta.changeCount} ${meta.changeCount === 1 ? 'change' : 'changes'} since you reviewed`);
+  const toggle = meta.changeCount > 0
+    ? '<button type="button" id="toggle-changes" aria-pressed="false">Show changes</button>'
+    : '';
   const removed = meta.removed?.length
     ? `<div id="removed-list"><strong>Removed since review:</strong> ${meta.removed.map(esc).join(' · ')}</div>`
     : '';
-  return `<div id="review-bar" role="region" aria-label="Review status"><span class="review-status">${esc(status)}</span><button type="button" id="mark-reviewed"${meta.reviewed && meta.changeCount === 0 ? ' disabled' : ''}>Mark reviewed</button>${removed}</div>`;
+  return `<div id="review-bar" role="region" aria-label="Review status"><span class="review-status">${esc(status)}</span>${toggle}<button type="button" id="mark-reviewed"${meta.reviewed && meta.changeCount === 0 ? ' disabled' : ''}>Mark reviewed</button>${removed}</div>`;
 }
 
 // The page polls the file's mtime and updates its content in place when an agent changes it.
@@ -729,27 +732,35 @@ table { border-collapse: collapse; } th, td { border: 1px solid #8886; padding: 
 .sheet th { font-weight: 400; opacity: .6; background: #8881; } .sheet td.num { text-align: right; }
 .sheet td.formula { color: #7aa7ff; }
 .sheet td { cursor: pointer; } .sheet td:hover { background: #2f6fde1f; }
-.sheet td.hl { outline: 2px solid #e07a10; outline-offset: -2px; background: #e07a1026; }
-.sheet td.diff-changed { background: #a6e3a128; outline: 1px solid #a6e3a199; outline-offset: -1px; }
+body.show-changes .sheet td.diff-changed { background: #a6e3a128; outline: 1px solid #a6e3a199; outline-offset: -1px; }
+body.show-changes .sheet td.hl, .sheet td.hl { outline: 2px solid #e07a10; outline-offset: -2px; background: #e07a1026; }
 .mermaid-box { margin: 1rem 0; overflow-x: auto; } .mermaid-box svg { max-width: 100%; height: auto; }
-.mermaid-box.diff-changed { border: 1px solid #a6e3a199; border-radius: 6px; padding: .4rem; background: #a6e3a10d; }
+body.show-changes .mermaid-box.diff-changed { border: 1px solid #a6e3a199; border-radius: 6px; padding: .4rem; background: #a6e3a10d; }
 .mermaid-box g.node { cursor: pointer; }
 .mermaid-box g.node:hover :is(rect, polygon, path, circle, ellipse) { stroke: #2f6fde !important; stroke-width: 2.5px !important; }
-.mermaid-box g.node.diff-changed :is(rect, polygon, path, circle, ellipse) { stroke: #a6e3a1 !important; stroke-width: 3px !important; }
-.mermaid-box g.node.hl :is(rect, polygon, path, circle, ellipse) { stroke: #e07a10 !important; stroke-width: 3.5px !important; }
+body.show-changes .mermaid-box g.node.diff-changed :is(rect, polygon, path, circle, ellipse) { stroke: #a6e3a1 !important; stroke-width: 3px !important; }
+body.show-changes .mermaid-box g.node.hl :is(rect, polygon, path, circle, ellipse), .mermaid-box g.node.hl :is(rect, polygon, path, circle, ellipse) { stroke: #e07a10 !important; stroke-width: 3.5px !important; }
 .mermaid-error { color: #c33; white-space: pre-wrap; font: 13px ui-monospace, Menlo, monospace; }
 .vl-box { margin: 1rem 0; width: 100%; overflow-x: auto; } .vl-box .vega-embed { width: 100%; }
-.vl-box.diff-changed { border: 1px solid #a6e3a199; border-radius: 6px; padding: .4rem; background: #a6e3a10d; }
+body.show-changes .vl-box.diff-changed { border: 1px solid #a6e3a199; border-radius: 6px; padding: .4rem; background: #a6e3a10d; }
 .diff-chart-badge { font: 12px/1.3 system-ui, sans-serif; color: #a6e3a1; margin-bottom: .3rem; }
 .vl-box .hl { stroke: #e07a10 !important; stroke-width: 3px !important; }
-.diff-ins { text-decoration: none; background: #a6e3a12e; border-bottom: 1px solid #a6e3a188; border-radius: 2px; }
-.diff-ins-block { background: #a6e3a11a; border-left: 3px solid #a6e3a199; padding-left: .5rem; }
-.diff-del { text-decoration: line-through; color: #f38ba8; background: #f38ba81f; border-radius: 2px; user-select: none; -webkit-user-select: none; }
+.diff-ins { text-decoration: none; }
+body.show-changes .diff-ins { background: #a6e3a12e; border-bottom: 1px solid #a6e3a188; border-radius: 2px; }
+body.show-changes .diff-ins-block { background: #a6e3a11a; border-left: 3px solid #a6e3a199; padding-left: .5rem; }
+.diff-del { text-decoration: line-through; color: #f38ba8; background: #f38ba81f; border-radius: 2px; margin-right: .28em; user-select: none; -webkit-user-select: none; }
+.diff-del.diff-del-tail { margin-left: .28em; margin-right: 0; }
 .diff-del-block { text-decoration: line-through; opacity: .7; color: #f38ba8; background: #f38ba814; border-left: 3px solid #f38ba888; padding-left: .5rem; user-select: none; -webkit-user-select: none; }
+body:not(.show-changes) .diff-del,
+body:not(.show-changes) .diff-del-block,
+body:not(.show-changes) .diff-chart-badge,
+body:not(.show-changes) #removed-list { display: none; }
 #review-bar { display: none; align-items: center; flex-wrap: wrap; gap: .5rem; margin: 0 0 .75rem; padding: .4rem .65rem; border-radius: 8px; background: #1e2430; border: 1px solid #8885; font: 12px/1.4 system-ui, sans-serif; }
 body.in-room #review-bar { display: flex; }
 #review-bar .review-status { flex: 1 1 auto; color: #cdd6f4; }
 #review-bar button { font: inherit; border: 1px solid #2f6fde; background: #2f6fde22; color: #89b4fa; border-radius: 5px; padding: 2px 10px; cursor: pointer; }
+#review-bar #toggle-changes[aria-pressed="false"] { border-color: #8886; background: transparent; color: #cdd6f4; }
+#review-bar #toggle-changes[aria-pressed="true"] { border-color: #a6e3a1; background: #a6e3a126; color: #a6e3a1; }
 #review-bar button:disabled { opacity: .45; cursor: default; }
 #review-notice { width: 100%; color: #f6c177; }
 #removed-list { width: 100%; padding-top: .25rem; border-top: 1px solid #8883; color: #f38ba8; }
@@ -938,7 +949,12 @@ if (parent !== window) {
   drawFigures();
 }
 let shownHash = ${JSON.stringify(docHash)};
-let last = shownHash, updating = false;
+let last = shownHash, updating = false, showChanges = false;
+function syncShowChanges() {
+  document.body.classList.toggle('show-changes', showChanges);
+  const toggle = document.getElementById('toggle-changes');
+  if (toggle) toggle.setAttribute('aria-pressed', String(showChanges));
+}
 async function refreshDoc(preserveNotice = null) {
   const res = await fetch(location.href, { cache: 'no-store' });
   if (!res.ok) return false;
@@ -965,6 +981,7 @@ async function refreshDoc(preserveNotice = null) {
       curBar.append(note);
     }
   }
+  syncShowChanges();
   window.scrollTo(sx, sy);
   drawFigures();
   return nextHash || true;
@@ -990,6 +1007,12 @@ async function pollMtime() {
 }
 pollMtime();
 setInterval(pollMtime, 2000);
+document.addEventListener('click', (e) => {
+  const toggle = e.target && e.target.closest && e.target.closest('#toggle-changes');
+  if (!toggle) return;
+  showChanges = !showChanges;
+  syncShowChanges();
+});
 document.addEventListener('click', async (e) => {
   const btn = e.target && e.target.closest && e.target.closest('#mark-reviewed');
   if (!btn || btn.disabled || !${JSON.stringify(watch)} || !shownHash) return;
