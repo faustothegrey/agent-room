@@ -17,14 +17,16 @@ const { detectBoardLanguage, detectMessageLanguage } = await import(`./screen-ev
 export const ROOM_FILE = 'room.md';
 // One field of room.md's front matter as text (matching outer quotes removed), or null. With
 // nextLine, an empty value is read from the next line (such as an indented `type:` value), as
-// readRoomType always did.
-export function readRoomField(dir, key, { nextLine = false } = {}) {
+// readRoomType always did. With allowEmpty, a present key with an empty value returns '' rather
+// than null so callers can distinguish an omitted field from an explicit empty one.
+export function readRoomField(dir, key, { nextLine = false, allowEmpty = false } = {}) {
   if (!dir) return null;
   let text;
   try { text = readFileSync(join(dir, ROOM_FILE), 'utf8'); } catch { return null; }
   const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (!fm) return null;
-  const match = new RegExp(`^${key}:${nextLine ? '\\s*' : '[ \\t]*'}(.+?)\\s*$`, 'm').exec(fm[1]);
+  const pattern = allowEmpty ? `^${key}:[ \\t]*([^\\r\\n]*?)[ \\t]*\\r?$` : `^${key}:${nextLine ? '\\s*' : '[ \\t]*'}(.+?)\\s*$`;
+  const match = new RegExp(pattern, 'm').exec(fm[1]);
   if (!match) return null;
   return match[1].replace(/^(['"])(.*)\1$/, '$2').trim();
 }

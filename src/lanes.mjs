@@ -103,7 +103,7 @@ function findDirectGitSubfolders(root) {
 const usableTops = new Map();
 export async function workerPlace(roomRoot, lane = null) {
   const root = real(roomRoot);
-  const rawRepo = readRoomField(root, 'repo');
+  const rawRepo = readRoomField(root, 'repo', { allowEmpty: true });
   let top;
   if (rawRepo !== null) {
     if (!rawRepo) return { disabled: 'Worker disabled: room.md has an empty repo field.' };
@@ -118,7 +118,7 @@ export async function workerPlace(roomRoot, lane = null) {
     if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
       return { disabled: `Worker disabled: room.md sets repo: "${rawRepo}", which resolves outside the room.` };
     }
-    top = usableTops.get(repoReal);
+    top = usableTops.get(repoReal) === repoReal ? repoReal : null;
     if (!top) {
       let foundTop;
       try { foundTop = real(await git(repoReal, 'rev-parse', '--show-toplevel')); }

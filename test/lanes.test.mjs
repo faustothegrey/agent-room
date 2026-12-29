@@ -911,6 +911,27 @@ test('room.md repo: invalid values never fall back, live add/change/remove witho
     assert.match(p.disabled, new RegExp(val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.match(p.disabled, pattern);
   }
+  // Present empty repo: (bare, spaces, or empty quotes) in a Git room must disable worker, never inherit.
+  for (const line of ['repo:', 'repo:   ', 'repo: ""']) {
+    writeFileSync(join(gitRoom, 'room.md'), `---\n${line}\ntype: app\n---\n`);
+    const p = await workerPlace(gitRoom, '2026-12-29-x');
+    assert.ok(p.disabled, `expected disabled for "${line}"`);
+    assert.match(p.disabled, /empty repo/i);
+  }
+  // Warm-cache regression: implicit discovery of room/child inside an enclosing Git checkout must not
+  // bypass explicit repo: child validation when room/room.md sets it afterwards.
+  const enclosing = join(base, 'enclosing-repo');
+  initRepo(enclosing);
+  const nestedRoom = join(enclosing, 'room');
+  const nestedChild = join(nestedRoom, 'child');
+  mkdirSync(nestedChild, { recursive: true });
+  const warmImplicit = await workerPlace(nestedChild);
+  assert.equal(warmImplicit.top, realpathSync(enclosing));
+  writeFileSync(join(nestedRoom, 'room.md'), '---\ntype: app\nrepo: child\n---\n');
+  const afterWarmCache = await workerPlace(nestedRoom);
+  assert.ok(afterWarmCache.disabled, 'explicit repo: child must not reuse enclosing repo from warm cache');
+  assert.match(afterWarmCache.disabled, /child/);
+  assert.match(afterWarmCache.disabled, /not the top folder/);
   // Removing repo from gitRoom falls back to gitRoom itself immediately.
   writeFileSync(join(gitRoom, 'room.md'), '---\ntype: app\n---\n');
   assert.equal((await workerPlace(gitRoom)).top, realpathSync(gitRoom));

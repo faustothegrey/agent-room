@@ -33,6 +33,7 @@ test('prompt builders fill the displayed templates and retain their wording', ()
   add('noDiscussion', i.workerBrief(null, { briefed: '/old' }, place), i.WORKER_NO_SPRINT, { dir: '/old' }, '\n\n');
   const location = { cwd: '/tree', branch: 'worker/x', root: '/root', notes: '/tree/.worker-notes' };
   add('location', i.workerLocation({}, place, { cwd: '/root' }, '.worker-notes'), i.WORKER_LOCATION, location, '\n\n');
+  add('locationRepo', i.workerLocation({}, { ...place, repo: 'app', top: '/root/app' }, { cwd: '/root' }, '.worker-notes'), i.WORKER_LOCATION_REPO, { ...location, repo: '/root/app' }, '\n\n');
   add('moved', i.workerLocation({ tree: '/old' }, place, { cwd: '/root' }, '.worker-notes'), `${i.WORKER_MOVED} ${i.WORKER_LOCATION}`, { ...location, old: '/old' }, '\n\n');
   add('commit', i.workerCommit({}, 'x', place), i.WORKER_COMMIT, { label: 'x', branch: 'worker/x' }, '\n\n');
   add('workbench', i.workerWorkbench(true), i.WORKER_WORKBENCH, {}, '\n\n');
