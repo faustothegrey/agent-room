@@ -855,35 +855,42 @@ export function serverEndWarning(hub) {
     '\nRunning workers may be stopped at once, leaving partial changes. Continue?';
 }
 
-// Open room in folder…: the folder's room on this server, or (once the page has asked the User) a
-// new room there, using saved defaults (or this room's agents if none are saved).
-// The first request ({}) runs the chooser and creates nothing. It resolves to { cancelled: true };
-// { url, folder, existing: true, open } when the folder (by its real path) has a room, `open` when a
-// page shows it already; or { confirm: true, token, folder } when it has none. The second request
-// ({ token }, or { token, cancel: true }) creates the room for that folder, or drops it: a token
-// works once and names only a folder this room's chooser returned, so a page can't name a folder.
+// Open room in folder…: the folder's room on this server, a folder holding room.md (opened directly
+// as existing without modifying room.md), an old room holding discussions/ or brainstorms/ without
+// room.md (asks whether to add room.md or open without it), or a new room (asks to create, always
+// writing room.md), using saved defaults (or this room's agents if none are saved).
+// A confirmation token works once and names only a folder this room's chooser returned.
 export async function newRoom(ctx, body = {}, choose = chooseFolder) {
   assertRoomCreation(ctx.hub);
   const tokens = ctx.roomTokens ??= new Map();
   if (body?.token !== undefined) {
-    const folder = typeof body.token === 'string' ? tokens.get(body.token) : undefined;
-    if (!folder) throw Object.assign(new Error('this folder choice has expired or was already used: choose the folder again.'), { status: 400 });
+    const entry = typeof body.token === 'string' ? tokens.get(body.token) : undefined;
+    if (!entry) throw Object.assign(new Error('this folder choice has expired or was already used: choose the folder again.'), { status: 400 });
     tokens.delete(body.token);
     if (body.cancel) return { cancelled: true };
-    return openRoom(ctx, folder, { dataAnalysis: body.dataAnalysis === true });
+    const writeType = entry.oldRoom
+      ? (body.addRoomFile === true ? 'app' : null)
+      : (body.dataAnalysis === true ? 'data-analysis' : 'app');
+    return openRoom(ctx, entry.folder, { writeType, existingRoom: entry.oldRoom });
   }
   const folder = await choose();
   if (!folder) return { cancelled: true };
   if (!ctx.hub?.addRoom) throw new Error('this room can\'t open another one.');
   const had = ctx.hub.rooms.get(realpathSync(folder));
   if (had) return { url: roomPath(had) + '__room', folder: had.cwd, existing: true, open: had.screen?.clients.size > 0 };
+  if (hasRoomFile(folder)) return openRoom(ctx, folder, { writeType: null, existingRoom: true });
+  const oldRoom = hasBoardDirs(folder);
   const token = randomBytes(16).toString('hex');
-  tokens.set(token, folder);
-  return { confirm: true, token, folder };
+  tokens.set(token, { folder, oldRoom });
+  return oldRoom ? { confirm: true, oldRoom: true, token, folder } : { confirm: true, token, folder };
 }
 
-async function openRoom(ctx, folder, { dataAnalysis = false } = {}) {
-  if (dataAnalysis) writeDataAnalysisRoomFile(folder);
+async function openRoom(ctx, folder, { writeType = null, existingRoom = false } = {}) {
+  let appearedExisting = false;
+  if (writeType) {
+    const { created } = writeRoomFile(folder, writeType);
+    if (!created) appearedExisting = true;
+  }
   const defaults = readDefaults();
   const { ctx: room, existing } = await ctx.hub.addRoom(folder, {
     agents: defaults ? defaults.agents.map(specFor).join(',') : ctx.agentSpecs,
@@ -891,9 +898,10 @@ async function openRoom(ctx, folder, { dataAnalysis = false } = {}) {
   const url = roomPath(room) + '__room';
   // Added meanwhile (another page's Create room): that room, as the first request would have said.
   if (existing) return { url, folder: room.cwd, existing: true, open: room.screen?.clients.size > 0 };
-  log(ctx, `_(opened a new room in ${room.cwd})_\n\n`);
-  out(ctx, `New room in ${room.cwd}: ${url}`);
-  return { url, folder: room.cwd };
+  const isExisting = existingRoom || appearedExisting;
+  log(ctx, isExisting ? `_(opened the room in ${room.cwd})_\n\n` : `_(opened a new room in ${room.cwd})_\n\n`);
+  out(ctx, isExisting ? `Opened room in ${room.cwd}: ${url}` : `New room in ${room.cwd}: ${url}`);
+  return isExisting ? { url, folder: room.cwd, existing: true, open: room.screen?.clients.size > 0 } : { url, folder: room.cwd };
 }
 
 function replicaOff(ctx) {
@@ -1902,7 +1910,7 @@ const boards = boardsModule.createBoards({
   }, pageOf,
   modelLabel, currentSettings, saveClosed,
 });
-export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeDataAnalysisRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
+export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
 const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.

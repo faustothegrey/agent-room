@@ -3178,6 +3178,132 @@ test('Open room in folder… opens an existing room, says when it is open elsewh
   assert.deepEqual(added, [fresh]);
 });
 
+test('Open room in folder… recognises room.md, handles old rooms without it, writes room.md on create, and handles races and write errors', async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { newRoom, ROOM_FILE, readRoomType } = await import('../src/ui.mjs');
+  const makeHub = () => {
+    const added = [];
+    const hub = {
+      rooms: new Map(),
+      addRoom: async (folder) => {
+        const key = realpathSync(folder), had = hub.rooms.get(key);
+        if (had) return { ctx: had, existing: true };
+        const made = { cwd: folder, id: `r-${added.push(folder)}`, screen: { clients: new Set() } };
+        hub.rooms.set(key, made);
+        return { ctx: made, existing: false };
+      },
+    };
+    return { hub, added };
+  };
+  const makeCtx = (hub) => ({ cwd: '/tmp', agentSpecs: 'claude:A', hub });
+  const choosing = (folder) => async () => folder;
+
+  const [withRoomMd, withInvalidRoomMd, oldDiscussions, oldBrainstorms, oldCancel, freshApp, freshDa, raceNew, raceOld, readOnlyDir] = await Promise.all([
+    'room-md-', 'room-md-invalid-', 'old-disc-', 'old-bs-', 'old-cancel-', 'fresh-app-', 'fresh-da-', 'race-new-', 'race-old-', 'ro-dir-',
+  ].map(tmp));
+
+  // Case 2: folder with room.md opens directly as existing, never modified (valid or invalid front matter).
+  const customContent = '---\ntype: app\n---\n\nCustom room.\n';
+  writeFileSync(join(withRoomMd, ROOM_FILE), customContent);
+  const invalidContent = '---\n: [broken yaml\nnot closed\n';
+  writeFileSync(join(withInvalidRoomMd, ROOM_FILE), invalidContent);
+  const { hub, added } = makeHub();
+  const ctx = makeCtx(hub);
+
+  const openedValid = await newRoom(ctx, {}, choosing(withRoomMd));
+  assert.deepEqual(openedValid, { url: '/r/r-1/__room', folder: withRoomMd, existing: true, open: false });
+  assert.equal(readFileSync(join(withRoomMd, ROOM_FILE), 'utf8'), customContent);
+
+  const openedInvalid = await newRoom(ctx, {}, choosing(withInvalidRoomMd));
+  assert.deepEqual(openedInvalid, { url: '/r/r-2/__room', folder: withInvalidRoomMd, existing: true, open: false });
+  assert.equal(readFileSync(join(withInvalidRoomMd, ROOM_FILE), 'utf8'), invalidContent);
+
+  // Case 1: already loaded on this server still returns existing without re-adding.
+  assert.deepEqual(await newRoom(ctx, {}, choosing(withRoomMd)), { url: '/r/r-1/__room', folder: withRoomMd, existing: true, open: false });
+  assert.equal(added.length, 2);
+
+  // Fresh hub (as after a server restart): folder with room.md opens directly as existing.
+  const { hub: restartedHub } = makeHub();
+  const afterRestart = await newRoom(makeCtx(restartedHub), {}, choosing(withRoomMd));
+  assert.deepEqual(afterRestart, { url: '/r/r-1/__room', folder: withRoomMd, existing: true, open: false });
+  assert.equal(readFileSync(join(withRoomMd, ROOM_FILE), 'utf8'), customContent);
+
+  // Case 3: old room with discussions/ or brainstorms/ asks, marked oldRoom: true.
+  mkdirSync(join(oldDiscussions, 'discussions'));
+  mkdirSync(join(oldBrainstorms, 'brainstorms'));
+  mkdirSync(join(oldCancel, 'discussions'));
+
+  // Cancel drops token and writes nothing.
+  const askCancel = await newRoom(ctx, {}, choosing(oldCancel));
+  assert.deepEqual([askCancel.confirm, askCancel.oldRoom, askCancel.folder, typeof askCancel.token], [true, true, oldCancel, 'string']);
+  assert.deepEqual(await newRoom(ctx, { token: askCancel.token, cancel: true }), { cancelled: true });
+  await assert.rejects(newRoom(ctx, { token: askCancel.token }), (err) => err.status === 400);
+  assert.equal(existsSync(join(oldCancel, ROOM_FILE)), false);
+
+  // Open without adding room.md: writes nothing, reports existing: true.
+  const askWithout = await newRoom(ctx, {}, choosing(oldDiscussions));
+  assert.equal(askWithout.oldRoom, true);
+  const openedWithout = await newRoom(ctx, { token: askWithout.token, addRoomFile: false });
+  assert.deepEqual(openedWithout, { url: '/r/r-3/__room', folder: oldDiscussions, existing: true, open: false });
+  assert.equal(existsSync(join(oldDiscussions, ROOM_FILE)), false);
+
+  // Add room.md and open: writes type: app template with ## Folders, reports existing: true.
+  const askWith = await newRoom(ctx, {}, choosing(oldBrainstorms));
+  assert.equal(askWith.oldRoom, true);
+  const openedWith = await newRoom(ctx, { token: askWith.token, addRoomFile: true, dataAnalysis: true });
+  assert.deepEqual(openedWith, { url: '/r/r-4/__room', folder: oldBrainstorms, existing: true, open: false });
+  const oldRoomMd = readFileSync(join(oldBrainstorms, ROOM_FILE), 'utf8');
+  assert.equal(readRoomType(oldBrainstorms), 'app');
+  assert.match(oldRoomMd, /^---\ntype: app\n---/);
+  assert.match(oldRoomMd, /^## Folders$/m);
+
+  // Case 4: fresh folder always writes room.md (type: app or type: data-analysis) with ## Folders.
+  const askApp = await newRoom(ctx, {}, choosing(freshApp));
+  assert.equal(askApp.confirm, true);
+  assert.equal(askApp.oldRoom, undefined);
+  const createdApp = await newRoom(ctx, { token: askApp.token });
+  assert.deepEqual(createdApp, { url: '/r/r-5/__room', folder: freshApp });
+  const appRoomMd = readFileSync(join(freshApp, ROOM_FILE), 'utf8');
+  assert.equal(readRoomType(freshApp), 'app');
+  assert.match(appRoomMd, /^---\ntype: app\n---/);
+  assert.match(appRoomMd, /^## Folders$/m);
+
+  const askDa = await newRoom(ctx, {}, choosing(freshDa));
+  const createdDa = await newRoom(ctx, { token: askDa.token, dataAnalysis: true });
+  assert.deepEqual(createdDa, { url: '/r/r-6/__room', folder: freshDa });
+  const daRoomMd = readFileSync(join(freshDa, ROOM_FILE), 'utf8');
+  assert.equal(readRoomType(freshDa), 'data-analysis');
+  assert.match(daRoomMd, /^---\ntype: data-analysis\n---/);
+  assert.match(daRoomMd, /^## Folders$/m);
+
+  // Race: room.md appears between confirmation and creation — never overwritten, reported as existing.
+  const askRaceNew = await newRoom(ctx, {}, choosing(raceNew));
+  const raceContent = '---\ntype: data-analysis\n---\n\nCreated meanwhile.\n';
+  writeFileSync(join(raceNew, ROOM_FILE), raceContent);
+  const openedRaceNew = await newRoom(ctx, { token: askRaceNew.token });
+  assert.deepEqual(openedRaceNew, { url: '/r/r-7/__room', folder: raceNew, existing: true, open: false });
+  assert.equal(readFileSync(join(raceNew, ROOM_FILE), 'utf8'), raceContent);
+
+  mkdirSync(join(raceOld, 'discussions'));
+  const askRaceOld = await newRoom(ctx, {}, choosing(raceOld));
+  writeFileSync(join(raceOld, ROOM_FILE), raceContent);
+  const openedRaceOld = await newRoom(ctx, { token: askRaceOld.token, addRoomFile: true });
+  assert.deepEqual(openedRaceOld, { url: '/r/r-8/__room', folder: raceOld, existing: true, open: false });
+  assert.equal(readFileSync(join(raceOld, ROOM_FILE), 'utf8'), raceContent);
+
+  // Write error: reported and no room is opened.
+  const askRo = await newRoom(ctx, {}, choosing(readOnlyDir));
+  const addedBefore = added.length;
+  chmodSync(readOnlyDir, 0o555);
+  try {
+    await assert.rejects(newRoom(ctx, { token: askRo.token }), (err) => err.code === 'EACCES' || err.code === 'EPERM');
+    assert.equal(added.length, addedBefore);
+  } finally {
+    chmodSync(readOnlyDir, 0o755);
+  }
+});
+
 test('Stage 2: completed work is reported once before a round, including Worker report rounds, never just by switching', async () => {
   const { queueWork } = await import('../src/ui.mjs');
   const { execFileSync } = await import('node:child_process');
@@ -7357,7 +7483,8 @@ test('room.md room types: app vs data-analysis gating, first-prompt room.md cont
   assert.equal(existsSync(join(freshFolder, ROOM_FILE)), true);
   assert.equal(readRoomType(freshFolder), 'data-analysis');
   const second = await newRoom(creatorCtx, {}, async () => existingRoomMdFolder);
-  await newRoom(creatorCtx, { token: second.token, dataAnalysis: true });
+  assert.equal(second.confirm, undefined);
+  assert.equal(second.existing, true);
   assert.match(readFileSync(join(existingRoomMdFolder, ROOM_FILE), 'utf8'), /Keep me\./);
 
   // 3. Data-analysis room: refuses /new and /workbench, no "Open a sprint" worker message, existing sprints still work.
