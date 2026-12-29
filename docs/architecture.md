@@ -313,8 +313,12 @@ analyzing rulebook (covering source analysis and the room's `knowledge/` base), 
 laps with no automatic summary (manual `/summary` works), there is no Worker tab or auto dev, Close
 writes `closing-statement.md`, and it can be deleted once closed. A room's root may hold `room.md`
 with YAML front matter (`type: data-analysis` declares a data-analysis room; absent or any other
-type is an app room). When `room.md` exists, every discussion agent is told in its first prompt to
-read it as context. App rooms do not offer new Analysis boards; data-analysis rooms start on a new
+type is an app room). `room.md` also marks a folder as an existing room for **Open room in folder…**
+(which opens it directly without modifying the file); folders with `discussions/` or `brainstorms/`
+but no `room.md` offer to add `type: app` or open without it, while folders with neither open from
+the page only through **Create room**, which writes `room.md` (so the folder must be writable).
+Opening from the terminal, Restart and Resume still work without `room.md` and never write it. When
+`room.md` exists, every discussion agent is told in its first prompt to read it as context. App rooms do not offer new Analysis boards; data-analysis rooms start on a new
 Analysis board, offer only Analysis, Research and Brainstorm for new work, refuse `/new` and
 `/workbench`, and convert brainstorms and research boards into analysis boards (`/convert … analysis`,
 removing `.research` and writing `.analysis`) instead of sprints. A **workbench** (`/workbench`)

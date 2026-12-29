@@ -175,11 +175,25 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
       if (r.open) { win?.close(); await ask('The room in ' + r.folder + ' is already open in another window.', [['OK']]); return; }
       if (r.confirm) {
         win?.close();
-        const chosen = await ask('Create a room in ' + r.folder + '?', [['Cancel'], ['Create room', (dataAnalysis) => ({ win: newWindow(), dataAnalysis })]], 'Data analysis room') as { win: Window | null; dataAnalysis: boolean } | undefined;
-        if (!chosen) { post('__newroom', { token: r.token!, cancel: true }).catch(() => {}); return; }
-        win = chosen.win;
-        if (win) win.document.body.textContent = 'Creating the room in ' + r.folder + '…';
-        res = await post('__newroom', { token: r.token!, ...(chosen.dataAnalysis && { dataAnalysis: true }) });
+        let body: NewRoomRequest;
+        if (r.oldRoom) {
+          const chosen = await ask(r.folder + ' already holds a room without room.md.', [
+            ['Cancel'],
+            ['Open without adding it', () => ({ win: newWindow(), addRoomFile: false })],
+            ['Add room.md and open', () => ({ win: newWindow(), addRoomFile: true })],
+          ]) as { win: Window | null; addRoomFile: boolean } | undefined;
+          if (!chosen) { post('__newroom', { token: r.token!, cancel: true }).catch(() => {}); return; }
+          win = chosen.win;
+          if (win) win.document.body.textContent = 'Opening the room in ' + r.folder + '…';
+          body = { token: r.token!, addRoomFile: chosen.addRoomFile };
+        } else {
+          const chosen = await ask('Create a room in ' + r.folder + '?', [['Cancel'], ['Create room', (dataAnalysis) => ({ win: newWindow(), dataAnalysis })]], 'Data analysis room') as { win: Window | null; dataAnalysis: boolean } | undefined;
+          if (!chosen) { post('__newroom', { token: r.token!, cancel: true }).catch(() => {}); return; }
+          win = chosen.win;
+          if (win) win.document.body.textContent = 'Creating the room in ' + r.folder + '…';
+          body = { token: r.token!, ...(chosen.dataAnalysis && { dataAnalysis: true }) };
+        }
+        res = await post('__newroom', body);
         if (!res.ok) { win?.close(); status('✗ Open room: ' + await res.text(), true); return; }
         r = await res.json() as NewRoomReply;
         if (r.open) { win?.close(); await ask('The room in ' + r.folder + ' is already open in another window.', [['OK']]); return; }

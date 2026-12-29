@@ -266,9 +266,9 @@ export interface AttentionReply { server: { pid: number; startedAt: string | nul
 
 // GET __rooms: this server's rooms, for Switch room….
 export interface RoomEntry { id: string; path: string; root: string; board: string | null; pages: number | null; current: boolean }
-// POST __newroom: {} asks the server's folder chooser; { token } creates the room it asked about; { token, cancel: true } drops it.
-export type NewRoomRequest = Record<string, never> | { token: string; cancel?: boolean; dataAnalysis?: boolean };
-export interface NewRoomReply { cancelled?: boolean; confirm?: boolean; token?: string; folder?: string; url?: string; existing?: boolean; open?: boolean }
+// POST __newroom: {} asks the server's folder chooser; { token } creates or opens the room it asked about; { token, cancel: true } drops it.
+export type NewRoomRequest = Record<string, never> | { token: string; cancel?: boolean; dataAnalysis?: boolean; addRoomFile?: boolean };
+export interface NewRoomReply { cancelled?: boolean; confirm?: boolean; oldRoom?: boolean; token?: string; folder?: string; url?: string; existing?: boolean; open?: boolean }
 export interface ResetEvent {
   type: 'reset'; messages: MessageView[]; doc?: string | null; thinking?: string | null;
   status?: string | null; busy: boolean; input: boolean; room: Room | null; worker: WorkerMessage[];

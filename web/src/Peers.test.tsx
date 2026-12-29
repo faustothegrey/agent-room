@@ -81,6 +81,30 @@ it('opens a room in a folder: asks before creating one, says when it is already 
   await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
   expect(await screen.findByRole('dialog', { name: 'The room in /Users/me/old is already open in another window.' })).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'OK' }));
+  // Existing room with room.md: opens directly with no confirmation and reports it as existing.
+  step = { url: '/r/e/__room', folder: '/Users/me/has-room-md', existing: true, open: false };
+  await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
+  await waitFor(() => expect(win.location.href).toBe(new URL('/r/e/__room', location.href).href));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(within(log()).getByText('Opened the room already in /Users/me/has-room-md. This room keeps running.')).toBeTruthy();
+  // Old room without room.md: dialog with three buttons, no checkbox, reports as existing.
+  answer = (url, body) => url === '__newroom'
+    ? (body?.token && !body.cancel ? ok({ url: '/r/l/__room', folder: '/Users/me/legacy', existing: true, open: false }) : ok({ confirm: true, oldRoom: true, folder: '/Users/me/legacy', token: 't-old' }))
+    : ok([]);
+  await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
+  const oldDialog = await screen.findByRole('dialog', { name: '/Users/me/legacy already holds a room without room.md.' });
+  expect(within(oldDialog).queryByRole('checkbox')).toBeNull();
+  await user.click(within(oldDialog).getByRole('button', { name: 'Open without adding it' }));
+  await waitFor(() => expect(bodies('__newroom').at(-1)).toEqual({ token: 't-old', addRoomFile: false }));
+  expect(within(log()).getByText('Opened the room already in /Users/me/legacy. This room keeps running.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
+  const oldDialog2 = await screen.findByRole('dialog', { name: '/Users/me/legacy already holds a room without room.md.' });
+  await user.click(within(oldDialog2).getByRole('button', { name: 'Add room.md and open' }));
+  await waitFor(() => expect(bodies('__newroom').at(-1)).toEqual({ token: 't-old', addRoomFile: true }));
+  await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
+  const oldDialog3 = await screen.findByRole('dialog', { name: '/Users/me/legacy already holds a room without room.md.' });
+  await user.click(within(oldDialog3).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(bodies('__newroom').at(-1)).toEqual({ token: 't-old', cancel: true }));
   answer = (url) => url === '__newroom' ? fail(409, "This room can't open another one.") : ok([]);
   await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
   expect(await within(log()).findByText("✗ Open room: This room can't open another one.")).toBeTruthy();

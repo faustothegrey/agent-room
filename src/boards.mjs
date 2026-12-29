@@ -156,13 +156,28 @@ function listedBoards(ctx) {
   return rows;
 }
 const ROOM_FILE = 'room.md';
+const APP_ROOM_TEMPLATE = `---
+type: app
+---
+
+Describe what this room is about and any conventions agents should follow.
+
+## Folders
+
+Describe the folder structure of this room (for example where source code, documentation, or assets live).
+`;
 const DATA_ANALYSIS_ROOM_TEMPLATE = `---
 type: data-analysis
 ---
 
-Describe what this data-analysis room covers, where its source documents live, and any conventions agents should follow.
+Describe what this data-analysis room covers and any conventions agents should follow.
+
+## Folders
+
+Describe the folder structure of this room (for example where source documents, data, or reports live).
 `;
 const hasRoomFile = (dir) => !!dir && existsSync(join(dir, ROOM_FILE));
+const hasBoardDirs = (dir) => !!dir && (isDirectoryPath(join(dir, 'discussions')) || isDirectoryPath(join(dir, BRAINSTORMS)));
 // One field of room.md's front matter as text (matching outer quotes removed), or null. With
 // nextLine, an empty value is read from the next line (such as an indented `type:` value), as
 // readRoomType always did.
@@ -180,11 +195,16 @@ const readRoomType = (dir) => normalizeRoomType(readRoomField(dir, 'type', { nex
 // The command that starts the room's local app, shown in Preview for the User to copy (never run).
 const readPreviewCommand = (dir) => readRoomField(dir, 'previewCommand') || null;
 const isDataAnalysisRoom = (dir) => readRoomType(dir) === 'data-analysis';
-function writeDataAnalysisRoomFile(dir) {
+function writeRoomFile(dir, type = 'app') {
   const file = join(dir, ROOM_FILE);
-  if (existsSync(file)) return false;
-  writeFileSync(file, DATA_ANALYSIS_ROOM_TEMPLATE);
-  return true;
+  const content = type === 'data-analysis' ? DATA_ANALYSIS_ROOM_TEMPLATE : APP_ROOM_TEMPLATE;
+  try {
+    writeFileSync(file, content, { flag: 'wx' });
+    return { created: true };
+  } catch (err) {
+    if (err?.code === 'EEXIST') return { created: false };
+    throw err;
+  }
 }
 // A research board's kind, chosen once when it is created and saved in its .research marker as
 // words after "research" ("research deep theoretical"). A marker without them (every board made
@@ -1944,5 +1964,5 @@ const { cancelClose, closeNamedBoard } = createBoardClose({
   showHeader, plural, cleanupMergedOnClose, pushMergedOnClose, modelLabel, currentSettings, saveClosed,
 });
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeDataAnalysisRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews };
 }
