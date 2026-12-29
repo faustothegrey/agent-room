@@ -281,7 +281,10 @@ These are implementation facts today; changing any of them is a separate decisio
 Each sprint has its own worker **lane**: a worker session, a queue and a worktree
 `<repo>.workers/<name>/` on the branch `worker/<name>`, created at its first instruction. A
 brainstorm, and a task sent before a sprint's first message, use `<repo>.worker/` on
-`worker/main`. A lane runs one task at a time, in the order sent; at most two tasks run at once in
+`worker/main`. When `room.md` sets `repo: <relative-path>` to a Git repository in a subfolder of
+the room, worktrees are created beside that repository and the worker's `cwd` is the top of its
+worktree, while discussions, brainstorms, notes and `discussions/queue/` stay in the room's root
+(outside that repository). A lane runs one task at a time, in the order sent; at most two tasks run at once in
 a folder (`PARALLEL_WORKERS`). Uncommitted edits left by a task hold its lane until their origin
 resolves them. agent-room's own code only adds worktrees and fast-forwards a lane with nothing of
 its own; it never merges: the User reviews and merges into `main`. Worker reports task and

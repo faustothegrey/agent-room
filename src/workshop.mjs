@@ -1062,7 +1062,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       // Preserve the existing safe fast-forward contract for ordinary tasks, while still telling
       // the worker about main's advance. Rollback must inspect ambiguity before any file changes.
       lane ??= await lanePlace(ctx, t?.lane ?? null);
-      const owedMain = !recovery && Number(await git(originFacts.root, 'rev-list', '--count', `${lane.branch}..main`).catch(() => '0')) > 0;
+      const owedMain = !recovery && !lane.disabled && Number(await git(lane.top, 'rev-list', '--count', `${lane.branch}..main`).catch(() => '0')) > 0;
       const place = await refreshWorker(ctx, { prepare: true, fastForward: !rollback, place: lane });
       if (place.disabled) throw new Error(place.disabled);
       before = await git(place.path, 'rev-parse', 'HEAD');

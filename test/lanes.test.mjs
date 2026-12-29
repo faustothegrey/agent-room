@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkWorkerReport, createLaneActions, ensureWorktree, git, gitRaw, gitStatus, hasMergeTree, pushBranch, readTested, workerPlace } from '../src/lanes.mjs';
+import { checkWorkerReport, createLaneActions, ensureWorktree, git, gitRaw, gitStatus, hasMergeTree, linkDeps, pushBranch, readTested, sharedWorktree, workerPlace, worktreeStatus } from '../src/lanes.mjs';
+import { NOTES } from '../src/lanes.mjs';
+import { workerLocation } from '../src/instructions.mjs';
 
 function makeGitFixture(t, { name = '2026-12-04-alpha' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lanes-unit-'));
@@ -736,4 +738,270 @@ test('recordTested and workerInfo: Failed: lines and replyId are recorded, kept 
   await f.actions.refreshWorker(f.handle);
   const info3 = f.workerInfoUpdates.at(-1)[1];
   assert.equal(info3.testFailures[f.name], undefined);
+});
+
+test('room.md repo: nested repo worktree, cwd, workerLocation, linkDeps, dirty detection, Merge, and Merge and Close', async (t) => {
+  const room = mkdtempSync(join(tmpdir(), 'lanes-nested-repo-'));
+  const repoDir = join(room, 'nested-app');
+  mkdirSync(repoDir, { recursive: true });
+  t.after(() => { rmSync(room, { recursive: true, force: true }); });
+
+  const g = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]).toString().trim();
+  g(repoDir, 'init', '-q', '-b', 'main');
+  g(repoDir, 'config', 'user.name', 't');
+  g(repoDir, 'config', 'user.email', 't@t');
+  writeFileSync(join(repoDir, 'app.txt'), 'v1\n');
+  g(repoDir, 'add', 'app.txt');
+  g(repoDir, 'commit', '-q', '-m', 'init');
+
+  writeFileSync(join(room, 'room.md'), '---\ntype: app\nrepo: nested-app\n---\n\nNested app room.\n');
+  const name = '2026-12-29-nested-feature';
+  const sprintDir = join(room, 'discussions', name);
+  mkdirSync(sprintDir, { recursive: true });
+
+  // node_modules in room root must NEVER be linked when repo is set; only the repo's node_modules is linked.
+  mkdirSync(join(room, 'node_modules'), { recursive: true });
+
+  const place = await workerPlace(room, name);
+  assert.equal(place.disabled, undefined);
+  assert.equal(place.root, realpathSync(room));
+  assert.equal(place.top, realpathSync(repoDir));
+  assert.equal(place.repo, 'nested-app');
+  assert.equal(place.path, join(realpathSync(room), 'nested-app.workers', name));
+  assert.equal(place.cwd, place.path);
+  assert.equal(place.branch, `worker/${name}`);
+
+  await ensureWorktree(place);
+  assert.equal(existsSync(place.path), true);
+
+  // linkDeps skips room root's node_modules when repo has none, then links repo's node_modules once present.
+  await linkDeps(place);
+  assert.equal(existsSync(join(place.path, 'node_modules')), false);
+  mkdirSync(join(repoDir, 'node_modules'), { recursive: true });
+  await linkDeps(place);
+  assert.equal(lstatSync(join(place.path, 'node_modules')).isSymbolicLink(), true);
+  assert.equal(realpathSync(readlinkSync(join(place.path, 'node_modules'))), realpathSync(join(repoDir, 'node_modules')));
+
+  // workerLocation names the repository as the User's working copy and the room's root for notes and queue.
+  const loc = workerLocation({}, place, { cwd: room }, NOTES);
+  assert.match(loc, new RegExp(`working directory is ${place.cwd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(loc, new RegExp(`never in the repository, ${place.top.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(loc, new RegExp(`The room's root is ${room.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(loc, new RegExp(`${room.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/discussions/queue/`));
+
+  // Worker commit in the worktree.
+  writeFileSync(join(place.path, 'app.txt'), 'v2\n');
+  g(place.path, 'add', 'app.txt');
+  g(place.path, 'commit', '-q', '-m', `[${name}] update app`);
+
+  // Dirty detection: untracked/edited files in room root outside repo do NOT dirty; edits in repo DO.
+  writeFileSync(join(room, 'room-note.txt'), 'outside repo\n');
+  assert.equal((await worktreeStatus(place)).roomDirty, false);
+  writeFileSync(join(repoDir, 'app.txt'), 'dirty\n');
+  assert.equal((await worktreeStatus(place)).roomDirty, true);
+
+  // Build LaneActions wired to the room root for mergeReadiness, Merge, and Merge and Close.
+  const handle = Symbol('nested-room');
+  const closed = new Set();
+  const mergedStore = new Map();
+  let lock = null;
+  const boards = {
+    resolveSprint: (_h, n) => (existsSync(join(room, 'discussions', n)) ? { name: n, section: null } : null),
+    isClosed: (_h, n) => closed.has(n),
+    laneOf: () => name,
+    openBoardHandle: (_h, n) => (n === name ? handle : null),
+    countOtherActiveRounds: () => 0,
+    clearWorkerSession: () => {},
+    closeBoard: async (_h, n) => { closed.add(n); },
+    readMerged: (_h, n) => mergedStore.get(n) ?? null,
+    writeMerged: (_h, n, list) => { if (!list?.length) mergedStore.delete(n); else mergedStore.set(n, { name: n, merges: list }); },
+    recordMerged: (_h, n, entry) => { const prev = mergedStore.get(n); mergedStore.set(n, { name: n, merges: [...(prev?.merges ?? []), entry] }); },
+    clearMerged: (_h, n) => { mergedStore.delete(n); },
+  };
+  const workshop = {
+    lanePlace: (_h, lane) => workerPlace(room, lane ?? null),
+    roomRoot: () => room,
+    leftovers: async () => false,
+    currentCloseLock: () => lock,
+    acquireCloseLock(_h, label) { if (lock) return { ok: false, holder: lock }; lock = label; return { ok: true, release() { if (lock === label) lock = null; } }; },
+    isBoardClosing: () => false,
+    boardTasks: () => [],
+    otherTasks: () => ({ running: [], queued: [] }),
+    clearLaneHold: () => {},
+    queueCatchUp: () => {},
+    setWorkerDirPath: () => {},
+    beginRefresh: () => ({ isCurrent: () => true, handles: () => [handle] }),
+    broadcastWorkerInfo: () => {},
+    applyWorkerInfoUpdates: () => {},
+    notify: () => {},
+    workNote: () => {},
+  };
+  const actions = createLaneActions({ boards, workshop });
+
+  // Tracked edit in nested repo blocks mergeReadiness.
+  const dirtyReadiness = await actions.mergeReadiness(handle, place);
+  assert.equal(dirtyReadiness.canMerge, false);
+  assert.match(dirtyReadiness.disabledReason, /tracked edits/i);
+
+  // Clean nested repo, record passing Tested: report, then Merge (keepOpen).
+  g(repoDir, 'checkout', '--', 'app.txt');
+  const branchSha = g(place.path, 'rev-parse', 'HEAD');
+  const mainSha = g(repoDir, 'rev-parse', 'HEAD');
+  await actions.recordTested(handle, place, `Tested: ${branchSha} with main ${mainSha}: tests passed`, name, 'W');
+
+  const mergePrev = await actions.mergeLanePreview(handle, name);
+  assert.equal(mergePrev.ok, true);
+  const merged = await actions.mergeLane(handle, name, mergePrev.preview.snapshot);
+  assert.equal(merged.ok, true);
+  assert.equal(g(repoDir, 'show', 'main:app.txt'), 'v2');
+  assert.equal(existsSync(place.path), true);
+  assert.equal(closed.has(name), false);
+  assert.equal(existsSync(sprintDir), true);
+
+  // Catch up with main after keep-open merge, make a second commit, then Merge and Close.
+  g(place.path, 'merge', '-q', '--no-ff', 'main', '-m', `[${name}] catch up with main`);
+  writeFileSync(join(place.path, 'app.txt'), 'v3\n');
+  g(place.path, 'add', 'app.txt');
+  g(place.path, 'commit', '-q', '-m', `[${name}] v3`);
+  const branchSha2 = g(place.path, 'rev-parse', 'HEAD');
+  const mainSha2 = g(repoDir, 'rev-parse', 'HEAD');
+  await actions.recordTested(handle, place, `Tested: ${branchSha2} with main ${mainSha2}: tests passed`, name, 'W');
+
+  const closePrev = await actions.closeMergePreview(handle, name);
+  assert.equal(closePrev.ok, true);
+  const closeMerged = await actions.closeAndMerge(handle, name, closePrev.preview.snapshot);
+  assert.equal(closeMerged.ok, true);
+  assert.equal(g(repoDir, 'show', 'main:app.txt'), 'v3');
+  assert.equal(existsSync(place.path), false);
+  assert.equal(closed.has(name), true);
+  assert.equal(existsSync(sprintDir), true);
+});
+
+test('room.md repo: invalid values never fall back, live add/change/remove without restart, hint, and sharedWorktree', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'lanes-repo-cases-'));
+  t.after(() => { rmSync(base, { recursive: true, force: true }); });
+  const initRepo = (dir) => {
+    mkdirSync(dir, { recursive: true });
+    const g = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]).toString().trim();
+    g('init', '-q', '-b', 'main');
+    writeFileSync(join(dir, 'f.txt'), 'ok\n');
+    g('add', 'f.txt');
+    g('commit', '-q', '-m', 'init');
+    return g;
+  };
+
+  // 1. Invalid repo values (even when room root itself IS a Git repo) must disable worker and never fall back.
+  const gitRoom = join(base, 'git-room');
+  initRepo(gitRoom);
+  const plainDir = join(gitRoom, 'plain');
+  mkdirSync(plainDir, { recursive: true });
+  const outsideRepo = join(base, 'outside-repo');
+  initRepo(outsideRepo);
+  symlinkSync(outsideRepo, join(gitRoom, 'link-out'), 'dir');
+
+  for (const [val, pattern] of [
+    ['missing-dir', /does not exist/],
+    ['plain', /not the top folder|not a Git repository/],
+    ['../outside-repo', /outside the room/],
+    ['link-out', /outside the room/],
+  ]) {
+    writeFileSync(join(gitRoom, 'room.md'), `---\ntype: app\nrepo: ${val}\n---\n`);
+    const p = await workerPlace(gitRoom, '2026-12-29-x');
+    assert.ok(p.disabled, `expected disabled for repo: ${val}`);
+    assert.match(p.disabled, new RegExp(val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(p.disabled, pattern);
+  }
+  // Present empty repo: (bare, spaces, or empty quotes) in a Git room must disable worker, never inherit.
+  for (const line of ['repo:', 'repo:   ', 'repo: ""']) {
+    writeFileSync(join(gitRoom, 'room.md'), `---\n${line}\ntype: app\n---\n`);
+    const p = await workerPlace(gitRoom, '2026-12-29-x');
+    assert.ok(p.disabled, `expected disabled for "${line}"`);
+    assert.match(p.disabled, /empty repo/i);
+  }
+  // Warm-cache regression: implicit discovery of room/child inside an enclosing Git checkout must not
+  // bypass explicit repo: child validation when room/room.md sets it afterwards.
+  const enclosing = join(base, 'enclosing-repo');
+  initRepo(enclosing);
+  const nestedRoom = join(enclosing, 'room');
+  const nestedChild = join(nestedRoom, 'child');
+  mkdirSync(nestedChild, { recursive: true });
+  const warmImplicit = await workerPlace(nestedChild);
+  assert.equal(warmImplicit.top, realpathSync(enclosing));
+  writeFileSync(join(nestedRoom, 'room.md'), '---\ntype: app\nrepo: child\n---\n');
+  const afterWarmCache = await workerPlace(nestedRoom);
+  assert.ok(afterWarmCache.disabled, 'explicit repo: child must not reuse enclosing repo from warm cache');
+  assert.match(afterWarmCache.disabled, /child/);
+  assert.match(afterWarmCache.disabled, /not the top folder/);
+  // Removing repo from gitRoom falls back to gitRoom itself immediately.
+  writeFileSync(join(gitRoom, 'room.md'), '---\ntype: app\n---\n');
+  assert.equal((await workerPlace(gitRoom)).top, realpathSync(gitRoom));
+
+  // 2. Hint when room is not in Git, repo is unset, and direct subfolders are Git repos; never writes room.md.
+  const nonGitRoom = join(base, 'non-git-room');
+  mkdirSync(nonGitRoom, { recursive: true });
+  const subA = join(nonGitRoom, 'app-a');
+  initRepo(subA);
+  const hint1 = await workerPlace(nonGitRoom);
+  assert.ok(hint1.disabled);
+  assert.match(hint1.disabled, /app-a/);
+  assert.match(hint1.disabled, /repo: app-a/);
+  assert.equal(existsSync(join(nonGitRoom, 'room.md')), false);
+
+  const subB = join(nonGitRoom, 'app-b');
+  initRepo(subB);
+  const hint2 = await workerPlace(nonGitRoom);
+  assert.ok(hint2.disabled);
+  assert.match(hint2.disabled, /app-a/);
+  assert.match(hint2.disabled, /app-b/);
+  assert.match(hint2.disabled, /room\.md/);
+  assert.equal(existsSync(join(nonGitRoom, 'room.md')), false);
+
+  // 3. Adding, changing, and removing repo in room.md takes effect immediately without a restart.
+  writeFileSync(join(nonGitRoom, 'room.md'), '---\ntype: app\nrepo: app-a\n---\n');
+  assert.equal((await workerPlace(nonGitRoom)).top, realpathSync(subA));
+  writeFileSync(join(nonGitRoom, 'room.md'), '---\ntype: app\nrepo: app-b\n---\n');
+  assert.equal((await workerPlace(nonGitRoom)).top, realpathSync(subB));
+  writeFileSync(join(nonGitRoom, 'room.md'), '---\ntype: app\n---\n');
+  assert.ok((await workerPlace(nonGitRoom)).disabled);
+
+  // 4. Second room opened on the same repository still gets no worker (sharedWorktree).
+  writeFileSync(join(nonGitRoom, 'room.md'), '---\ntype: app\nrepo: app-a\n---\n');
+  const firstCtx = { cwd: nonGitRoom, key: nonGitRoom };
+  const secondCtx = { cwd: subA, key: subA };
+  const hub = { rooms: new Map([[realpathSync(nonGitRoom), firstCtx], [realpathSync(subA), secondCtx]]) };
+  firstCtx.hub = hub;
+  secondCtx.hub = hub;
+  const secondPlace = await sharedWorktree(secondCtx, await workerPlace(subA));
+  assert.ok(secondPlace.disabled);
+  assert.match(secondPlace.disabled, /same Git repository/);
+});
+
+test('room without repo in a subfolder of a larger Git repository keeps subfolder cwd and scoped dirty checks', async (t) => {
+  const mono = mkdtempSync(join(tmpdir(), 'lanes-monorepo-'));
+  t.after(() => {
+    rmSync(`${mono}.worker`, { recursive: true, force: true });
+    rmSync(`${mono}.workers`, { recursive: true, force: true });
+    rmSync(mono, { recursive: true, force: true });
+  });
+  const g = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]).toString().trim();
+  g(mono, 'init', '-q', '-b', 'main');
+  mkdirSync(join(mono, 'subroom'), { recursive: true });
+  mkdirSync(join(mono, 'sibling'), { recursive: true });
+  writeFileSync(join(mono, 'subroom', 'a.txt'), 'a\n');
+  writeFileSync(join(mono, 'sibling', 'b.txt'), 'b\n');
+  g(mono, 'add', '.');
+  g(mono, 'commit', '-q', '-m', 'init');
+
+  const subroom = join(mono, 'subroom');
+  const name = '2026-12-29-sub';
+  const place = await workerPlace(subroom, name);
+  assert.equal(place.disabled, undefined);
+  assert.equal(place.repo, undefined);
+  assert.equal(place.cwd, join(place.path, 'subroom'));
+
+  // Dirty check stays scoped to subroom/: editing sibling/ does not mark roomDirty, editing subroom/ does.
+  writeFileSync(join(mono, 'sibling', 'b.txt'), 'edited sibling\n');
+  assert.equal((await worktreeStatus(place)).roomDirty, false);
+  writeFileSync(join(subroom, 'a.txt'), 'edited subroom\n');
+  assert.equal((await worktreeStatus(place)).roomDirty, true);
 });
