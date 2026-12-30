@@ -128,8 +128,9 @@ type Props = {
   serverSlot: HTMLElement | null; // where the server menu goes: the top of the left bar
   voiceOn?: boolean; voiceSupported?: boolean; onVoiceToggle?: (next: boolean) => void;
   onPeerWarning?: (text: string | null) => void;
+  onServerState?: (state: 'up' | 'down' | null) => void;
 };
-export function RoomZones({ children, roomName, folder, active, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot, voiceOn, voiceSupported, onVoiceToggle, onPeerWarning }: Props) {
+export function RoomZones({ children, roomName, folder, active, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot, voiceOn, voiceSupported, onVoiceToggle, onPeerWarning, onServerState }: Props) {
   // A modal question drawn in the page, as ask() does: each button's act runs inside its click (so
   // it may open a window); the promise resolves to what it returns (undefined for Escape).
   const [question, setQuestion] = useState<Ask | null>(null);
@@ -270,6 +271,9 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
   const onPeerWarningRef = useRef(onPeerWarning);
   onPeerWarningRef.current = onPeerWarning;
   useEffect(() => { onPeerWarningRef.current?.(peerWarningText); }, [peerWarningText]);
+  const onServerStateRef = useRef(onServerState);
+  onServerStateRef.current = onServerState;
+  useEffect(() => { onServerStateRef.current?.(server.state); }, [server.state]);
   // The header's grid items, as on /__room: the Room zone, then `children` (the Activity zone), then Monitoring.
   return <>
     <div id="room-zone" className="zone" aria-label="Room"><div className="zone-line">

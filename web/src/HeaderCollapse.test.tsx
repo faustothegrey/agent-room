@@ -113,7 +113,8 @@ it('toggles the header, remembers the choice in localStorage, and works while pe
   fireEvent.click(screen.getByRole('button', { name: 'Expand header' }));
   expect(document.getElementById('header')?.hidden).toBe(false);
 
-  // Works with a service open
+  // Works with a service open (open via Menu on narrow screen)
+  fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
   fireEvent.click(screen.getByRole('button', { name: /Providers/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Collapse header' }));
   expect(document.getElementById('header')?.hidden).toBe(true);
