@@ -4,6 +4,12 @@
 [hidden] { display: none !important; } /* React hides with the attribute; legacy rules set display on many elements */
 #root { display: contents; }
 .app > header { min-width: 0; }
+.app.header-collapsed { grid-template-rows: 1fr; }
+#busy.header-collapsed-busy { position: fixed; top: 0; bottom: auto; z-index: 50; }
+#header-toggle { flex: none; min-width: 1.7rem; padding: .12rem .4rem; font-size: .8rem; line-height: 1.2; border: 1px solid #3b82f688; border-radius: 5px; background: #2b3a57; color: #fff; font-weight: 600; }
+#header-toggle:hover { background: #3b4f75; }
+#header-toggle.warning { border-color: #f59e0b; background: #f59e0b22; color: light-dark(#b45309, #fcd34d); }
+#header-toggle.warning:hover { background: #f59e0b38; }
 .ctrl-btn[aria-pressed="true"] { background: #3b82f624; border-color: #3b82f666; color: CanvasText; font-weight: 600; }
 #services-panel > .view { flex: 1; min-height: 0; overflow-y: auto; }
 #services-panel > #terminal, #services-panel > #notes { overflow: hidden; }

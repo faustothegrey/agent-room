@@ -19,6 +19,19 @@ import type { BoardKind, ContinuedFromInfo, FinderRequest, FollowUpPermissionReq
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
 const WORKER_TARGET_KEY = 'agent-room:worker-target';
+const HEADER_COLLAPSED_KEY = 'agent-room:header-collapsed';
+function initialHeaderCollapsed(): boolean {
+  try {
+    const saved = localStorage.getItem(HEADER_COLLAPSED_KEY);
+    if (saved === '1') return true;
+    if (saved === '0') return false;
+  } catch {}
+  if (typeof window !== 'undefined') {
+    if (typeof window.matchMedia === 'function') return window.matchMedia('(max-width: 600px)').matches;
+    return window.innerWidth <= 600;
+  }
+  return false;
+}
 function Splitter({ id, label, horizontal = false, dividerRef, onStart, onMove, onEnd, onKeyDown }: {
   id: string; label: string; horizontal?: boolean; dividerRef?: React.Ref<HTMLDivElement>;
   onStart: () => void; onMove: (x: number, y: number) => void; onEnd: (x: number, y: number) => void;
@@ -32,7 +45,7 @@ function Splitter({ id, label, horizontal = false, dividerRef, onStart, onMove, 
     onPointerUp={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; onEnd(event.clientX, event.clientY); event.currentTarget.releasePointerCapture(event.pointerId); setDragging(false); }}
     onPointerCancel={(event) => { onEnd(event.clientX, event.clientY); setDragging(false); }}><span aria-hidden="true">⋮</span></div>;
 }
-type StatusLine = { text: string; error: boolean };
+type StatusLine = { id: number; text: string; error: boolean };
 type Failure = { agent: string; error: string; time: string; earlier: number };
 type Layout = { stacked: boolean; sideClosed: boolean; left: number | null; top: number | null };
 type BoardDialog = { kind: 'merge'; keepOpen?: boolean; name: string; preview: MergePreview; changed: boolean; error?: string } | { kind: 'discard'; name: string; preview: DiscardPreview; changed: boolean; error?: string } | { kind: 'catchup'; name: string; target: string; behind: number; message: string; changed: boolean; error?: string };
@@ -854,6 +867,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [follow, setFollow] = useState(() => { try { return localStorage.getItem('agent-room.followMentions') === '1'; } catch { return false; } });
   const followRef = useRef(follow); followRef.current = follow;
   const [status, setStatus] = useState<StatusLine[]>([]);
+  const statusSeq = useRef(0);
+  const [headerCollapsed, setHeaderCollapsed] = useState(initialHeaderCollapsed);
+  const [headerSeenStatusId, setHeaderSeenStatusId] = useState(0);
+  const [peerWarning, setPeerWarning] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState<'on' | 'failed' | null>(null);
   const [input, setInput] = useState(false);
@@ -890,12 +907,23 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   // The Activity area's moving status: its last two lines; a Worker error doesn't flash the busy bar.
   const addStatus = (text: string, error = false, source?: 'Worker') => {
     if (!text) return;
-    setStatus((lines) => [...lines, { text: (source ? source + ' · ' : '') + text, error }].slice(-2));
+    setStatus((lines) => [...lines, { id: ++statusSeq.current, text: (source ? source + ' · ' : '') + text, error }].slice(-2));
     const state = busyState.current;
     if (error && source !== 'Worker' && (state.command || state.posting > 0 || Date.now() - state.ended <= 1500)) {
       setBusy('failed'); clearTimeout(state.fail);
       state.fail = setTimeout(() => { state.fail = undefined; setBusy(state.command || state.posting > 0 ? 'on' : null); }, 1500);
     }
+  };
+  useEffect(() => {
+    if (!headerCollapsed) setHeaderSeenStatusId(statusSeq.current);
+  }, [headerCollapsed, status]);
+  const toggleHeader = () => {
+    setHeaderCollapsed((previous) => {
+      const next = !previous;
+      if (!next) setHeaderSeenStatusId(statusSeq.current);
+      try { localStorage.setItem(HEADER_COLLAPSED_KEY, next ? '1' : '0'); } catch {}
+      return next;
+    });
   };
   const post = async (path: '__finder' | '__schedule' | '__queue' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__follow-up-permission' | '__view' | '__pair' | '__newroom' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose', body: Record<string, never> | FinderRequest | FollowUpPermissionRequest | ScheduleRequest | QueueRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest) => {
     const state = busyState.current; state.posting++; updateBusy();
@@ -1363,7 +1391,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         for (const m of event.worker ?? []) if ('note' in m) addStatus(m.note, !!m.error, 'Worker');
         // The startup checks' summary, kept by the server for pages that connect after it was sent.
         const startup = event.startup;
-        if (startup) setStatus((lines) => lines.some((l) => l.text === startup) ? lines : [...lines, { text: startup, error: true }].slice(-2));
+        if (startup) setStatus((lines) => lines.some((l) => l.text === startup) ? lines : [...lines, { id: ++statusSeq.current, text: startup, error: true }].slice(-2));
         const nextPolicy = event.room?.boardPolicy;
         const nextKindPolicy = event.peek ? nextPolicy?.kinds[event.peek.kind] : nextPolicy?.current;
         const prevNoAgents = roomRef.current?.boardPolicy ? !roomRef.current.boardPolicy.current.hasAgents : false;
@@ -1769,7 +1797,22 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   };
   const roomName = room?.folder?.replace(/[/]+$/, '').split('/').pop() || room?.folder || 'agent-room';
   const focusDocPath = doc ? (doc.startsWith('__received/') ? doc.split('/').slice(4).join('/') : doc) : null;
-  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '') + (panelDragging ? ' panel-dragging' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
+  const providerWarning = Object.keys(monitor).some((p) => providerHealth(monitor, p)?.level);
+  const hasUnseenError = status.some((line) => line.error && line.id > headerSeenStatusId);
+  const headerAlerts: string[] = [];
+  if (failure) headerAlerts.push(`${failure.agent} failed`);
+  if (hasUnseenError) headerAlerts.push('error message');
+  if (providerWarning) headerAlerts.push('provider health warning');
+  if (peerWarning) headerAlerts.push(peerWarning);
+  const headerWarning = headerCollapsed && headerAlerts.length > 0;
+  const headerToggleLabel = !headerCollapsed
+    ? 'Collapse header'
+    : headerWarning
+      ? `Expand header (${headerAlerts.join(', ')})`
+      : 'Expand header';
+  const activityEmpty = !failure && status.length === 0 && busyWorkers.length === 0;
+  const busyBar = busy && <div id="busy" className={headerCollapsed ? 'header-collapsed-busy' : undefined} aria-label="Busy" data-state={busy}><span hidden>{busy === 'on' ? 'Working…' : 'Action failed'}</span></div>;
+  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (headerCollapsed ? ' header-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '') + (panelDragging ? ' panel-dragging' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
     {((focusTarget === 'preview' && previewTarget) || (focusTarget === 'document' && doc)) && <div id="focus-bar" role="region" aria-label="Focus room bar">
       <span className="focus-brand">agent-room</span>
       <span className="focus-room" title={room?.folder ?? undefined}>{roomName} · {title}</span>
@@ -1785,13 +1828,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <span className="focus-edge-hint">Esc</span>
     </button>}
     {capturing && outline && <div aria-hidden="true" className="capture-outline" style={{ left: outline.left, top: outline.top, width: outline.width, height: outline.height }} />}
-    <header id="header">
+    <header id="header" hidden={headerCollapsed}>
     <RoomZones openHealth={() => { setHealthOpen(true); openService('providers'); }} folder={room?.folder ?? null} active={room?.active ?? null} replica={replica} replicaOff={replicaOff} viewing={remote?.line ?? null} newRoom={newRoom} readOnly={!!peek || !!viewLayout}
       post={(path, body) => post(path, body)} status={(text, error) => addStatus(text, error)} navigate={(url) => notesGuard(() => navigate(url))}
       roomName={roomName} code={room?.code} gauges={quota.gauges} at={quota.at} monitor={monitor}
       ended={ended} restarting={restarting} command={(text) => void boardCommand(text)} shutdown={() => void shutdownServer()} serverChanged={serverChanged} serverSlot={serverSlot}
-      voiceOn={voiceOn} voiceSupported={voiceSupported} onVoiceToggle={(next) => voiceAnnouncerRef.current?.setEnabled(next)}>
-    <div id="disc-zone" className="zone disc-zone" aria-label="Activity">
+      voiceOn={voiceOn} voiceSupported={voiceSupported} onVoiceToggle={(next) => voiceAnnouncerRef.current?.setEnabled(next)} onPeerWarning={setPeerWarning}>
+    <div id="disc-zone" className={'zone disc-zone' + (activityEmpty ? ' disc-zone-empty' : '')} aria-label="Activity">
       <section id="system-messages" aria-label="System messages" role="log" aria-live="polite" aria-relevant="additions">
         {failure && <div id="pinned-error" className="pinned-error"><span title={failure.error}>✗ {failure.agent} failed {failure.time}: {failure.error.split(/\r?\n/)[0]}{failure.earlier ? ` (+${failure.earlier} earlier)` : ''}</span> <button type="button" title="Dismiss" aria-label="Dismiss pinned error" onClick={() => setFailure(null)}>✕</button></div>}
         {status.map((line, index) => <p key={index} className={line.error ? 'status error' : 'status'} title={line.text}>{line.text}</p>)}
@@ -1799,8 +1842,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       {busyWorkers.length > 0 && <div id="disc-workers" className="disc-workers" aria-live="polite">{busyWorkers.map((entry) => <span key={entry.url}><span className="busy-dot">● </span>{displayTitle(entry.active?.split('/').at(-1), entry.title)} · Worker is working</span>)}</div>}
     </div>
     </RoomZones>
-    {busy && <div id="busy" aria-label="Busy" data-state={busy}><span hidden>{busy === 'on' ? 'Working…' : 'Action failed'}</span></div>}
+    {!headerCollapsed && busyBar}
     </header>
+    {headerCollapsed && busyBar}
     {boardDialog && (() => {
       const dialogTitle = boardDialog.kind === 'merge'
         ? (boardDialog.keepOpen ? boardDialog.preview.title : `Merge and Close: merge ${boardDialog.preview.branch} into ${boardDialog.preview.targetBranch}`)
@@ -1845,7 +1889,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </nav>
     <section id="services-panel" aria-label="Services panel" hidden={!service}>
       <div id="services-bar"><span id="services-title">{service ? SERVICES[service] : ''}</span><button type="button" className="pane-ctrl" title="Close services panel" aria-label="Close services panel" onClick={() => openService(null)}>✕</button></div>
-      {service === 'providers' && <div className="view" id="providers"><ProvidersPanel open healthOpen={healthOpen} setHealthOpen={setHealthOpen} warning={Object.keys(monitor).some((p) => providerHealth(monitor, p)?.level)} monitorTick={monitorTick} post={(path, body) => post(path, body)} queue={settingsQueue} done={() => openService(null)} /></div>}
+      {service === 'providers' && <div className="view" id="providers"><ProvidersPanel open healthOpen={healthOpen} setHealthOpen={setHealthOpen} warning={providerWarning} monitorTick={monitorTick} post={(path, body) => post(path, body)} queue={settingsQueue} done={() => openService(null)} /></div>}
       <div className="view" id="instructions" hidden={service !== 'instructions'}><InstructionsPanel open={service === 'instructions'} /></div>
       <div className="view" id="schedule" hidden={service !== 'schedule'}><SchedulePanel open={service === 'schedule'} reload={scheduleReload} post={(path, body) => post(path, body)} resolveBoard={resolveScheduledBoard} /></div>
       <div className="view" id="notes" hidden={service !== 'notes'}><Notes open={service === 'notes'} show={() => openService('notes')} api={notesApi} kept={notesKept} brainstorm={(value) => createBoard('/brainstorm', value)} brainstormDisabled={canAddBoards ? '' : ended ? 'This room has ended.' : peek ? 'Leave the peek to create a brainstorm.' : viewLayout ? 'This view is read-only.' : 'A brainstorm cannot be created here.'} armed={!!armedCreation['/brainstorm']} post={(path, body) => post(path, body)} /></div>
@@ -1996,6 +2040,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     })()}
     </div>
     {canCancel && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}
+    <button type="button" id="header-toggle" className={headerWarning ? 'warning' : undefined} aria-expanded={!headerCollapsed} aria-controls="header" aria-label={headerToggleLabel} title={headerToggleLabel} onClick={toggleHeader}>{headerCollapsed ? (headerWarning ? '⚠' : '▾') : '▴'}</button>
     </div>
     <div ref={conversation} id="left" className="next-conversation" style={focusMode ? { left: focusPanel.x, top: focusPanel.y, width: focusPanel.w, height: focusPanel.h, bottom: 'auto' } : undefined} onPointerMove={moveFocusDrag} onPointerUp={endFocusDrag} onPointerCancel={endFocusDrag}>
     {focusMode && <div id="focus-panel-bar" onPointerDown={(event) => { if ((event.target as Element).closest('button')) return; startFocusDrag('move', event); }}>
