@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planSettings } from '../src/settings.mjs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { planSettings, readPrimaryRoom, writeDefaults, writePrimaryRoom } from '../src/settings.mjs';
 
 const baseAgents = [
   { provider: 'claude', name: 'Ada', model: '' },
@@ -189,4 +192,52 @@ test('planSettings: rejects duplicate names in settings and worker colliding wit
     })),
     /The worker needs a different name from the running discussion agents\./,
   );
+});
+
+test('primary room storage: missing, write/read, clear, corrupt file, and independent of defaults.json', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'settings-primary-'));
+  const primaryPath = join(dir, 'primary-room.json');
+  const defaultsPath = join(dir, 'defaults.json');
+  const errors = [];
+  const origError = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  try {
+    // Missing file means no primary and logs nothing.
+    assert.equal(readPrimaryRoom(primaryPath), null);
+    assert.equal(errors.length, 0);
+
+    // Write and read back atomically.
+    writePrimaryRoom('/tmp/my-primary-room', primaryPath);
+    assert.equal(readPrimaryRoom(primaryPath), '/tmp/my-primary-room');
+    assert.deepEqual(JSON.parse(readFileSync(primaryPath, 'utf8')), { folder: '/tmp/my-primary-room' });
+
+    // Saving agent defaults leaves primary-room.json intact.
+    writeDefaults({ agents: baseAgents, worker: baseWorker }, defaultsPath);
+    assert.equal(readPrimaryRoom(primaryPath), '/tmp/my-primary-room');
+
+    // Clearing removes the choice.
+    writePrimaryRoom(null, primaryPath);
+    assert.equal(existsSync(primaryPath), false);
+    assert.equal(readPrimaryRoom(primaryPath), null);
+
+    // Corrupt JSON logs an error and returns null.
+    writeFileSync(primaryPath, '{not valid json', 'utf8');
+    assert.equal(readPrimaryRoom(primaryPath), null);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /Could not read primary room/);
+
+    // Invalid shape or non-absolute path logs an error and returns null.
+    for (const bad of ['{}', '{"folder":""}', '{"folder":"relative/path"}', '{"folder":42}', '[]']) {
+      errors.length = 0;
+      writeFileSync(primaryPath, bad, 'utf8');
+      assert.equal(readPrimaryRoom(primaryPath), null, bad);
+      assert.equal(errors.length, 1, bad);
+    }
+
+    // Rejects invalid path on write.
+    assert.throws(() => writePrimaryRoom('relative/path', primaryPath), /Invalid primary room path/);
+  } finally {
+    console.error = origError;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -20,6 +20,7 @@ const { values } = parseArgs({
     port: { type: 'string', default: '5566' },
     'no-screen': { type: 'boolean' },
     open: { type: 'boolean' },
+    'open-primary': { type: 'boolean' },
     reopen: { type: 'string' },
     dev: { type: 'boolean' },
     'build-web': { type: 'boolean' },
@@ -121,7 +122,7 @@ async function addRoom(folder, { launch = false, agents, worker, reopen, context
   const ctx = {
     cwd, key, hub, launch, added: !launch, context: context ?? null,
     agentSpecs: agents, workerSpec: worker,
-    port: Number(values.port), noScreen, open: launch && !!values.open,
+    port: Number(values.port), noScreen, open: launch && !!values.open, openPrimary: launch && !!values['open-primary'],
     node: launch ? values.node ?? null : null, peers: launch ? peers : [],
     state: { transcript: [], seen: new Map(), ...(!context && !reopen && ui.isDataAnalysisRoom(cwd) ? { analysis: true } : {}) },
     sessions: new Map(),
@@ -282,12 +283,16 @@ async function applyReload(ctx, { reload: v, ui: next }) {
 }
 
 // A start that can't go on (a taken port with --peer, a bad --node or --peer) ends with its reason.
+let launchCtx;
 try {
-  await addRoom(values.cwd, { launch: true, agents: values.agents, worker: values.worker, reopen: values.reopen });
+  ({ ctx: launchCtx } = await addRoom(values.cwd, { launch: true, agents: values.agents, worker: values.worker, reopen: values.reopen }));
 } catch (err) { console.error(`✗ ${err.message}`); process.exit(1); }
 for (const r of restored) {
   try { await addRoom(r.cwd, { agents: r.agents, worker: r.worker, reopen: r.reopen, context: r.context }); }
   catch (err) { console.error(`✗ The room in ${r.cwd} could not be restored: ${err.message}`); }
+}
+if (values['open-primary'] && !noScreen) {
+  await ui.openPrimaryAtStart(launchCtx);
 }
 // Startup diagnostics, in the background once every room has loaded (start and Restart, not Reload).
 // AGENT_ROOM_NO_STARTUP_CHECKS: for tests, which must not call the real CLIs.

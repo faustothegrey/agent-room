@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,13 +29,13 @@ const queueModule = await import(`./queue.mjs${new URL(import.meta.url).search}`
 const settingsModule = await import(`./settings.mjs${new URL(import.meta.url).search}`);
 const { detectBoardLanguage } = await import(`./screen-events.mjs${new URL(import.meta.url).search}`);
 const { SCHEDULE_TIME_RE } = schedulerModule;
-export const { defaultsFile, validateSettings, readDefaults } = settingsModule;
+export const { defaultsFile, validateSettings, readDefaults, primaryRoomFile, readPrimaryRoom, writePrimaryRoom } = settingsModule;
 const { parseSpec, specFor, writeDefaults, planSettings } = settingsModule;
 export const { branchDiagram, BRANCH_DIAGRAM_LIMIT, WORKER_BRANCH, NOTES, workerPlace, ensureWorktree,
   parsePorcelainConflicts, worktreeStatus, catchUp, checkWorkerReport } = laneModule;
 const { git, gitOk, plural, labelledCommits, lanePlace, existingLanes, workerGitFacts, checkMergeTreeClean, baseKey, pad, clock, real, normalizeTestEvidence } = laneModule;
 
-export const USAGE = `Usage: agent-room [--agents claude,codex] [--worker claude:Worker] [--cwd DIR] [--port 5566] [--no-screen] [--open] [--reopen NAME] [--dev]
+export const USAGE = `Usage: agent-room [--agents claude,codex] [--worker claude:Worker] [--cwd DIR] [--port 5566] [--no-screen] [--open] [--open-primary] [--reopen NAME] [--dev]
                   [--node NAME [--peer NAME=http://ADDRESS:PORT ...]]
 
 Providers: claude, codex, agy (and hermes for --worker only). Each agent is provider[:name[:model]], e.g. --agents claude:Ada:opus,codex:Linus
@@ -53,13 +53,14 @@ A brainstorm sends no work: turn it into a discussion first. Without a Git repos
 By default (npm start) the room is used from the discussion screen in the browser; the terminal
 only shows a log. --no-screen (or npm run terminal): the room is used from the terminal instead,
 and /docs opens each file alone in the browser.
---open opens the discussion screen even without an interactive terminal (for a Dock launcher).
+--open opens the discussion screen even without an interactive terminal.
+--open-primary loads the primary room (if set and not already open) and opens its page (for the Dock launcher).
 --dev (part of npm start, which the Dock app runs too): saving a source module or a rulebook
 reloads it by itself, as /reload does; open pages refresh when their own code changed. cli.mjs
 changes still need /restart. Without --dev (node src/cli.mjs), only /reload does.
 --port: the server's port (default 5566), on every address of this machine, so other devices on
 the LAN can open it too; if it is taken, any free port is used (with --peer, the server stops instead).
-One server runs several rooms, one per folder, each at /r/<room>/__room; /__room opens the first.
+One server runs several rooms, one per folder, each at /r/<room>/__room; /__room opens the primary room (or the first if none is set).
 Open room in folder… (on the screen) opens the folder's room, or asks, then adds one to this server.
 --node NAME: replicate the launch room's (--cwd's) discussions under this node name: each round is saved as a Git
 commit in <root>/.agent-room/ (not the project's repository). --peer NAME=http://ADDRESS:PORT
@@ -364,6 +365,7 @@ function wire(ctx) {
     return ctx.say(line, confirmed, staged && { ...staged, researchKind });
   };
   ctx.screen.newRoom = (body) => newRoom(ctx, body);
+  ctx.screen.setPrimary = (on) => setPrimaryRoom(ctx, on);
   ctx.screen.listRooms = async () => listRooms(ctx);
   ctx.screen.instructions = () => instructionRegistry(ctx);
   if (!agyModelsWarmed) { agyModelsWarmed = true; agyModels(); } // start without delaying room startup
@@ -449,7 +451,7 @@ function header(ctx) {
     return { path: b.path, kind: b.kind, archived: b.archived, section: b.section, current: isCurrent, open: isOpen, closed: isClosed };
   });
   const assemble = ctx.docs?.roomView ?? ((r) => r);
-  return assemble({ folder: ctx.cwd, roomType, previewCommand: readPreviewCommand(ctx.cwd), boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, boards: rows }),
+  return assemble({ folder: ctx.cwd, primary: isPrimaryRoom(ctx), roomType, previewCommand: readPreviewCommand(ctx.cwd), boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, boards: rows }),
     ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
     workerModel: workerSpec ? modelLabel(workerSpec.provider, workerSpec.model) : null, // for the Worker tab's title
     cliSessions: sessionView(ctx),
@@ -832,12 +834,54 @@ export function recordRoom(dir, file = roomsFile()) {
   return rooms;
 }
 
+// Primary room: the room opened by /, /__room, /__next and cold-start --open-primary.
+export function findOpenPrimary(rooms, primary = readPrimaryRoom()) {
+  if (!primary) return null;
+  const target = real(primary);
+  const matches = rooms.filter((r) => real(r.cwd) === target);
+  return matches.find((r) => !r.context) ?? matches[0] ?? null;
+}
+
+export function landingRoom(rooms, primary = readPrimaryRoom()) {
+  if (!rooms.length) return null;
+  return findOpenPrimary(rooms, primary) ?? rooms[0];
+}
+
+function isPrimaryRoom(ctx, primary = readPrimaryRoom()) {
+  return !!primary && real(ctx.cwd) === real(primary);
+}
+
+export function setPrimaryRoom(ctx, on, file = primaryRoomFile()) {
+  const current = readPrimaryRoom(file);
+  const own = real(ctx.cwd);
+  const currentlyPrimary = !!current && real(current) === own;
+  const next = typeof on === 'boolean' ? on : !currentlyPrimary;
+  let folder = current;
+  if (next) {
+    writePrimaryRoom(own, file);
+    folder = own;
+  } else if (currentlyPrimary) {
+    writePrimaryRoom(null, file);
+    folder = null;
+  }
+  const all = ctx.hub ? [...ctx.hub.rooms.values()] : [ctx];
+  for (const r of all) {
+    if (r.stopped || !r.room || !r.worker || !r.screen) continue;
+    r.screen.room = header(r);
+    toScreen(r, { type: 'room', room: r.screen.room });
+  }
+  return { primary: !!folder && real(folder) === own, folder };
+}
+
 // Switch room…: this server's rooms, straight from its list. `pages`: the pages open on each (on
 // any device), so the chooser doesn't offer a room already open in another window.
 export function listRooms(ctx) {
+  const primary = readPrimaryRoom();
+  const primaryReal = primary ? real(primary) : null;
   const rooms = ctx.hub ? [...ctx.hub.rooms.values()] : [ctx];
   return rooms.filter((r) => r.id && r.screen).map((r) => ({ id: r.id, path: roomPath(r) + '__room', root: r.cwd,
-    board: r.screen.room?.active ?? null, pages: r.screen.clients.size, current: r === ctx }))
+    board: r.screen.room?.active ?? null, pages: r.screen.clients.size, current: r === ctx,
+    ...(primaryReal && real(r.cwd) === primaryReal ? { primary: true } : {}) }))
     .sort((a, b) => a.root.localeCompare(b.root));
 }
 const roomPath = (ctx) => `/r/${ctx.id}/`;
@@ -949,13 +993,47 @@ export async function start(ctx) {
   out(ctx, `Room screen: ${screenUrl}`);
   // A room added later (Open room in folder…, or brought back by Restart) opens in its own window.
   if (ctx.added) return;
-  // The server's address, which opens its first room: what the Dock app reads from the log.
-  console.log(`Discussion screen: ${base}__room${tty || ctx.open ? ' (opening it in your browser)' : ''}`);
+  // The server's address, which opens its primary (or first) room: what the Dock app reads from the log.
+  console.log(`Discussion screen: ${base}__room${tty || ctx.open || ctx.openPrimary ? ' (opening it in your browser)' : ''}`);
   if (!ctx.node) for (const address of lanAddresses()) console.log(`  LAN: http://${address}:${hubOf(ctx).server.address().port}/__room`);
   console.log('Use the rooms from the browser. This terminal only shows a log; Shutdown server there, or Ctrl-C here, ends them all.\n');
+  if (ctx.openPrimary) return;
   if (ctx.open) {
     await new Promise((done, fail) => execFile('open', [screenUrl], (err) => err ? fail(err) : done()));
   } else if (tty) browse(screenUrl);
+}
+
+// Cold start with --open-primary: after the launch room and any restored rooms have loaded,
+// ensure the primary room is open (loading it with saved defaults, or the launch room's settings),
+// then open its page once in the browser. Falls back to the launch room if unset, missing, or failed.
+export async function openPrimaryAtStart(launchCtx) {
+  let target = launchCtx;
+  const primary = readPrimaryRoom();
+  if (primary) {
+    const rooms = launchCtx.hub ? [...launchCtx.hub.rooms.values()].filter((r) => r.id && r.screen) : [launchCtx];
+    const existing = findOpenPrimary(rooms, primary);
+    if (existing) {
+      target = existing;
+    } else if (!existsSync(primary) || !statSync(primary).isDirectory()) {
+      console.error(`✗ Primary room ${primary} could not be opened: folder does not exist.`);
+    } else {
+      try {
+        const defaults = readDefaults();
+        const { ctx: room } = await launchCtx.hub.addRoom(primary, {
+          agents: defaults ? defaults.agents.map(specFor).join(',') : launchCtx.agentSpecs,
+          worker: defaults ? specFor(defaults.worker) : launchCtx.workerSpec ?? 'claude:Worker',
+        });
+        target = room;
+      } catch (err) {
+        console.error(`✗ Primary room ${primary} could not be opened: ${err.message}`);
+      }
+    }
+  }
+  const base = await viewerUrl(target);
+  const screenUrl = `${base.slice(0, -1)}${roomPath(target)}__room`;
+  await new Promise((done, fail) => execFile('open', [screenUrl], (err) => err ? fail(err) : done()))
+    .catch((err) => console.error(`✗ Could not open browser: ${err.message}`));
+  return target;
 }
 
 const browse = (url) => execFile('open', [url], (err) => err && console.log(red(`✗ ${err.message}`)));
@@ -1668,19 +1746,16 @@ function attentionItems(rooms) {
     });
     return;
   }
-  if (url.pathname === '/__next') {
-    if (!rooms.length) return send(404, 'text/plain; charset=utf-8', 'This server has no room open.');
-    res.writeHead(302, { location: `${roomPath(rooms[0])}__room${url.search}` });
+  if (url.pathname === '/__next' || url.pathname === '/__room' || url.pathname === '/') {
+    const target = landingRoom(rooms);
+    if (!target) return send(404, 'text/plain; charset=utf-8', 'This server has no room open.');
+    const search = url.pathname === '/__next' ? url.search : '';
+    res.writeHead(302, { location: `${roomPath(target)}__room${search}` });
     return res.end();
   }
   if (url.pathname.startsWith('/__next/') || url.pathname === '/__preview-picker.js') {
     if (!rooms.length) return send(404, 'text/plain; charset=utf-8', 'This server has no room open.');
     return rooms[0].docs.handle(req, res, rooms[0].cwd, rooms[0].screen);
-  }
-  if (url.pathname === '/__room' || url.pathname === '/') {
-    if (!rooms.length) return send(404, 'text/plain; charset=utf-8', 'This server has no room open.');
-    res.writeHead(302, { location: `${roomPath(rooms[0])}__room` });
-    return res.end();
   }
   if (url.pathname === '/__shutdown') {
     if (req.method !== 'POST' || !rooms[0]?.docs.fromOwnPage(req)) return send(403, 'text/plain; charset=utf-8', 'Refused: only a room page can shut the server down.');

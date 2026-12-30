@@ -356,7 +356,7 @@ function handleScreen(req, res, url, dir, screen) {
       (err) => send(400, 'text/plain; charset=utf-8', err.message));
     return true;
   }
-  if (['/__say', '/__show', '/__work', '/__workerinfo', '/__newroom', '/__retry', '/__agent-enabled', '/__follow-up-permission', '/__cancelclose', '/__stopworker', '/__discard', '/__merge', '/__catchup'].includes(url.pathname)) {
+  if (['/__say', '/__show', '/__work', '/__workerinfo', '/__newroom', '/__primary', '/__retry', '/__agent-enabled', '/__follow-up-permission', '/__cancelclose', '/__stopworker', '/__discard', '/__merge', '/__catchup'].includes(url.pathname)) {
     if (req.method !== 'POST' || !fromOwnPage(req)) { send(403, 'text/plain; charset=utf-8', 'Refused: only the room page can send input.'); return true; }
     readJson(req, ['/__say', '/__work'].includes(url.pathname) ? ATTACH_TOTAL * 1.4 : undefined).then((body) => {
       if (url.pathname === '/__newroom') {
@@ -364,6 +364,14 @@ function handleScreen(req, res, url, dir, screen) {
         // {}: the chooser's answer; { token }: Create room for that answer (see newRoom in ui.mjs).
         return screen.newRoom(body ?? {}).then((r) => send(200, 'application/json', JSON.stringify(r)),
           (err) => send(err.status ?? 500, 'text/plain; charset=utf-8', err.message));
+      }
+      if (url.pathname === '/__primary') {
+        if (screen.peek) return send(409, 'text/plain; charset=utf-8', 'Read-only: return to the active board first.');
+        if (screen.isViewing?.(req.headers['x-view-client'])) return send(409, 'text/plain; charset=utf-8', 'Read-only: return to this node before changing the primary room.');
+        if (!screen.setPrimary) return send(409, 'text/plain; charset=utf-8', 'Primary room is unavailable in this room.');
+        return Promise.resolve().then(() => screen.setPrimary(body?.primary)).then(
+          (result) => send(200, 'application/json', JSON.stringify(result)),
+          (err) => send(err.status ?? 400, 'text/plain; charset=utf-8', err.message));
       }
       if (url.pathname === '/__show') {
         const target = typeof body?.file === 'string' ? servable(dir, body.file, screen) : null;
