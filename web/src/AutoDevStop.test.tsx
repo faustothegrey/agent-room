@@ -27,7 +27,7 @@ it('shows running, paused, and finished auto dev on both tabs and restarts from 
   expect(screen.getByText('Do the work')).toBeTruthy(); await user.click(screen.getByRole('button', { name: 'Restart auto dev (5 more)' }));
   await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => url === '__say' && JSON.parse(String(init?.body)).text === '/autodev')).toBe(true));
   Source.current.send({ type: 'room', room: { ...room, autoDev: { ...auto, status: 'paused', reason: 'failed', offer: { error: 'missing quotes' } } } }); expect(screen.getByText('The latest agreed instruction can’t be sent: missing quotes.')).toBeTruthy();
-  Source.current.send({ type: 'room', room: { ...room, autoDev: { ...auto, status: 'finished' } } }); expect(screen.getByText('Auto dev finished · review and merge its worker branch')).toBeTruthy();
+  Source.current.send({ type: 'room', room: { ...room, autoDev: { ...auto, status: 'finished' } } }); expect(screen.getByText('Auto dev finished')).toBeTruthy();
 });
 
 it('puts the Start offer in the latest agreed summary and sends the command', async () => {
