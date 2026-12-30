@@ -1255,3 +1255,112 @@ test('header() caches trail lookups across ordinary header updates and refreshes
   assert.equal(ctx.screen.room.trail?.later.length, 0);
   assert.ok(!ctx.screen.peek?.trail?.later.some((entry) => entry.name === cName || entry.ref?.includes(cName)));
 });
+
+test('brainstorm conversion ends a sibling Peek on the converted brainstorm while refreshing Peeks on other boards', async (t) => {
+  const { handleLine, reloaded } = await import('../src/ui.mjs');
+  const { createRoom } = await import('../src/room.mjs');
+  const docs = await import('../src/docs.mjs');
+  const usage = await import('../src/usage.mjs');
+
+  const cwd = mkdtempSync(join(tmpdir(), 'convert-peek-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+  const rooms = new Map();
+  const makeUiCtx = (id, keySuffix = '') => {
+    const state = { transcript: [], seen: new Map() };
+    const fake = (name) => ({ name, provider: 'claude', turn: async () => 'PASS' });
+    const events = [];
+    const ctx = {
+      id,
+      cwd,
+      key: `${cwd}${keySuffix}`,
+      hub: { rooms, noScreen: false },
+      state,
+      sessions: new Map(),
+      room: createRoom([fake('A'), fake('B')], state),
+      worker: fake('W'),
+      agentSpecs: 'claude:A,claude:B',
+      workerSpec: 'claude:W',
+      docs: { ...docs, broadcast: (_screen, ev) => events.push(ev) },
+      usage: { ...usage, fetchQuota: async () => null },
+      totals: {},
+      screen: { clients: new Set(), transcript: state.transcript, worker: [] },
+      logPath: null,
+      board: null,
+      events,
+    };
+    rooms.set(ctx.key, ctx);
+    return ctx;
+  };
+
+  // Brainstorm to be converted (closed, active in brainstorms/)
+  const bName = '2026-12-10-idea-to-convert';
+  const bDir = join(cwd, 'brainstorms', bName);
+  mkdirSync(join(bDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(bDir, 'transcripts', 'session-2026-12-10-0900.md'), '# Idea\n');
+
+  // Another closed sprint that was continued from the brainstorm
+  const otherName = '2026-12-11-follow-up';
+  const otherDir = join(cwd, 'discussions', 'archive', otherName);
+  mkdirSync(join(otherDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(otherDir, '.continued-from'), `from: brainstorms/${bName}\nstatus: verified\ntranscript: session-2026-12-10-0900.md\n`);
+  checkpointsStore.setClosed(cwd, otherName, true);
+
+  // Live board for sibling contexts
+  const liveName = '2026-12-12-live';
+  const liveDir = join(cwd, 'discussions', liveName);
+  mkdirSync(join(liveDir, 'transcripts'), { recursive: true });
+  const liveLog = join(liveDir, 'transcripts', 'session-2026-12-12-1000.md');
+  writeFileSync(liveLog, '# Live\n');
+
+  // Context 1: runs conversion; Context 2: peeking at brainstorm being converted; Context 3: peeking at otherName
+  const ctxMain = makeUiCtx('main', '');
+  ctxMain.board = { name: liveName, dir: liveDir, title: 'Live', continued: false };
+  ctxMain.logPath = liveLog;
+
+  const ctxPeekConverted = makeUiCtx('peek-converted', '#d1');
+  ctxPeekConverted.board = { name: liveName, dir: liveDir, title: 'Live', continued: false };
+  ctxPeekConverted.logPath = liveLog;
+
+  const ctxPeekOther = makeUiCtx('peek-other', '#d2');
+  ctxPeekOther.board = { name: liveName, dir: liveDir, title: 'Live', continued: false };
+  ctxPeekOther.logPath = liveLog;
+
+  await reloaded(ctxMain);
+  await handleLine(`/peek brainstorms/${bName}`, ctxPeekConverted);
+  await handleLine(`/peek archive/${otherName}`, ctxPeekOther);
+  assert.equal(ctxPeekConverted.screen.peek?.path, `brainstorms/${bName}`);
+  assert.equal(ctxPeekOther.screen.peek?.path, `discussions/archive/${otherName}`);
+  assert.equal(ctxPeekOther.screen.peek?.trail?.earlier[0]?.ref, `brainstorms/${bName}`);
+
+  ctxPeekConverted.events.length = 0;
+  ctxPeekOther.events.length = 0;
+
+  // Convert brainstorm -> sprint
+  await handleLine(`/convert brainstorms/${bName}`, ctxMain);
+
+  // Sibling peeking at the converted brainstorm exits Peek and resets back to its live board.
+  assert.equal(ctxPeekConverted.screen.peek, null);
+  assert.ok(ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek === null));
+  assert.ok(!ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek !== null));
+
+  // Sibling peeking at another board stays in Peek and gets its trail refreshed to discussions/<bName>.
+  assert.equal(ctxPeekOther.screen.peek?.path, `discussions/archive/${otherName}`);
+  assert.equal(ctxPeekOther.screen.peek?.trail?.earlier[0]?.ref, `discussions/${bName}`);
+  assert.ok(ctxPeekOther.events.some((ev) => ev.type === 'reset' && ev.peek?.trail?.earlier[0]?.ref === `discussions/${bName}`));
+
+  // Also test the brainstorm -> research conversion path (convertBrainstormToNoWorker)
+  const b2Name = '2026-12-13-idea-to-research';
+  const b2Dir = join(cwd, 'brainstorms', b2Name);
+  mkdirSync(join(b2Dir, 'transcripts'), { recursive: true });
+  writeFileSync(join(b2Dir, 'transcripts', 'session-2026-12-13-0900.md'), '# Idea 2\n');
+
+  await handleLine(`/peek brainstorms/${b2Name}`, ctxPeekConverted);
+  assert.equal(ctxPeekConverted.screen.peek?.path, `brainstorms/${b2Name}`);
+  ctxPeekConverted.events.length = 0;
+
+  await handleLine(`/convert brainstorms/${b2Name} research`, ctxMain);
+  assert.equal(ctxPeekConverted.screen.peek, null);
+  assert.ok(ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek === null));
+  assert.ok(!ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek !== null));
+});

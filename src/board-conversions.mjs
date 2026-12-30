@@ -181,6 +181,10 @@ export function createBoardConversions({
         c.screen.doc = `discussions/${name}/` + c.screen.doc.slice(`${BRAINSTORMS}/${name}/`.length);
         toScreen(c, { type: 'doc', file: c.screen.doc });
       }
+      if (c.screen.peek?.path === `${BRAINSTORMS}/${name}`) {
+        c.screen.peek = null;
+        if (c.docs?.resetEvent) toScreen(c, c.docs.resetEvent(c.screen));
+      }
       toScreen(c, { type: 'moved', from: `${BRAINSTORMS}/${name}`, to: `discussions/${name}` });
     }
     invalidateTrails?.(ctx);
@@ -326,6 +330,10 @@ export function createBoardConversions({
       if (c.screen.doc?.startsWith(`${BRAINSTORMS}/${name}/`)) {
         c.screen.doc = `discussions/${name}/` + c.screen.doc.slice(`${BRAINSTORMS}/${name}/`.length);
         toScreen(c, { type: 'doc', file: c.screen.doc });
+      }
+      if (c.screen.peek?.path === `${BRAINSTORMS}/${name}`) {
+        c.screen.peek = null;
+        if (c.docs?.resetEvent) toScreen(c, c.docs.resetEvent(c.screen));
       }
       toScreen(c, { type: 'moved', from: `${BRAINSTORMS}/${name}`, to: `discussions/${name}` });
     }

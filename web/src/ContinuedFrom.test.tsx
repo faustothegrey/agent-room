@@ -437,3 +437,78 @@ it('puts the trail in Actions menu on phones, including during Peek when regular
     fetchMock.mock.calls.some(([url, init]) => url === '__say' && JSON.parse(init.body).text === '/peek 2026-12-21-later-board'),
   ).toBe(true));
 });
+
+it('displays "continues this board" for queue-started boards under Later and keeps "continued from" under Earlier (desktop and phone)', () => {
+  const trail = {
+    earlier: [
+      {
+        status: 'available' as const,
+        verb: 'continued from' as const,
+        reason: null,
+        from: 'brainstorms/2026-12-10-origin',
+        ref: 'brainstorms/archive/2026-12-10-origin',
+        title: 'Earlier Origin',
+        kind: 'brainstorm' as const,
+        url: null,
+        peekRef: 'brainstorms/archive/2026-12-10-origin',
+      },
+    ],
+    later: [
+      {
+        status: 'available' as const,
+        verb: 'continued from' as const,
+        reason: null,
+        from: 'discussions/2026-12-13-follow-sprint',
+        ref: 'discussions/2026-12-15-child',
+        title: 'Later Child',
+        kind: 'sprint' as const,
+        url: null,
+        peekRef: '2026-12-15-child',
+      },
+    ],
+  };
+
+  // Desktop
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: { ...baseRoom, trail },
+    input: true,
+    messages: [],
+    peek: null,
+    doc: null,
+  });
+
+  const desktopTrail = document.getElementById('disc-trail')!;
+  const desktopEarlier = desktopTrail.querySelector('[data-trail-group="earlier"]')!;
+  const desktopLater = desktopTrail.querySelector('[data-trail-group="later"]')!;
+  expect(desktopEarlier.querySelector('.trail-verb')?.textContent).toBe('continued from');
+  expect(desktopLater.querySelector('.trail-verb')?.textContent).toBe('continues this board');
+  cleanup();
+
+  // Phone menu
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('max-width: 600px'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: { ...baseRoom, trail },
+    input: true,
+    messages: [],
+    peek: null,
+    doc: null,
+  });
+
+  const phoneTrail = document.getElementById('disc-trail')!;
+  expect(document.getElementById('actions-menu')!.contains(phoneTrail)).toBe(true);
+  expect(phoneTrail.querySelector('[data-trail-group="earlier"] .trail-verb')?.textContent).toBe('continued from');
+  expect(phoneTrail.querySelector('[data-trail-group="later"] .trail-verb')?.textContent).toBe('continues this board');
+});

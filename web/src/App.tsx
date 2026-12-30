@@ -1999,12 +1999,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     };
     const renderEntry = (entry: TrailEntry, groupKey: 'earlier' | 'later', index: number) => {
       const isLaterChange = groupKey === 'later' && entry.verb === 'changes';
+      const verbLabel = groupKey === 'later' && entry.verb === 'continued from' ? 'continues this board' : entry.verb;
       const itemKey = `${groupKey}:${entry.status}:${entry.from}:${entry.verb}:${index}`;
       if (entry.status === 'unavailable') {
         return (
           <span key={itemKey} className={'trail-item unavailable' + (isLaterChange ? ' changed' : '')} title={entry.from}>
             <span className="trail-title">Board unavailable</span>
-            <span className="trail-meta"><span className="trail-verb">{entry.verb}</span>{entry.reason ? ` — ${entry.reason}` : ''}</span>
+            <span className="trail-meta"><span className="trail-verb">{verbLabel}</span>{entry.reason ? ` — ${entry.reason}` : ''}</span>
           </span>
         );
       }
@@ -2012,7 +2013,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       const body = (
         <>
           <span className="trail-title">{isLaterChange && <span className="trail-warn" aria-hidden="true">⚠ </span>}{entry.title}</span>
-          <span className="trail-meta"><span className="trail-verb">{entry.verb}</span>{entry.reason ? ` — ${entry.reason}` : ''}</span>
+          <span className="trail-meta"><span className="trail-verb">{verbLabel}</span>{entry.reason ? ` — ${entry.reason}` : ''}</span>
         </>
       );
       const cls = 'trail-item' + (isLaterChange ? ' changed' : '');
