@@ -336,7 +336,7 @@ export interface EventsRequest { method?: string; url?: string }
 // Successful page and asset responses have a 200 status; missing assets/builds return plain text 404,
 // and unsupported methods return plain text 405. The SSE endpoint writes ScreenEvent frames.
 export type NextRouteStatus = 200 | 404 | 405;
-// The hub redirects the root page to the first room, or returns 404 when no room is open.
+// The hub redirects the root page to the primary room if open, otherwise the first room, or returns 404 when no room is open.
 export type RootNextRouteStatus = 302 | 404;
 export type NextRouteBody = string | Uint8Array;
 export type EventStreamFrame = ScreenEvent;

@@ -293,12 +293,22 @@ test('--open-primary loads valid primary and opens it once; unset and missing fa
     // 3. Missing primary folder: logs why and opens launch room once.
     writePrimaryRoom(missingDir, join(home, '.config', 'agent-room', 'primary-room.json'));
     const missing = await runCliWithFakeOpen({ home, cwd: launchDir, flags: ['--open-primary'], waitForRooms: 1 });
-    assert.match(missing.stderr, /Primary room .* could not be opened/);
+    assert.match(missing.stderr, /Primary room .* could not be opened: folder does not exist\./);
     assert.equal(missing.opened.length, 1);
     assert.equal(missing.opened[0], missing.roomUrls[0]);
     assert.deepEqual(missing.health.rooms.map((r) => r.root), [launchDir]);
 
-    // 4. Unset primary: opens launch room once with no error.
+    // 4. Primary path is a file, not a folder: logs why and opens launch room once.
+    const filePath = join(home, 'not-a-folder.txt');
+    writeFileSync(filePath, 'hello', 'utf8');
+    writePrimaryRoom(filePath, join(home, '.config', 'agent-room', 'primary-room.json'));
+    const notDir = await runCliWithFakeOpen({ home, cwd: launchDir, flags: ['--open-primary'], waitForRooms: 1 });
+    assert.match(notDir.stderr, /Primary room .* could not be opened: path is not a folder\./);
+    assert.equal(notDir.opened.length, 1);
+    assert.equal(notDir.opened[0], notDir.roomUrls[0]);
+    assert.deepEqual(notDir.health.rooms.map((r) => r.root), [launchDir]);
+
+    // 5. Unset primary: opens launch room once with no error.
     writePrimaryRoom(null, join(home, '.config', 'agent-room', 'primary-room.json'));
     const unset = await runCliWithFakeOpen({ home, cwd: launchDir, flags: ['--open-primary'], waitForRooms: 1 });
     assert.equal(unset.opened.length, 1);

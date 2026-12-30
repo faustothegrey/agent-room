@@ -60,7 +60,7 @@ reloads it by itself, as /reload does; open pages refresh when their own code ch
 changes still need /restart. Without --dev (node src/cli.mjs), only /reload does.
 --port: the server's port (default 5566), on every address of this machine, so other devices on
 the LAN can open it too; if it is taken, any free port is used (with --peer, the server stops instead).
-One server runs several rooms, one per folder, each at /r/<room>/__room; /__room opens the primary room (or the first if none is set).
+One server runs several rooms, one per folder, each at /r/<room>/__room; /__room opens the primary room if open, otherwise the first.
 Open room in folder… (on the screen) opens the folder's room, or asks, then adds one to this server.
 --node NAME: replicate the launch room's (--cwd's) discussions under this node name: each round is saved as a Git
 commit in <root>/.agent-room/ (not the project's repository). --peer NAME=http://ADDRESS:PORT
@@ -1014,10 +1014,15 @@ export async function openPrimaryAtStart(launchCtx) {
     const existing = findOpenPrimary(rooms, primary);
     if (existing) {
       target = existing;
-    } else if (!existsSync(primary) || !statSync(primary).isDirectory()) {
-      console.error(`✗ Primary room ${primary} could not be opened: folder does not exist.`);
     } else {
       try {
+        let stat;
+        try { stat = statSync(primary); }
+        catch (err) {
+          if (err.code === 'ENOENT') throw new Error('folder does not exist.');
+          throw err;
+        }
+        if (!stat.isDirectory()) throw new Error('path is not a folder.');
         const defaults = readDefaults();
         const { ctx: room } = await launchCtx.hub.addRoom(primary, {
           agents: defaults ? defaults.agents.map(specFor).join(',') : launchCtx.agentSpecs,
@@ -1613,7 +1618,7 @@ async function viewerUrl(ctx) {
 
 // Every request goes to one room, named by its address: /r/<id>/… is served by that room alone,
 // from its own folder and state (docs.mjs keeps file access inside that folder). The few addresses
-// without a room are the server's: its heartbeat, attention items, Shutdown, /__room (the first room's page) and
+// without a room are the server's: its heartbeat, attention items, Shutdown, /__room (the primary room's page if open, otherwise the first) and
 // /replica/… (the launch room's peer endpoint, unchanged for peers).
 // A WebSocket upgrade for /r/<id>/…: that room's terminal pane, or nothing (the socket is closed).
 export function upgrade(hub, req, socket, head) {

@@ -1,6 +1,6 @@
 -- Compile with the docs/reference/Launch.md ("macOS Dock launcher") commands (osacompile -s: a stay-open app). This launcher intentionally
 -- uses this project only. It serves nothing itself: if agent-room's server (one process for all its
--- rooms) answers on port 5566 it opens its primary room's page (or the first room if none is set); otherwise it starts the server with
+-- rooms) answers on port 5566 it opens its primary room's page if open, otherwise the first room; otherwise it starts the server with
 -- npm start, without replication (add --node Mac --peer charon=http://192.168.178.70:5566 to turn it on). Then it follows the heartbeat (/__health):
 -- clicking the Dock icon again reopens the page, Quit shuts the server down (every room), and the
 -- app quits once the server has stopped.
@@ -110,7 +110,7 @@ on idle
     quit
 end idle
 
--- Clicking the Dock icon while the server runs reopens its primary room's page (or the first room if none is set).
+-- Clicking the Dock icon while the server runs reopens its primary room's page if open, otherwise the first room.
 on reopen
     try
         if roomUrl is not missing value then do shell script "/usr/bin/open " & quoted form of (roomUrl & "/__room")
