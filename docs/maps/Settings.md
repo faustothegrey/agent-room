@@ -1,13 +1,13 @@
 # Settings
 
-**Promise:** Validate agent and worker choices, determine where changes apply, and read and write shared defaults.
+**Promise:** Validate agent and worker choices, determine where changes apply, and read and write shared defaults and the primary room choice.
 
 ```mermaid
 flowchart LR
   Specs["Specs<br/>Parse & format agent/worker specs"]
   Validator["Validator<br/>Check providers, names & models"]
   Planner["Planner<br/>Scope rules for unstarted vs started boards"]
-  DefaultsStore["DefaultsStore<br/>Read & atomically write defaults.json"]
+  DefaultsStore["DefaultsStore<br/>Read & atomically write defaults.json & primary-room.json"]
 
   Specs -->|feeds specs to| Planner
   Validator -->|checks choices for| Planner
@@ -16,7 +16,7 @@ flowchart LR
 
 ## Source files
 
-- `src/settings.mjs` — spec parsing and formatting, settings validation, pure scope planning (`planSettings`) and reading and atomic writing of `~/.config/agent-room/defaults.json`.
+- `src/settings.mjs` — spec parsing and formatting, settings validation, pure scope planning (`planSettings`), and reading and atomic writing of `~/.config/agent-room/defaults.json` and `~/.config/agent-room/primary-room.json`.
 
 ## What remains hard to draw
 

@@ -27,7 +27,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstub
 
 it('switches room from a chooser of this server rooms, in this tab or a new window', async () => {
   const rooms = [{ id: 'a', path: '/r/a/__room', root: '/Users/me/my-room', board: 'discussions/live', pages: 1, current: true },
-    { id: 'b', path: '/r/b/__room', root: '/Users/me/other', board: null, pages: 0, current: false },
+    { id: 'b', path: '/r/b/__room', root: '/Users/me/other', board: null, pages: 0, current: false, primary: true },
     { id: 'c', path: '/r/c/__room', root: '/Users/me/busy', board: 'discussions/x', pages: 2, current: false }];
   answer = (url) => url === '__rooms' ? ok(rooms) : ok([]);
   const navigate = vi.fn(), open = vi.spyOn(window, 'open').mockReturnValue(null);
@@ -39,7 +39,7 @@ it('switches room from a chooser of this server rooms, in this tab or a new wind
   const options = [...groups[0].querySelectorAll('option')];
   expect(options.map((o) => [o.textContent, o.disabled])).toEqual([
     ['/Users/me/my-room · discussions/live · 1 page open (current)', true],
-    ['/Users/me/other · No sprint started · 0 pages open', false],
+    ['/Users/me/other (primary) · No sprint started · 0 pages open', false],
     ['/Users/me/busy · discussions/x · 2 pages open (open in another window)', true]]);
   fireEvent.change(chooser, { target: { value: 'window:/r/b/__room' } });
   expect(open).toHaveBeenCalledWith(new URL('/r/b/__room', location.href).href, '_blank', expect.stringMatching(/^width=/));
@@ -109,6 +109,25 @@ it('opens a room in a folder: asks before creating one, says when it is already 
   await user.click(screen.getByRole('button', { name: 'Open room in folder…' }));
   expect(await within(log()).findByText("✗ Open room: This room can't open another one.")).toBeTruthy();
   reset({ newRoom: false }); expect(screen.queryByRole('button', { name: 'Open room in folder…' })).toBeNull();
+});
+
+it('toggles the primary room from the Room menu and hides it on read-only pages', async () => {
+  answer = (url, body) => url === '__primary' ? ok({ primary: !!body?.primary, folder: body?.primary ? room.folder : null }) : ok([]);
+  render(<App version="one" refresh={() => {}} />); reset(); const user = userEvent.setup();
+  const makeBtn = screen.getByRole('button', { name: 'Make primary room' });
+  await user.click(makeBtn);
+  expect(bodies('__primary')).toEqual([{ primary: true }]);
+  const clearBtn = await screen.findByRole('button', { name: 'Primary room ✓' });
+  expect(within(log()).getByText('This room is now the primary room.')).toBeTruthy();
+  await user.click(clearBtn);
+  expect(bodies('__primary')).toEqual([{ primary: true }, { primary: false }]);
+  expect(await screen.findByRole('button', { name: 'Make primary room' })).toBeTruthy();
+  expect(within(log()).getByText('Cleared the primary room.')).toBeTruthy();
+  // Hidden on read-only pages (peeking or watch-only).
+  reset({ peek: { name: '2026-11-20-old', ref: 'discussions/2026-11-20-old', path: 'discussions/2026-11-20-old', kind: 'sprint', title: 'Old', messages: [], doc: null } });
+  expect(screen.queryByRole('button', { name: /primary room/i })).toBeNull();
+  reset({ input: false });
+  expect(screen.queryByRole('button', { name: /primary room/i })).toBeNull();
 });
 
 it('shows peers with reachability and pairs after confirming both folders; warns when peers are unreachable', async () => {

@@ -4,13 +4,13 @@ This file covers the browser room page layout (header, tabs, Boards list, Side p
 
 ## Page URLs and bookmarks
 
-The React page is served at `__room` in each room; `__next` redirects there, and its assets use room-relative `__next/` addresses. Root `/__next` redirects to the first room's `/__room`; room-specific `__next` bookmarks redirect to that room's `/__room`.
+The React page is served at `__room` in each room; `__next` redirects there, and its assets use room-relative `__next/` addresses. Root `/`, `/__room`, and `/__next` (keeping `/__next`'s query string) redirect to the primary room's `/__room` if it is open (preferring its base context when several boards are open in that folder), otherwise to the first room's `/__room`; room-specific `__next` bookmarks redirect to that room's `/__room`.
 
 ## The header
 
 The header has three zones:
 
-- **Room (blue):** **`<folder name> ▾`** (the last part of the room's root path), whose menu holds **Switch room…**, **Open room in folder…**, **Peers…**, and **Quit room**. Hover or focus the room name for the full **root folder** and, when replication is on, its replication line. Under the room name is the server machine's short name (hostname up to the first dot, or LAN IPv4 address; long names are cut with `…`), kept while the server is down, an amber `⚠` to its right when a replication peer is unreachable (hover for how many; hidden while the server is down; click to open **Peers…**), and the **Voice** announcements switch (`🔇 Voice` / `🔊 Voice`).
+- **Room (blue):** **`<folder name> ▾`** (the last part of the room's root path), whose menu holds **Switch room…**, **Open room in folder…**, **Make primary room** (or **Primary room ✓** when already primary; hidden on read-only pages), **Peers…**, and **Quit room**. Hover or focus the room name for the full **root folder** and, when replication is on, its replication line. Under the room name is the server machine's short name (hostname up to the first dot, or LAN IPv4 address; long names are cut with `…`), kept while the server is down, an amber `⚠` to its right when a replication peer is unreachable (hover for how many; hidden while the server is down; click to open **Peers…**), and the **Voice** announcements switch (`🔇 Voice` / `🔊 Voice`).
 - **Activity (green, always shown above 600px; hidden when empty at 600px or less):** system messages on the left (latest two lines, errors in red, full text on hover, kept across board switches), and on the right every open sprint whose worker is working, one per line as `<title> · Worker is working` (the shown sprint included). A live discussion, summary, or closing-statement agent failure stays pinned above the system messages until dismissed; newer failures replace it and count earlier undismissed failures. Reloading clears the pinned line.
 - **Monitoring (amber):** the monitor panel with subscription usage gauges (stacked in rows at 600px wide or less) and per-provider health warnings (see [Usage and quota](Providers.md#usage-and-quota) and [Provider health and monitoring](Providers.md#provider-health-and-monitoring)).
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { CodeInfo, Gauge, HealthReply, Monitor, NewRoomReply, NewRoomRequest, PairCheck, PairRequest, QuotaAt, Replica, RoomEntry, ViewedLine } from '../../src/contract';
+import type { CodeInfo, Gauge, HealthReply, Monitor, NewRoomReply, NewRoomRequest, PairCheck, PairRequest, PrimaryRoomReply, PrimaryRoomRequest, QuotaAt, Replica, RoomEntry, ViewedLine } from '../../src/contract';
 
 // The page header's Room and Monitoring zones, as on /__room: the room menu (Quit room), the
 // server machine's name, and the quota gauges with each provider's health; and, at the top of the
@@ -122,15 +122,15 @@ function replicaLine(replica: Replica, active: string | null, viewing: ViewedLin
 }
 type Ask = { text: string; checkbox?: string; buttons: [string, ((checked: boolean) => unknown)?][]; done: (value: unknown) => void };
 type Props = {
-  children?: ReactNode; roomName: string; folder: string | null; active: string | null; replica: Replica | null; replicaOff: string | null; viewing: ViewedLine | null; newRoom: boolean; readOnly: boolean;
-  post: (path: '__newroom' | '__pair', body: NewRoomRequest | PairRequest) => Promise<Response>; status: (text: string, error?: boolean) => void; navigate: (url: string) => void; code: CodeInfo | null | undefined; gauges: Gauge[] | null | undefined; at: QuotaAt | null | undefined; monitor: Monitor;
+  children?: ReactNode; roomName: string; folder: string | null; active: string | null; primary?: boolean; canSetPrimary?: boolean; onPrimaryChange?: (next: boolean) => void; replica: Replica | null; replicaOff: string | null; viewing: ViewedLine | null; newRoom: boolean; readOnly: boolean;
+  post: (path: '__newroom' | '__pair' | '__primary', body: NewRoomRequest | PairRequest | PrimaryRoomRequest) => Promise<Response>; status: (text: string, error?: boolean) => void; navigate: (url: string) => void; code: CodeInfo | null | undefined; gauges: Gauge[] | null | undefined; at: QuotaAt | null | undefined; monitor: Monitor;
   openHealth: () => void; ended: boolean; restarting: boolean; command: (text: string) => void; shutdown: () => void; serverChanged: () => void;
   serverSlot: HTMLElement | null; // where the server menu goes: the top of the left bar
   voiceOn?: boolean; voiceSupported?: boolean; onVoiceToggle?: (next: boolean) => void;
   onPeerWarning?: (text: string | null) => void;
   onServerState?: (state: 'up' | 'down' | null) => void;
 };
-export function RoomZones({ children, roomName, folder, active, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot, voiceOn, voiceSupported, onVoiceToggle, onPeerWarning, onServerState }: Props) {
+export function RoomZones({ children, roomName, folder, active, primary, canSetPrimary, onPrimaryChange, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot, voiceOn, voiceSupported, onVoiceToggle, onPeerWarning, onServerState }: Props) {
   // A modal question drawn in the page, as ask() does: each button's act runs inside its click (so
   // it may open a window); the promise resolves to what it returns (undefined for Escape).
   const [question, setQuestion] = useState<Ask | null>(null);
@@ -203,6 +203,16 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
       if (win && r.url) win.location.href = nextUrl(r.url);
       status((r.existing ? 'Opened the room already in ' : 'Opened a new room in ') + r.folder + (win ? '' : ' at ' + r.url + ' (the browser blocked the new window)') + '. This room keeps running.');
     } catch (err) { win?.close(); status('✗ Open room: ' + (err instanceof Error ? err.message : String(err)), true); }
+  };
+  const togglePrimary = async () => {
+    closeMenus();
+    try {
+      const res = await post('__primary', { primary: !primary });
+      if (!res.ok) { status('✗ Primary room: ' + await res.text(), true); return; }
+      const r = await res.json() as PrimaryRoomReply;
+      onPrimaryChange?.(r.primary);
+      status(r.primary ? 'This room is now the primary room.' : 'Cleared the primary room.');
+    } catch (err) { status('✗ Primary room: ' + (err instanceof Error ? err.message : String(err)), true); }
   };
   // Peers…: the replication peers, with their reachability and Pair buttons.
   const [peersOpen, setPeersOpen] = useState(false);
@@ -282,6 +292,7 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
         <div className="menu-items">
           <button type="button" disabled={switching} onClick={() => void switchRoom()}>Switch room…</button>
           {newRoom && <button type="button" title="Choose a folder and open its room in a new window, creating one there if you confirm. This room keeps running." onClick={() => void openRoom()}>Open room in folder…</button>}
+          {canSetPrimary && !readOnly && <button type="button" title={primary ? 'This room opens at the server address and from the Dock. Click to clear.' : 'Open this room at the server address and from the Dock.'} onClick={() => void togglePrimary()}>{primary ? 'Primary room ✓' : 'Make primary room'}</button>}
           {(replica || replicaOff) && <button type="button" title="Replication peers: reachability and pairing" onClick={() => { closeMenus(); setPeersOpen(true); }}>Peers…</button>}
           <hr aria-hidden="true" />
           <button type="button" className="danger" title="End this room only: its agents and worker stop. The server's other rooms keep running." onClick={() => twice('quit', () => command('/quit'))}>{armed.quit ? 'Click again to quit this room' : 'Quit room'}</button></div>
@@ -311,7 +322,8 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
         {([['tab', 'Switch this tab to'], ['window', 'Open in new window']] as const).map(([mode, heading]) => <optgroup key={mode} label={heading}>{rooms.map((r) => {
           const open = !r.current && (r.pages ?? 0) > 0;
           const pages = r.pages == null ? '' : ' · ' + r.pages + (r.pages === 1 ? ' page' : ' pages') + ' open';
-          return <option key={r.id} value={mode + ':' + r.path} disabled={r.current || open}>{r.root + ' · ' + (r.board || 'No sprint started') + pages + (r.current ? ' (current)' : open ? ' (open in another window)' : '')}</option>;
+          const primaryTag = r.primary ? ' (primary)' : '';
+          return <option key={r.id} value={mode + ':' + r.path} disabled={r.current || open}>{r.root + primaryTag + ' · ' + (r.board || 'No sprint started') + pages + (r.current ? ' (current)' : open ? ' (open in another window)' : '')}</option>;
         })}</optgroup>)}
       </select>}
       {question && createPortal(<dialog ref={askDialog} id="ask" aria-label={question.text} onCancel={(e) => { e.preventDefault(); answer(); }}>

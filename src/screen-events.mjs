@@ -152,6 +152,7 @@ function resetEvent(screen) {
 function roomView(room) {
   return {
     folder: room.folder,
+    primary: !!room.primary,
     roomType: room.roomType,
     previewCommand: room.previewCommand ?? null,
     boardPolicy: room.boardPolicy,

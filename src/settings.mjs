@@ -1,10 +1,11 @@
 // Validate agent and worker choices, determine where changes apply, and read and write shared defaults.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 
 // Shared defaults are read only at startup; explicit CLI choices take precedence.
 export const defaultsFile = () => join(homedir(), '.config', 'agent-room', 'defaults.json');
+export const primaryRoomFile = () => join(homedir(), '.config', 'agent-room', 'primary-room.json');
 
 export const parseSpec = (spec, worker = false) => {
   const [provider, name = worker ? 'Worker' : provider[0].toUpperCase() + provider.slice(1), model = ''] = spec.trim().split(':');
@@ -41,6 +42,34 @@ export function writeDefaults(settings, file = defaultsFile()) {
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, JSON.stringify(settings, null, 2) + '\n', { mode: 0o600 });
+  renameSync(temp, file);
+}
+
+export function readPrimaryRoom(file = primaryRoomFile()) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.hasOwn(parsed, 'folder'))
+      throw new Error('Expected an object with a folder field.');
+    if (parsed.folder === null) return null;
+    if (typeof parsed.folder !== 'string' || !parsed.folder.trim() || !isAbsolute(parsed.folder))
+      throw new Error('Invalid primary room path.');
+    return parsed.folder;
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error(`Could not read primary room (${file}): ${err.message}.`);
+    return null;
+  }
+}
+
+export function writePrimaryRoom(folder, file = primaryRoomFile()) {
+  if (folder === null) {
+    try { unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    return;
+  }
+  if (typeof folder !== 'string' || !folder.trim() || !isAbsolute(folder))
+    throw new Error('Invalid primary room path.');
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify({ folder }, null, 2) + '\n', { mode: 0o600 });
   renameSync(temp, file);
 }
 

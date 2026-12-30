@@ -113,7 +113,7 @@ export type ContinuedFromInfo =
       from: string;
     };
 export interface Room {
-  folder: string; roomType?: RoomType; previewCommand?: string | null; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
+  folder: string; primary?: boolean; roomType?: RoomType; previewCommand?: string | null; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   continuedFrom?: ContinuedFromInfo | null;
@@ -265,7 +265,10 @@ export interface AttentionItem {
 export interface AttentionReply { server: { pid: number; startedAt: string | null }; items: AttentionItem[] }
 
 // GET __rooms: this server's rooms, for Switch room….
-export interface RoomEntry { id: string; path: string; root: string; board: string | null; pages: number | null; current: boolean }
+export interface RoomEntry { id: string; path: string; root: string; board: string | null; pages: number | null; current: boolean; primary?: boolean }
+// POST __primary: sets or clears this room as the primary room (never takes a path from the browser).
+export interface PrimaryRoomRequest { primary?: boolean }
+export interface PrimaryRoomReply { primary: boolean; folder: string | null }
 // POST __newroom: {} asks the server's folder chooser; { token } creates or opens the room it asked about; { token, cancel: true } drops it.
 export type NewRoomRequest = Record<string, never> | { token: string; cancel?: boolean; dataAnalysis?: boolean; addRoomFile?: boolean };
 export interface NewRoomReply { cancelled?: boolean; confirm?: boolean; oldRoom?: boolean; token?: string; folder?: string; url?: string; existing?: boolean; open?: boolean }
@@ -333,7 +336,7 @@ export interface EventsRequest { method?: string; url?: string }
 // Successful page and asset responses have a 200 status; missing assets/builds return plain text 404,
 // and unsupported methods return plain text 405. The SSE endpoint writes ScreenEvent frames.
 export type NextRouteStatus = 200 | 404 | 405;
-// The hub redirects the root page to the first room, or returns 404 when no room is open.
+// The hub redirects the root page to the primary room if open, otherwise the first room, or returns 404 when no room is open.
 export type RootNextRouteStatus = 302 | 404;
 export type NextRouteBody = string | Uint8Array;
 export type EventStreamFrame = ScreenEvent;

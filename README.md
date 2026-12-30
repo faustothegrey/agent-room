@@ -31,11 +31,11 @@ If that port is occupied, the server uses a free one and prints its address.
 One server process runs several rooms, one per folder (identified by its real path, so a symbolic
 link can't open a second room there). Each room has its own address, `/r/<room>/__room`, and its
 own agents, worker, discussion, transcript, pages and input queue: a round in one room never
-waits for another. `/__room` opens the server's first room. Every request names its room, and the
+waits for another. `/__room` opens the primary room if it is open on the server, otherwise the first room. Every request names its room, and the
 server serves each room's files only from inside its folder (no `../`, and no symbolic link leading
 out of it). In the log, each room's lines start with `[<folder name>]`. The starting
 terminal shows a log; interact with the room in the browser. When output is piped, the
-address is printed without opening a browser unless `--open` is supplied.
+address is printed without opening a browser unless `--open` or `--open-primary` is supplied.
 
 For terminal input instead, use `npm run terminal`. There is no worker input in terminal
 mode; `/docs` opens a document separately in the browser.
