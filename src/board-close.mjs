@@ -39,6 +39,7 @@ export function createBoardClose({
   modelLabel,
   currentSettings,
   saveClosed,
+  invalidateTrails = null,
 }) {
   const closedBoards = (ctx) => checkpointsStore.closedBoards(ctx.cwd);
   const setClosed = (ctx, name, closed, snapshot = null) => checkpointsStore.setClosed(ctx.cwd, name, closed, snapshot);
@@ -210,6 +211,7 @@ export function createBoardClose({
       }
       note(ctx, workbench ? `Closed workbench ${d.name}.${(extraLine ?? cleanupLine) ? ` ${extraLine ?? cleanupLine}` : ''}` : `Closed ${d.name}. Closing statement written by ${writer}.`);
       if (snapshot) saveClosed(ctx, target, snapshot);
+      invalidateTrails?.(ctx);
       return true;
     } catch (err) {
       note(ctx, `✗ Could not close ${d.name}: ${err.message}`, true);

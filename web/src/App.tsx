@@ -15,7 +15,7 @@ import { createVoiceAnnouncer, isSpeechSupported, VOICE_ENABLED_KEY, type VoiceA
 import { BoardList, removeFromBoardOrder } from './BoardList';
 import { boardRowStatus, boardRowStatusInput, type RowState } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
-import type { BoardKind, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PrimaryRoomRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
+import type { BoardKind, BoardTrail, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PrimaryRoomRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, TrailEntry, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
@@ -467,9 +467,20 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const rowMenuRef = useRef<string | null>(null); rowMenuRef.current = rowMenu;
   const actionTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const actionsMenu = useRef<HTMLDetailsElement>(null);
+  const trailMenu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    const close = (event: MouseEvent) => { if (event.target instanceof Node && !actionsMenu.current?.contains(event.target) && actionsMenu.current) actionsMenu.current.open = false; if (event.target instanceof Element && !event.target.closest('.row-menu')) setRowMenu(null); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (actionsMenu.current) actionsMenu.current.open = false; setRowMenu(null); } };
+    const close = (event: MouseEvent) => {
+      if (event.target instanceof Node && !actionsMenu.current?.contains(event.target) && actionsMenu.current) actionsMenu.current.open = false;
+      if (event.target instanceof Node && !trailMenu.current?.contains(event.target) && trailMenu.current) trailMenu.current.open = false;
+      if (event.target instanceof Element && !event.target.closest('.row-menu')) setRowMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (actionsMenu.current) actionsMenu.current.open = false;
+        if (trailMenu.current) trailMenu.current.open = false;
+        setRowMenu(null);
+      }
+    };
     document.addEventListener('click', close); document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('click', close); document.removeEventListener('keydown', escape); for (const timer of Object.values(actionTimers.current)) clearTimeout(timer); };
   }, []);
@@ -1932,6 +1943,14 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const discSendDisabled = ended || sending || (!discValue && !files.length && !pointed.length) || (!!peek && (!discValue.startsWith('/') || files.length > 0));
   const workSendDisabled = workerInputDisabled || sendingWorkFiles || (!workText.trim() && !(room?.workbench && workFiles.length > 0));
   const continuedFrom = !peek && !remote ? room?.continuedFrom ?? null : null;
+  const rawTrail: BoardTrail | null = remote ? null : peek ? (peek.trail ?? null) : (room?.trail ?? null);
+  const visibleTrail: BoardTrail | null = (() => {
+    if (!rawTrail || (rawTrail.earlier.length === 0 && rawTrail.later.length === 0)) return null;
+    if (!peek && continuedFrom && rawTrail.later.length === 0 && rawTrail.earlier.length === 1 && rawTrail.earlier[0].verb === 'continued from') {
+      return null;
+    }
+    return rawTrail;
+  })();
   const renderContinuedFrom = (inMenu = false) => {
     if (!continuedFrom) return null;
     if (continuedFrom.status === 'unavailable') {
@@ -1948,6 +1967,90 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       }}>Continued from {continuedFrom.title}</a>;
     }
     return <button type="button" id="disc-continued-from" className="continued-from" title={tip} onClick={() => { closeActions(); open(); }}>Continued from {continuedFrom.title}</button>;
+  };
+  const renderTrail = (inMenu = false) => {
+    if (!visibleTrail) return null;
+    const earlierCount = visibleTrail.earlier.length;
+    const laterCount = visibleTrail.later.length;
+    const laterChanges = visibleTrail.later.filter((entry) => entry.verb === 'changes').length;
+    const parts: string[] = [];
+    if (earlierCount > 0) parts.push(`${earlierCount} earlier`);
+    if (laterCount > 0) {
+      if (laterChanges > 0) {
+        parts.push(laterChanges === laterCount ? `⚠ changed by ${laterChanges} later` : `⚠ changed by ${laterChanges} of ${laterCount} later`);
+      } else {
+        parts.push(`${laterCount} later`);
+      }
+    }
+    const summaryLabel = `Trail: ${parts.join(' · ')}`;
+    const laterSorted = [...visibleTrail.later].sort((a, b) => (a.verb === 'changes' ? 0 : 1) - (b.verb === 'changes' ? 0 : 1));
+    const groups: { key: 'earlier' | 'later'; label: string; items: TrailEntry[] }[] = laterChanges > 0
+      ? [
+          ...(laterSorted.length ? [{ key: 'later' as const, label: 'Later', items: laterSorted }] : []),
+          ...(visibleTrail.earlier.length ? [{ key: 'earlier' as const, label: 'Earlier', items: visibleTrail.earlier }] : []),
+        ]
+      : [
+          ...(visibleTrail.earlier.length ? [{ key: 'earlier' as const, label: 'Earlier', items: visibleTrail.earlier }] : []),
+          ...(laterSorted.length ? [{ key: 'later' as const, label: 'Later', items: laterSorted }] : []),
+        ];
+    const closeMenu = () => {
+      if (inMenu) { if (actionsMenu.current) actionsMenu.current.open = false; }
+      else if (trailMenu.current) trailMenu.current.open = false;
+    };
+    const renderEntry = (entry: TrailEntry, groupKey: 'earlier' | 'later', index: number) => {
+      const isLaterChange = groupKey === 'later' && entry.verb === 'changes';
+      const verbLabel = groupKey === 'later' && entry.verb === 'continued from' ? 'continues this board' : entry.verb;
+      const itemKey = `${groupKey}:${entry.status}:${entry.from}:${entry.verb}:${index}`;
+      if (entry.status === 'unavailable') {
+        return (
+          <span key={itemKey} className={'trail-item unavailable' + (isLaterChange ? ' changed' : '')} title={entry.from}>
+            <span className="trail-title">Board unavailable</span>
+            <span className="trail-meta"><span className="trail-verb">{verbLabel}</span>{entry.reason ? ` — ${entry.reason}` : ''}</span>
+          </span>
+        );
+      }
+      const { openUrl, tip, open } = describeSourceBoard(entry);
+      const body = (
+        <>
+          <span className="trail-title">{isLaterChange && <span className="trail-warn" aria-hidden="true">⚠ </span>}{entry.title}</span>
+          <span className="trail-meta"><span className="trail-verb">{verbLabel}</span>{entry.reason ? ` — ${entry.reason}` : ''}</span>
+        </>
+      );
+      const cls = 'trail-item' + (isLaterChange ? ' changed' : '');
+      if (openUrl) {
+        return (
+          <a key={itemKey} className={cls} href={openUrl} title={tip} onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+            event.preventDefault();
+            closeMenu();
+            open();
+          }}>{body}</a>
+        );
+      }
+      return (
+        <button key={itemKey} type="button" className={cls} title={tip} onClick={() => { closeMenu(); open(); }}>{body}</button>
+      );
+    };
+    const listContent = groups.map((group) => (
+      <div key={group.key} className="trail-group" data-trail-group={group.key}>
+        <div className="trail-group-label">{group.label}</div>
+        {group.items.map((entry, index) => renderEntry(entry, group.key, index))}
+      </div>
+    ));
+    if (inMenu) {
+      return (
+        <div id="disc-trail" className={'trail-in-menu' + (laterChanges > 0 ? ' has-changes' : '')}>
+          <div className="trail-menu-heading">{summaryLabel}</div>
+          {listContent}
+        </div>
+      );
+    }
+    return (
+      <details ref={trailMenu} id="disc-trail" className={'menu trail-menu' + (laterChanges > 0 ? ' has-changes' : '')}>
+        <summary aria-label={summaryLabel} title="Board breadcrumb trail">{summaryLabel}</summary>
+        <div className="menu-items trail-items">{listContent}</div>
+      </details>
+    );
   };
   const autoDevNode = autoDev?.status === 'running'
     ? <span id="disc-autodev">Auto dev running · cycle {autoDev.cycle} of {autoDev.max} · {autoDev.waiting ? 'worker is working' : 'discussion is reviewing'}</span>
@@ -2138,7 +2241,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     <div ref={panel} id="main-panel" className={'next-layout' + (layout.stacked ? ' stacked' : '') + (layout.sideClosed ? ' closed side-closed' : '')} style={{ '--left': layout.left ? layout.left + 'px' : '55%', '--top': layout.top ? layout.top + 'px' : '55%' } as React.CSSProperties}>
     <div id="disc-header" className={peek ? 'peeking' : waitingForFirstMessage ? 'new-board' : undefined} aria-label="Current discussion">
     {phoneLayout && <button type="button" id="phone-menu-toggle" className="phone-menu-btn" aria-label={phoneMenuOpen ? 'Close menu' : 'Menu'} title={phoneMenuOpen ? 'Close menu' : 'Menu'} aria-expanded={phoneMenuOpen} aria-controls="control-bar" data-server-state={serverState ?? undefined} onClick={() => setPhoneMenuOpen((open) => !open)}><span aria-hidden="true">☰</span><i className="menu-server-dot" aria-hidden="true" /></button>}
-    {(canSummary || canAct || (phoneLayout && !!continuedFrom)) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
+    {(canSummary || canAct || (phoneLayout && (!!continuedFrom || !!visibleTrail))) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
@@ -2169,6 +2272,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         {canClose && <button type="button" title={`Close this ${room?.brainstorm ? 'brainstorm' : room?.workbench ? 'workbench' : room?.research ? 'research board' : room?.analysis ? 'analysis board' : 'sprint'}: its agents stop; the other open boards stay. Its checkpoint is kept: Resume it from ${room?.brainstorm ? 'Brainstorms' : room?.research ? 'Research' : room?.analysis ? 'Analysis' : 'Sprints'}.`} onClick={() => runAction('close', '/close', !!room?.started)}>{armedActions.close ? `Click again: this ${room?.brainstorm ? 'brainstorm' : room?.workbench ? 'workbench' : room?.research ? 'research board' : room?.analysis ? 'analysis board' : 'sprint'} closes (its agents stop)` : closeLabel}</button>}
         {canClose && lane && !room?.closedBoards?.includes(lane) && mergeControls(lane)}
         {phoneLayout && continuedFrom && <>{(canSummary || canAct) && <hr aria-hidden="true" />}{renderContinuedFrom(true)}</>}
+        {phoneLayout && visibleTrail && <>{(canSummary || canAct || !!continuedFrom) && <hr aria-hidden="true" />}{renderTrail(true)}</>}
       </div>
     </details>}
     <div id="disc-info"><h1 id="disc" data-active={!peek && !remote && room?.active ? 'true' : 'false'}>{titleIcon && <><span title={titleIcon.label} aria-hidden="true">{titleIcon.icon}</span>{' '}</>}{title}</h1>
@@ -2187,6 +2291,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         </span>
       )}
       {renderContinuedFrom(false)}
+      {renderTrail(false)}
     </>}
     </div>
     {canCancel && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}

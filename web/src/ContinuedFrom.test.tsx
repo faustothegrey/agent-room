@@ -164,7 +164,7 @@ it('renders nothing when continuedFrom is absent or null', () => {
   render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
   Source.current.send({
     type: 'reset',
-    room: { ...baseRoom, continuedFrom: null },
+    room: { ...baseRoom, continuedFrom: null, trail: null },
     input: true,
     messages: [],
     peek: null,
@@ -172,4 +172,343 @@ it('renders nothing when continuedFrom is absent or null', () => {
   });
 
   expect(document.getElementById('disc-continued-from')).toBeNull();
+  expect(document.getElementById('disc-trail')).toBeNull();
+});
+
+it('shows the trail control for both directions, puts later changes first and marked, renders unavailable links muted, and treats titles/reasons as plain text', async () => {
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: {
+      ...baseRoom,
+      trail: {
+        earlier: [
+          {
+            status: 'available',
+            verb: 'builds on',
+            reason: 'reuses <b>parser</b>',
+            from: 'discussions/2026-12-01-parser',
+            ref: 'discussions/archive/2026-12-01-parser',
+            title: 'Parser <img src=x onerror=alert(1)>',
+            kind: 'sprint',
+            url: null,
+            peekRef: 'archive/2026-12-01-parser',
+          },
+          {
+            status: 'unavailable',
+            verb: 'builds on',
+            reason: 'old notes',
+            from: 'discussions/2026-11-20-deleted',
+          },
+        ],
+        later: [
+          {
+            status: 'available',
+            verb: 'builds on',
+            reason: 'reuses the toggle',
+            from: 'discussions/2026-12-13-follow-sprint',
+            ref: 'discussions/2026-12-20-shortcuts',
+            title: 'Keyboard shortcuts',
+            kind: 'sprint',
+            url: '/r/shortcuts/__room',
+            peekRef: '2026-12-20-shortcuts',
+          },
+          {
+            status: 'available',
+            verb: 'changes',
+            reason: 'default from <hidden> to shown',
+            from: 'discussions/2026-12-13-follow-sprint',
+            ref: 'discussions/2026-12-21-default',
+            title: 'Marks default',
+            kind: 'sprint',
+            url: null,
+            peekRef: '2026-12-21-default',
+          },
+        ],
+      },
+    },
+    input: true,
+    messages: [],
+    peek: null,
+    doc: null,
+  });
+
+  const trail = document.getElementById('disc-trail') as HTMLDetailsElement;
+  expect(trail).not.toBeNull();
+  const summary = trail.querySelector('summary')!;
+  expect(summary.textContent).toBe('Trail: 2 earlier · ⚠ changed by 1 of 2 later');
+
+  // Later group comes first (since it has a change), with `changes` entry first and marked.
+  const groups = [...trail.querySelectorAll('.trail-group')];
+  expect(groups.map((g) => g.getAttribute('data-trail-group'))).toEqual(['later', 'earlier']);
+  const laterItems = [...groups[0].querySelectorAll('.trail-item')];
+  expect(laterItems[0].classList.contains('changed')).toBe(true);
+  expect(laterItems[0].textContent).toContain('⚠ Marks default');
+  expect(laterItems[0].textContent).toContain('changes — default from <hidden> to shown');
+  expect(laterItems[1].classList.contains('changed')).toBe(false);
+  expect(laterItems[1].textContent).toContain('Keyboard shortcuts');
+
+  // Unavailable link is muted non-clickable span with original path on hover.
+  const unavailable = groups[1].querySelector('.trail-item.unavailable')!;
+  expect(unavailable.tagName).toBe('SPAN');
+  expect(unavailable.getAttribute('title')).toBe('discussions/2026-11-20-deleted');
+
+  // Titles and reasons are plain text, never HTML.
+  expect(trail.querySelector('img')).toBeNull();
+  expect(trail.querySelector('b')).toBeNull();
+  expect(groups[1].textContent).toContain('Parser <img src=x onerror=alert(1)>');
+  expect(groups[1].textContent).toContain('reuses <b>parser</b>');
+});
+
+it('hides Trail when a live board only has the generic Continued from source, but shows it in Peek where Continued from is hidden', () => {
+  const genericSource = {
+    status: 'available' as const,
+    verb: 'continued from' as const,
+    reason: null,
+    from: 'brainstorms/2026-12-10-idea',
+    ref: 'brainstorms/archive/2026-12-10-idea',
+    title: 'Archived Idea',
+    kind: 'brainstorm' as const,
+    url: null,
+    peekRef: 'brainstorms/archive/2026-12-10-idea',
+  };
+
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: {
+      ...baseRoom,
+      continuedFrom: {
+        status: 'available',
+        from: genericSource.from,
+        ref: genericSource.ref,
+        title: genericSource.title,
+        kind: genericSource.kind,
+        url: genericSource.url,
+        peekRef: genericSource.peekRef,
+      },
+      trail: { earlier: [genericSource], later: [] },
+    },
+    input: true,
+    messages: [],
+    peek: null,
+    doc: null,
+  });
+
+  // Live header: Continued from stays visible, Trail is hidden.
+  expect(document.getElementById('disc-continued-from')).not.toBeNull();
+  expect(document.getElementById('disc-trail')).toBeNull();
+
+  // Peek: Continued from is hidden, Trail shows that source.
+  Source.current.send({
+    type: 'reset',
+    room: { ...baseRoom, continuedFrom: null, trail: null },
+    input: true,
+    messages: [],
+    peek: {
+      name: '2026-12-13-follow-sprint',
+      ref: 'archive/2026-12-13-follow-sprint',
+      path: 'discussions/archive/2026-12-13-follow-sprint',
+      kind: 'sprint',
+      title: 'Follow sprint',
+      messages: [],
+      doc: null,
+      trail: { earlier: [genericSource], later: [] },
+    },
+    doc: null,
+  });
+
+  expect(document.getElementById('disc-continued-from')).toBeNull();
+  const trail = document.getElementById('disc-trail')!;
+  expect(trail).not.toBeNull();
+  expect(trail.querySelector('summary')!.textContent).toBe('Trail: 1 earlier');
+  expect(trail.textContent).toContain('Archived Idea');
+});
+
+it('follows a later link from an archived board Peek to the later board target ref (not from)', async () => {
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: {
+      ...baseRoom,
+      closedBoards: ['2026-12-10-archived-origin', '2026-12-21-later-board'],
+    },
+    input: true,
+    messages: [],
+    peek: {
+      name: '2026-12-10-archived-origin',
+      ref: 'archive/2026-12-10-archived-origin',
+      path: 'discussions/archive/2026-12-10-archived-origin',
+      kind: 'sprint',
+      title: 'Archived Origin',
+      messages: [],
+      doc: null,
+      trail: {
+        earlier: [],
+        later: [
+          {
+            status: 'available',
+            verb: 'changes',
+            reason: 'changed the default',
+            from: 'discussions/2026-12-10-archived-origin',
+            ref: 'discussions/archive/2026-12-21-later-board',
+            title: 'Later Board',
+            kind: 'sprint',
+            url: null,
+            peekRef: 'archive/2026-12-21-later-board',
+          },
+        ],
+      },
+    },
+    doc: null,
+  });
+
+  const user = userEvent.setup();
+  const trail = document.getElementById('disc-trail') as HTMLDetailsElement;
+  expect(trail.querySelector('summary')!.textContent).toBe('Trail: ⚠ changed by 1 later');
+  await user.click(trail.querySelector('summary')!);
+  const btn = screen.getByRole('button', { name: /Later Board/ });
+  await user.click(btn);
+  await waitFor(() => expect(
+    fetchMock.mock.calls.some(([url, init]) => url === '__say' && JSON.parse(init.body).text === '/peek archive/2026-12-21-later-board'),
+  ).toBe(true));
+});
+
+it('puts the trail in Actions menu on phones, including during Peek when regular board actions are hidden', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('max-width: 600px'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: {
+      ...baseRoom,
+      closedBoards: ['2026-12-10-archived-origin', '2026-12-21-later-board'],
+    },
+    input: true,
+    messages: [],
+    peek: {
+      name: '2026-12-10-archived-origin',
+      ref: 'archive/2026-12-10-archived-origin',
+      path: 'discussions/archive/2026-12-10-archived-origin',
+      kind: 'sprint',
+      title: 'Archived Origin',
+      messages: [],
+      doc: null,
+      trail: {
+        earlier: [],
+        later: [
+          {
+            status: 'available',
+            verb: 'changes',
+            reason: 'changed the default',
+            from: 'discussions/2026-12-10-archived-origin',
+            ref: 'discussions/2026-12-21-later-board',
+            title: 'Later Board',
+            kind: 'sprint',
+            url: null,
+            peekRef: '2026-12-21-later-board',
+          },
+        ],
+      },
+    },
+    doc: null,
+  });
+
+  const actions = document.getElementById('actions-menu') as HTMLDetailsElement;
+  expect(actions).not.toBeNull();
+  const discInfo = document.getElementById('disc-info')!;
+  const trail = document.getElementById('disc-trail')!;
+  expect(discInfo.contains(trail)).toBe(false);
+  expect(actions.contains(trail)).toBe(true);
+
+  const user = userEvent.setup();
+  await user.click(actions.querySelector('summary')!);
+  await user.click(screen.getByRole('button', { name: /Later Board/ }));
+  await waitFor(() => expect(
+    fetchMock.mock.calls.some(([url, init]) => url === '__say' && JSON.parse(init.body).text === '/peek 2026-12-21-later-board'),
+  ).toBe(true));
+});
+
+it('displays "continues this board" for queue-started boards under Later and keeps "continued from" under Earlier (desktop and phone)', () => {
+  const trail = {
+    earlier: [
+      {
+        status: 'available' as const,
+        verb: 'continued from' as const,
+        reason: null,
+        from: 'brainstorms/2026-12-10-origin',
+        ref: 'brainstorms/archive/2026-12-10-origin',
+        title: 'Earlier Origin',
+        kind: 'brainstorm' as const,
+        url: null,
+        peekRef: 'brainstorms/archive/2026-12-10-origin',
+      },
+    ],
+    later: [
+      {
+        status: 'available' as const,
+        verb: 'continued from' as const,
+        reason: null,
+        from: 'discussions/2026-12-13-follow-sprint',
+        ref: 'discussions/2026-12-15-child',
+        title: 'Later Child',
+        kind: 'sprint' as const,
+        url: null,
+        peekRef: '2026-12-15-child',
+      },
+    ],
+  };
+
+  // Desktop
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: { ...baseRoom, trail },
+    input: true,
+    messages: [],
+    peek: null,
+    doc: null,
+  });
+
+  const desktopTrail = document.getElementById('disc-trail')!;
+  const desktopEarlier = desktopTrail.querySelector('[data-trail-group="earlier"]')!;
+  const desktopLater = desktopTrail.querySelector('[data-trail-group="later"]')!;
+  expect(desktopEarlier.querySelector('.trail-verb')?.textContent).toBe('continued from');
+  expect(desktopLater.querySelector('.trail-verb')?.textContent).toBe('continues this board');
+  cleanup();
+
+  // Phone menu
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('max-width: 600px'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+  render(<App version="one" refresh={() => {}} navigate={navigateMock} />);
+  Source.current.send({
+    type: 'reset',
+    room: { ...baseRoom, trail },
+    input: true,
+    messages: [],
+    peek: null,
+    doc: null,
+  });
+
+  const phoneTrail = document.getElementById('disc-trail')!;
+  expect(document.getElementById('actions-menu')!.contains(phoneTrail)).toBe(true);
+  expect(phoneTrail.querySelector('[data-trail-group="earlier"] .trail-verb')?.textContent).toBe('continued from');
+  expect(phoneTrail.querySelector('[data-trail-group="later"] .trail-verb')?.textContent).toBe('continues this board');
 });

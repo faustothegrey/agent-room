@@ -265,6 +265,11 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
     background: #8882;
     text-decoration: none;
   }
+  .app:not(.focus-mode) #actions-menu .menu-items {
+    max-width: min(22rem, calc(100vw - 1rem));
+    max-height: 70vh;
+    overflow-y: auto;
+  }
   /* Full-width Menu (#control-bar). */
   .app.phone:not(.focus-mode) #control-bar {
     align-items: stretch;

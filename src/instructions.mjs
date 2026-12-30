@@ -121,6 +121,11 @@ Describe the current decisions, unresolved questions, next steps and relevant co
 
 Point to pending-instructions.md for any unsent worker instructions; do not replace that file.
 
+If this board actually used or changed ideas from earlier boards (as shown by its notes and transcripts), add an optional \`## Breadcrumbs\` section with one line per link:
+- builds on: <board path from the root> — <the idea carried forward>
+- changes: <board path from the root> — <what changed, from what to what>
+Use \`changes\` only for changes the User agreed to (never a rejected or open proposal), and omit a crumb if the relationship is unclear. Check that each board folder exists. Omit the \`## Breadcrumbs\` section when there are none, and keep still-true crumbs from a previous closing statement if this board is closed again.
+
 {worker-reports}Reply with the complete statement only; do not write or rename any files.`;
 
 // ── Worker ────────────────────────────────────────────────────────────────────────────────
@@ -268,7 +273,7 @@ export const instructionSets = [
   {
     type: 'Closing statement (one-off agent)',
     pieces: [
-      { id: 'closing-task', intent: 'Read the sprint\'s notes and transcripts and write a complete closing statement, pointing at pending-instructions.md.', when: 'once, on Close', content: CLOSING_TASK },
+      { id: 'closing-task', intent: 'Read the sprint\'s notes and transcripts and write a complete closing statement, pointing at pending-instructions.md, with optional ## Breadcrumbs links to earlier boards.', when: 'once, on Close', content: CLOSING_TASK },
     ],
   },
   {

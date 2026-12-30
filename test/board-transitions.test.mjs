@@ -845,6 +845,7 @@ test('header() exposes continuedFrom across open, paused, closed/archived/deferr
       key: `${cwd}${keySuffix}`,
       hub: { rooms, noScreen: false },
       state,
+      sessions: new Map(),
       room: createRoom([fake('A'), fake('B')], state),
       worker: fake('W'),
       agentSpecs: 'claude:A,claude:B',
@@ -975,4 +976,391 @@ test('header() exposes continuedFrom across open, paused, closed/archived/deferr
   rmSync(join(followDir, '.continued-from'));
   await reloaded(followCtx);
   assert.equal(followCtx.screen.room.continuedFrom, null);
+});
+
+test('parseBreadcrumbs reads both verbs with —, – and -- separators, ignores malformed lines and missing sections, and never fails closing-statement format check', async (t) => {
+  const { boards } = makeBoardsHarness(t);
+  const { checkClosingStatement } = await import('../src/room.mjs');
+
+  const noSection = '# Closing\n\nSee pending-instructions.md.\n';
+  assert.deepEqual(boards.parseBreadcrumbs(noSection), []);
+  assert.deepEqual(checkClosingStatement(noSection), []);
+
+  const mixed = [
+    '# Closing',
+    '',
+    'See pending-instructions.md.',
+    '',
+    '```markdown',
+    '## Breadcrumbs',
+    '- builds on: discussions/2026-12-01-in-code-fence — ignored',
+    '```',
+    '',
+    '## Breadcrumbs',
+    '- builds on: discussions/2026-12-10-alpha — reuses parser — with extra dash',
+    '- changes: discussions/2026-12-11-beta – default from hidden to shown',
+    '* Builds On: `brainstorms/2026-12-12-gamma/` -- carried over sketch',
+    '- supersedes: discussions/2026-12-13-unknown-verb — ignored',
+    '- builds on: discussions/2026-12-14-no-reason —   ',
+    '- builds on: discussions/2026-12-15-no-separator',
+    '- builds on: discussions/2026-12-16-double--hyphen-no-spaces',
+    '- builds on: not a board path — ignored',
+    '- builds on: ../discussions/2026-12-17-traversal — ignored',
+    '- random bullet without verb',
+    'plain text line',
+    '',
+    '## Next steps',
+    '- builds on: discussions/2026-12-18-outside-section — ignored',
+  ].join('\n');
+
+  assert.deepEqual(boards.parseBreadcrumbs(mixed), [
+    { verb: 'builds on', from: 'discussions/2026-12-10-alpha', reason: 'reuses parser — with extra dash' },
+    { verb: 'changes', from: 'discussions/2026-12-11-beta', reason: 'default from hidden to shown' },
+    { verb: 'builds on', from: 'brainstorms/2026-12-12-gamma', reason: 'carried over sketch' },
+  ]);
+  assert.deepEqual(checkClosingStatement(mixed), []);
+});
+
+test('boardBreadcrumbs resolves archived, promoted, missing, self-links, reverse lookup, and .continued-from deduplication', (t) => {
+  const { cwd, boards } = makeBoardsHarness(t);
+
+  // Target A: archived sprint
+  const aName = '2026-12-10-marks-toggle';
+  const aDir = join(cwd, 'discussions', 'archive', aName);
+  mkdirSync(aDir, { recursive: true });
+
+  // Target B: promoted brainstorm in discussions/archive/ with .from-brainstorm
+  const bName = '2026-12-11-promoted-idea';
+  const bDir = join(cwd, 'discussions', 'archive', bName);
+  mkdirSync(join(bDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(bDir, '.from-brainstorm'), 'brainstorm\n');
+  writeFileSync(join(bDir, 'transcripts', 'session-2026-12-11-0900.md'), '# B\n');
+
+  // Target C: active sprint whose closing statement points at A, B (via brainstorms/ alias),
+  // a missing board, and itself (both directly and via its own promoted brainstorms/ alias).
+  const cName = '2026-12-12-marks-default';
+  const cDir = join(cwd, 'discussions', cName);
+  mkdirSync(cDir, { recursive: true });
+  writeFileSync(join(cDir, '.from-brainstorm'), 'brainstorm\n');
+  writeFileSync(join(cDir, 'closing-statement.md'), [
+    '# Closing',
+    '',
+    'See pending-instructions.md.',
+    '',
+    '## Breadcrumbs',
+    `- builds on: discussions/${aName} — reuses the toggle`,
+    `- changes: discussions/${aName} — default from hidden to shown`,
+    `- builds on: brainstorms/${bName} – uses the promoted idea`,
+    '- builds on: discussions/2026-12-01-gone-board -- missing target stays unavailable',
+    `- builds on: discussions/${cName} — direct self link ignored`,
+    `- changes: brainstorms/${cName} — alias self link ignored`,
+  ].join('\n'));
+
+  // Target D: active sprint with .continued-from pointing to B only (no closing-statement.md)
+  const dName = '2026-12-13-continued-only';
+  const dDir = join(cwd, 'discussions', dName);
+  mkdirSync(dDir, { recursive: true });
+  writeFileSync(
+    join(dDir, '.continued-from'),
+    boards.formatContinuedFrom ? boards.formatContinuedFrom({ from: `brainstorms/${bName}`, status: 'verified', transcript: 'session-2026-12-11-0900.md' })
+      : `from: brainstorms/${bName}\nstatus: verified\ntranscript: session-2026-12-11-0900.md\n`,
+  );
+
+  // Target E: active sprint with BOTH .continued-from AND a crumb pointing to B (deduplicated)
+  const eName = '2026-12-14-continued-and-crumb';
+  const eDir = join(cwd, 'discussions', eName);
+  mkdirSync(eDir, { recursive: true });
+  writeFileSync(
+    join(eDir, '.continued-from'),
+    `from: brainstorms/${bName}\nstatus: verified\ntranscript: session-2026-12-11-0900.md\n`,
+  );
+  writeFileSync(join(eDir, 'closing-statement.md'), [
+    '# Closing',
+    'See pending-instructions.md.',
+    '## Breadcrumbs',
+    `- changes: discussions/${bName} — refined the promoted idea`,
+  ].join('\n'));
+
+  // 1. Forward lookup on C: archived A (both verbs), promoted B, unavailable missing target, no self-links
+  const cTrail = boards.boardBreadcrumbs(cwd, cDir);
+  assert.deepEqual(
+    cTrail.earlier.map((x) => ({ verb: x.verb, status: x.status, ref: x.ref, from: x.from, reason: x.reason })),
+    [
+      { verb: 'builds on', status: 'available', ref: `discussions/archive/${aName}`, from: `discussions/${aName}`, reason: 'reuses the toggle' },
+      { verb: 'changes', status: 'available', ref: `discussions/archive/${aName}`, from: `discussions/${aName}`, reason: 'default from hidden to shown' },
+      { verb: 'builds on', status: 'available', ref: `discussions/archive/${bName}`, from: `brainstorms/${bName}`, reason: 'uses the promoted idea' },
+      { verb: 'builds on', status: 'unavailable', ref: undefined, from: 'discussions/2026-12-01-gone-board', reason: 'missing target stays unavailable' },
+    ],
+  );
+  assert.deepEqual(cTrail.later, []);
+
+  // 2. Reverse lookup on archived A: sees both crumbs from C
+  const aTrail = boards.boardBreadcrumbs(cwd, aDir);
+  assert.deepEqual(aTrail.earlier, []);
+  assert.deepEqual(
+    aTrail.later.map((x) => ({ verb: x.verb, ref: x.ref, reason: x.reason })),
+    [
+      { verb: 'builds on', ref: `discussions/${cName}`, reason: 'reuses the toggle' },
+      { verb: 'changes', ref: `discussions/${cName}`, reason: 'default from hidden to shown' },
+    ],
+  );
+
+  // 3. Forward lookup on D (.continued-from only) and E (.continued-from deduplicated by crumb)
+  const dTrail = boards.boardBreadcrumbs(cwd, dDir);
+  assert.deepEqual(
+    dTrail.earlier.map((x) => ({ verb: x.verb, status: x.status, ref: x.ref, reason: x.reason })),
+    [{ verb: 'continued from', status: 'available', ref: `discussions/archive/${bName}`, reason: null }],
+  );
+  const eTrail = boards.boardBreadcrumbs(cwd, eDir);
+  assert.deepEqual(
+    eTrail.earlier.map((x) => ({ verb: x.verb, status: x.status, ref: x.ref, reason: x.reason })),
+    [{ verb: 'changes', status: 'available', ref: `discussions/archive/${bName}`, reason: 'refined the promoted idea' }],
+  );
+
+  // 4. Reverse lookup on promoted B: C (via brainstorms/ crumb), D (via .continued-from),
+  // and E (crumb only — .continued-from deduplicated in reverse too).
+  const bTrail = boards.boardBreadcrumbs(cwd, bDir);
+  assert.deepEqual(bTrail.earlier, []);
+  assert.deepEqual(
+    bTrail.later.map((x) => ({ verb: x.verb, ref: x.ref, reason: x.reason })),
+    [
+      { verb: 'builds on', ref: `discussions/${cName}`, reason: 'uses the promoted idea' },
+      { verb: 'continued from', ref: `discussions/${dName}`, reason: null },
+      { verb: 'changes', ref: `discussions/${eName}`, reason: 'refined the promoted idea' },
+    ],
+  );
+});
+
+test('briefing() lists later boards that changed a resumed/fresh board before its closing statement, and adds nothing when none changed it', (t) => {
+  const { cwd, ctx, boards } = makeBoardsHarness(t);
+
+  const baseName = '2026-12-10-marks-toggle';
+  const baseDir = join(cwd, 'discussions', baseName);
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(join(baseDir, 'closing-statement.md'), '# Closing\n\nMarks default is hidden. See pending-instructions.md.\n');
+
+  // 1. No later boards yet -> prompt adds nothing and never claims "still valid".
+  ctx.board = { name: baseName, dir: baseDir, title: 'Marks toggle', continued: true };
+  const withoutChanges = boards.briefing(ctx);
+  assert.doesNotMatch(withoutChanges, /Later boards changed/);
+  assert.doesNotMatch(withoutChanges, /still valid/i);
+  assert.match(withoutChanges, /Start from its closing statement:/);
+
+  // 2. A later board that only `builds on` it -> still adds nothing.
+  const buildName = '2026-12-11-shortcuts';
+  const buildDir = join(cwd, 'discussions', buildName);
+  mkdirSync(buildDir, { recursive: true });
+  writeFileSync(join(buildDir, 'closing-statement.md'), `# Closing\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- builds on: discussions/${baseName} — reuses the toggle\n`);
+  boards.invalidateTrails(ctx);
+  const buildsOnly = boards.briefing(ctx);
+  assert.doesNotMatch(buildsOnly, /Later boards changed/);
+  assert.doesNotMatch(buildsOnly, /still valid/i);
+
+  // 3. A later board that `changes` it -> listed before the closing statement.
+  const changeName = '2026-12-12-marks-default';
+  const changeDir = join(cwd, 'discussions', 'archive', changeName);
+  mkdirSync(changeDir, { recursive: true });
+  writeFileSync(join(changeDir, 'closing-statement.md'), `# Closing\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- changes: discussions/${baseName} — default from hidden to shown\n`);
+  boards.invalidateTrails(ctx);
+  const withChanges = boards.briefing(ctx);
+  assert.match(withChanges, /Later boards changed ideas from this board \(these may replace decisions in the closing statement below\):/);
+  assert.match(withChanges, new RegExp(`- discussions/archive/${changeName} — default from hidden to shown`));
+  assert.ok(withChanges.indexOf('Later boards changed') < withChanges.indexOf('Start from its closing statement:'));
+  assert.doesNotMatch(withChanges, new RegExp(buildName));
+});
+
+test('header() caches trail lookups across ordinary header updates and refreshes live and Peek trails on move and delete', async (t) => {
+  const { handleLine, reloaded, setAgentEnabled } = await import('../src/ui.mjs');
+  const { createRoom } = await import('../src/room.mjs');
+  const docs = await import('../src/docs.mjs');
+  const usage = await import('../src/usage.mjs');
+
+  const cwd = mkdtempSync(join(tmpdir(), 'trail-cache-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+  const rooms = new Map();
+  const makeUiCtx = (id, keySuffix = '') => {
+    const state = { transcript: [], seen: new Map() };
+    const fake = (name) => ({ name, provider: 'claude', turn: async () => 'PASS' });
+    const events = [];
+    const ctx = {
+      id,
+      cwd,
+      key: `${cwd}${keySuffix}`,
+      hub: { rooms, noScreen: false },
+      state,
+      sessions: new Map(),
+      room: createRoom([fake('A'), fake('B')], state),
+      worker: fake('W'),
+      agentSpecs: 'claude:A,claude:B',
+      workerSpec: 'claude:W',
+      docs: { ...docs, broadcast: (_screen, ev) => events.push(ev) },
+      usage: { ...usage, fetchQuota: async () => null },
+      totals: {},
+      screen: { clients: new Set(), transcript: state.transcript, worker: [] },
+      logPath: null,
+      board: null,
+      events,
+    };
+    rooms.set(ctx.key, ctx);
+    return ctx;
+  };
+
+  // Board A (closed, archived) and Board B (active, open)
+  const aName = '2026-12-10-origin';
+  const aDir = join(cwd, 'discussions', 'archive', aName);
+  mkdirSync(join(aDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(aDir, 'closing-statement.md'), '# A\n\nSee pending-instructions.md.\n');
+  checkpointsStore.setClosed(cwd, aName, true);
+
+  const bName = '2026-12-12-current';
+  const bDir = join(cwd, 'discussions', bName);
+  mkdirSync(join(bDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(bDir, 'closing-statement.md'), `# B\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- builds on: discussions/${aName} — uses A\n`);
+
+  const ctx = makeUiCtx('main', '');
+  ctx.board = { name: bName, dir: bDir, title: 'Current Board', continued: false };
+  ctx.logPath = join(bDir, 'transcripts', 'session-2026-12-12-1000.md');
+  writeFileSync(ctx.logPath, '# Current\n');
+
+  // 1. Initial show computes and caches the trail.
+  await reloaded(ctx);
+  assert.equal(ctx.screen.room.trail?.earlier.length, 1);
+  assert.equal(ctx.screen.room.trail?.later.length, 0);
+
+  // 2. Add a new closed board C on disk WITHOUT triggering an invalidation event,
+  // then trigger an ordinary header update (setAgentEnabled): cached trail must NOT re-scan disk!
+  const cName = '2026-12-15-later';
+  const cDir = join(cwd, 'discussions', 'archive', cName);
+  mkdirSync(cDir, { recursive: true });
+  writeFileSync(join(cDir, 'closing-statement.md'), `# C\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- changes: discussions/${bName} — changed B\n- changes: discussions/${aName} — changed A\n`);
+  checkpointsStore.setClosed(cwd, cName, true);
+
+  ctx.state.transcript.push({ speaker: 'A', text: 'boom', error: true });
+  setAgentEnabled(ctx, 'A', false);
+  assert.equal(ctx.screen.room.trail?.later.length, 0, 'ordinary header update must reuse cached trail');
+
+  // 3. Peek at archived A: peekBoard computes A's trail (including C).
+  await handleLine(`/peek archive/${aName}`, ctx);
+  assert.equal(ctx.screen.peek?.trail?.later.length, 2);
+
+  // 4. Move C from archive -> deferred: invalidates cache and refreshes BOTH live room.trail and visible peek.trail!
+  await handleLine(`/move archive/${cName} deferred`, ctx);
+  assert.equal(ctx.screen.room.trail?.later.length, 1);
+  assert.equal(ctx.screen.room.trail?.later[0].ref, `discussions/deferred/${cName}`);
+  assert.ok(ctx.screen.peek?.trail?.later.some((entry) => entry.ref === `discussions/deferred/${cName}`));
+
+  // 5. Delete C: invalidates cache and removes C from BOTH live room.trail and visible peek.trail!
+  await handleLine(`/delete deferred/${cName}`, ctx);
+  assert.equal(ctx.screen.room.trail?.later.length, 0);
+  assert.ok(!ctx.screen.peek?.trail?.later.some((entry) => entry.name === cName || entry.ref?.includes(cName)));
+});
+
+test('brainstorm conversion ends a sibling Peek on the converted brainstorm while refreshing Peeks on other boards', async (t) => {
+  const { handleLine, reloaded } = await import('../src/ui.mjs');
+  const { createRoom } = await import('../src/room.mjs');
+  const docs = await import('../src/docs.mjs');
+  const usage = await import('../src/usage.mjs');
+
+  const cwd = mkdtempSync(join(tmpdir(), 'convert-peek-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+  const rooms = new Map();
+  const makeUiCtx = (id, keySuffix = '') => {
+    const state = { transcript: [], seen: new Map() };
+    const fake = (name) => ({ name, provider: 'claude', turn: async () => 'PASS' });
+    const events = [];
+    const ctx = {
+      id,
+      cwd,
+      key: `${cwd}${keySuffix}`,
+      hub: { rooms, noScreen: false },
+      state,
+      sessions: new Map(),
+      room: createRoom([fake('A'), fake('B')], state),
+      worker: fake('W'),
+      agentSpecs: 'claude:A,claude:B',
+      workerSpec: 'claude:W',
+      docs: { ...docs, broadcast: (_screen, ev) => events.push(ev) },
+      usage: { ...usage, fetchQuota: async () => null },
+      totals: {},
+      screen: { clients: new Set(), transcript: state.transcript, worker: [] },
+      logPath: null,
+      board: null,
+      events,
+    };
+    rooms.set(ctx.key, ctx);
+    return ctx;
+  };
+
+  // Brainstorm to be converted (closed, active in brainstorms/)
+  const bName = '2026-12-10-idea-to-convert';
+  const bDir = join(cwd, 'brainstorms', bName);
+  mkdirSync(join(bDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(bDir, 'transcripts', 'session-2026-12-10-0900.md'), '# Idea\n');
+
+  // Another closed sprint that was continued from the brainstorm
+  const otherName = '2026-12-11-follow-up';
+  const otherDir = join(cwd, 'discussions', 'archive', otherName);
+  mkdirSync(join(otherDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(otherDir, '.continued-from'), `from: brainstorms/${bName}\nstatus: verified\ntranscript: session-2026-12-10-0900.md\n`);
+  checkpointsStore.setClosed(cwd, otherName, true);
+
+  // Live board for sibling contexts
+  const liveName = '2026-12-12-live';
+  const liveDir = join(cwd, 'discussions', liveName);
+  mkdirSync(join(liveDir, 'transcripts'), { recursive: true });
+  const liveLog = join(liveDir, 'transcripts', 'session-2026-12-12-1000.md');
+  writeFileSync(liveLog, '# Live\n');
+
+  // Context 1: runs conversion; Context 2: peeking at brainstorm being converted; Context 3: peeking at otherName
+  const ctxMain = makeUiCtx('main', '');
+  ctxMain.board = { name: liveName, dir: liveDir, title: 'Live', continued: false };
+  ctxMain.logPath = liveLog;
+
+  const ctxPeekConverted = makeUiCtx('peek-converted', '#d1');
+  ctxPeekConverted.board = { name: liveName, dir: liveDir, title: 'Live', continued: false };
+  ctxPeekConverted.logPath = liveLog;
+
+  const ctxPeekOther = makeUiCtx('peek-other', '#d2');
+  ctxPeekOther.board = { name: liveName, dir: liveDir, title: 'Live', continued: false };
+  ctxPeekOther.logPath = liveLog;
+
+  await reloaded(ctxMain);
+  await handleLine(`/peek brainstorms/${bName}`, ctxPeekConverted);
+  await handleLine(`/peek archive/${otherName}`, ctxPeekOther);
+  assert.equal(ctxPeekConverted.screen.peek?.path, `brainstorms/${bName}`);
+  assert.equal(ctxPeekOther.screen.peek?.path, `discussions/archive/${otherName}`);
+  assert.equal(ctxPeekOther.screen.peek?.trail?.earlier[0]?.ref, `brainstorms/${bName}`);
+
+  ctxPeekConverted.events.length = 0;
+  ctxPeekOther.events.length = 0;
+
+  // Convert brainstorm -> sprint
+  await handleLine(`/convert brainstorms/${bName}`, ctxMain);
+
+  // Sibling peeking at the converted brainstorm exits Peek and resets back to its live board.
+  assert.equal(ctxPeekConverted.screen.peek, null);
+  assert.ok(ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek === null));
+  assert.ok(!ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek !== null));
+
+  // Sibling peeking at another board stays in Peek and gets its trail refreshed to discussions/<bName>.
+  assert.equal(ctxPeekOther.screen.peek?.path, `discussions/archive/${otherName}`);
+  assert.equal(ctxPeekOther.screen.peek?.trail?.earlier[0]?.ref, `discussions/${bName}`);
+  assert.ok(ctxPeekOther.events.some((ev) => ev.type === 'reset' && ev.peek?.trail?.earlier[0]?.ref === `discussions/${bName}`));
+
+  // Also test the brainstorm -> research conversion path (convertBrainstormToNoWorker)
+  const b2Name = '2026-12-13-idea-to-research';
+  const b2Dir = join(cwd, 'brainstorms', b2Name);
+  mkdirSync(join(b2Dir, 'transcripts'), { recursive: true });
+  writeFileSync(join(b2Dir, 'transcripts', 'session-2026-12-13-0900.md'), '# Idea 2\n');
+
+  await handleLine(`/peek brainstorms/${b2Name}`, ctxPeekConverted);
+  assert.equal(ctxPeekConverted.screen.peek?.path, `brainstorms/${b2Name}`);
+  ctxPeekConverted.events.length = 0;
+
+  await handleLine(`/convert brainstorms/${b2Name} research`, ctxMain);
+  assert.equal(ctxPeekConverted.screen.peek, null);
+  assert.ok(ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek === null));
+  assert.ok(!ctxPeekConverted.events.some((ev) => ev.type === 'reset' && ev.peek !== null));
 });

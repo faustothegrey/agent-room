@@ -27,6 +27,29 @@ export interface WorkerNote {
   room?: boolean; recipients?: (string | null)[];
 }
 export type WorkerMessage = MessageView | WorkerNote;
+export type TrailVerb = 'builds on' | 'changes' | 'continued from';
+export type TrailEntry =
+  | {
+      status: 'available';
+      verb: TrailVerb;
+      reason: string | null;
+      from: string;
+      ref: string;
+      title: string;
+      kind: BoardKind;
+      url: string | null;
+      peekRef: string;
+    }
+  | {
+      status: 'unavailable';
+      verb: TrailVerb;
+      reason: string | null;
+      from: string;
+    };
+export interface BoardTrail {
+  earlier: TrailEntry[];
+  later: TrailEntry[];
+}
 export interface Peek {
   name: string;
   ref: string;
@@ -36,6 +59,7 @@ export interface Peek {
   messages: MessageView[];
   worker?: WorkerMessage[];
   doc: string | null;
+  trail?: BoardTrail | null;
 }
 export interface Gauge { provider: string; group?: string; label: string; used: number; resets: string | null }
 export interface QuotaAt { measured: string | null; providers?: Record<string, string | null>; failed?: Record<string, boolean>; checked: string }
@@ -117,6 +141,7 @@ export interface Room {
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   continuedFrom?: ContinuedFromInfo | null;
+  trail?: BoardTrail | null;
   allowScheduledFollowUp?: boolean;
   workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
   failedAgents: { name: string; disabled: boolean }[]; autoDev: AutoDev | null; workerStop: WorkerStop | null;

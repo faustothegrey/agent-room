@@ -35,6 +35,7 @@ export function createBoardConversions({
   readSchedule,
   writeSchedule,
   broadcastSchedule,
+  invalidateTrails = null,
 }) {
   const { RESEARCH_MARKER, ANALYSIS_MARKER, canConvert } = boardKinds;
   const checkpointFile = (ctx, name) => checkpointsStore.checkpointFile(ctx.cwd, name);
@@ -180,8 +181,13 @@ export function createBoardConversions({
         c.screen.doc = `discussions/${name}/` + c.screen.doc.slice(`${BRAINSTORMS}/${name}/`.length);
         toScreen(c, { type: 'doc', file: c.screen.doc });
       }
+      if (c.screen.peek?.path === `${BRAINSTORMS}/${name}`) {
+        c.screen.peek = null;
+        if (c.docs?.resetEvent) toScreen(c, c.docs.resetEvent(c.screen));
+      }
       toScreen(c, { type: 'moved', from: `${BRAINSTORMS}/${name}`, to: `discussions/${name}` });
     }
+    invalidateTrails?.(ctx);
     showHeader(ctx);
     note(ctx, `Turned the brainstorm ${name} into the ${kindLabel} ${name}, in discussions/: old sessions ended; the same agents start fresh with the ${isAnalysis ? 'analyzing' : 'research'} rulebook, reading its transcripts/${summary ? ` and latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : ''}.${cleanupWarning}`);
   }
@@ -325,8 +331,13 @@ export function createBoardConversions({
         c.screen.doc = `discussions/${name}/` + c.screen.doc.slice(`${BRAINSTORMS}/${name}/`.length);
         toScreen(c, { type: 'doc', file: c.screen.doc });
       }
+      if (c.screen.peek?.path === `${BRAINSTORMS}/${name}`) {
+        c.screen.peek = null;
+        if (c.docs?.resetEvent) toScreen(c, c.docs.resetEvent(c.screen));
+      }
       toScreen(c, { type: 'moved', from: `${BRAINSTORMS}/${name}`, to: `discussions/${name}` });
     }
+    invalidateTrails?.(ctx);
     showHeader(ctx);
     if (open) refreshWorker(open).catch(() => {});
     note(ctx, `Turned the brainstorm ${name} into the sprint ${name}, in discussions/: ${open ? 'its agents carry on' : 'Continue it to carry on'} with the same sessions, told of the new folder; the worker starts fresh with its first task.`);
