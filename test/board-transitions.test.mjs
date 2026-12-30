@@ -976,3 +976,156 @@ test('header() exposes continuedFrom across open, paused, closed/archived/deferr
   await reloaded(followCtx);
   assert.equal(followCtx.screen.room.continuedFrom, null);
 });
+
+test('parseBreadcrumbs reads both verbs with —, – and -- separators, ignores malformed lines and missing sections, and never fails closing-statement format check', async (t) => {
+  const { boards } = makeBoardsHarness(t);
+  const { checkClosingStatement } = await import('../src/room.mjs');
+
+  const noSection = '# Closing\n\nSee pending-instructions.md.\n';
+  assert.deepEqual(boards.parseBreadcrumbs(noSection), []);
+  assert.deepEqual(checkClosingStatement(noSection), []);
+
+  const mixed = [
+    '# Closing',
+    '',
+    'See pending-instructions.md.',
+    '',
+    '```markdown',
+    '## Breadcrumbs',
+    '- builds on: discussions/2026-12-01-in-code-fence — ignored',
+    '```',
+    '',
+    '## Breadcrumbs',
+    '- builds on: discussions/2026-12-10-alpha — reuses parser — with extra dash',
+    '- changes: discussions/2026-12-11-beta – default from hidden to shown',
+    '* Builds On: `brainstorms/2026-12-12-gamma/` -- carried over sketch',
+    '- supersedes: discussions/2026-12-13-unknown-verb — ignored',
+    '- builds on: discussions/2026-12-14-no-reason —   ',
+    '- builds on: discussions/2026-12-15-no-separator',
+    '- builds on: discussions/2026-12-16-double--hyphen-no-spaces',
+    '- builds on: not a board path — ignored',
+    '- builds on: ../discussions/2026-12-17-traversal — ignored',
+    '- random bullet without verb',
+    'plain text line',
+    '',
+    '## Next steps',
+    '- builds on: discussions/2026-12-18-outside-section — ignored',
+  ].join('\n');
+
+  assert.deepEqual(boards.parseBreadcrumbs(mixed), [
+    { verb: 'builds on', from: 'discussions/2026-12-10-alpha', reason: 'reuses parser — with extra dash' },
+    { verb: 'changes', from: 'discussions/2026-12-11-beta', reason: 'default from hidden to shown' },
+    { verb: 'builds on', from: 'brainstorms/2026-12-12-gamma', reason: 'carried over sketch' },
+  ]);
+  assert.deepEqual(checkClosingStatement(mixed), []);
+});
+
+test('boardBreadcrumbs resolves archived, promoted, missing, self-links, reverse lookup, and .continued-from deduplication', (t) => {
+  const { cwd, boards } = makeBoardsHarness(t);
+
+  // Target A: archived sprint
+  const aName = '2026-12-10-marks-toggle';
+  const aDir = join(cwd, 'discussions', 'archive', aName);
+  mkdirSync(aDir, { recursive: true });
+
+  // Target B: promoted brainstorm in discussions/archive/ with .from-brainstorm
+  const bName = '2026-12-11-promoted-idea';
+  const bDir = join(cwd, 'discussions', 'archive', bName);
+  mkdirSync(join(bDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(bDir, '.from-brainstorm'), 'brainstorm\n');
+  writeFileSync(join(bDir, 'transcripts', 'session-2026-12-11-0900.md'), '# B\n');
+
+  // Target C: active sprint whose closing statement points at A, B (via brainstorms/ alias),
+  // a missing board, and itself (both directly and via its own promoted brainstorms/ alias).
+  const cName = '2026-12-12-marks-default';
+  const cDir = join(cwd, 'discussions', cName);
+  mkdirSync(cDir, { recursive: true });
+  writeFileSync(join(cDir, '.from-brainstorm'), 'brainstorm\n');
+  writeFileSync(join(cDir, 'closing-statement.md'), [
+    '# Closing',
+    '',
+    'See pending-instructions.md.',
+    '',
+    '## Breadcrumbs',
+    `- builds on: discussions/${aName} — reuses the toggle`,
+    `- changes: discussions/${aName} — default from hidden to shown`,
+    `- builds on: brainstorms/${bName} – uses the promoted idea`,
+    '- builds on: discussions/2026-12-01-gone-board -- missing target stays unavailable',
+    `- builds on: discussions/${cName} — direct self link ignored`,
+    `- changes: brainstorms/${cName} — alias self link ignored`,
+  ].join('\n'));
+
+  // Target D: active sprint with .continued-from pointing to B only (no closing-statement.md)
+  const dName = '2026-12-13-continued-only';
+  const dDir = join(cwd, 'discussions', dName);
+  mkdirSync(dDir, { recursive: true });
+  writeFileSync(
+    join(dDir, '.continued-from'),
+    boards.formatContinuedFrom ? boards.formatContinuedFrom({ from: `brainstorms/${bName}`, status: 'verified', transcript: 'session-2026-12-11-0900.md' })
+      : `from: brainstorms/${bName}\nstatus: verified\ntranscript: session-2026-12-11-0900.md\n`,
+  );
+
+  // Target E: active sprint with BOTH .continued-from AND a crumb pointing to B (deduplicated)
+  const eName = '2026-12-14-continued-and-crumb';
+  const eDir = join(cwd, 'discussions', eName);
+  mkdirSync(eDir, { recursive: true });
+  writeFileSync(
+    join(eDir, '.continued-from'),
+    `from: brainstorms/${bName}\nstatus: verified\ntranscript: session-2026-12-11-0900.md\n`,
+  );
+  writeFileSync(join(eDir, 'closing-statement.md'), [
+    '# Closing',
+    'See pending-instructions.md.',
+    '## Breadcrumbs',
+    `- changes: discussions/${bName} — refined the promoted idea`,
+  ].join('\n'));
+
+  // 1. Forward lookup on C: archived A (both verbs), promoted B, unavailable missing target, no self-links
+  const cTrail = boards.boardBreadcrumbs(cwd, cDir);
+  assert.deepEqual(
+    cTrail.earlier.map((x) => ({ verb: x.verb, status: x.status, ref: x.ref, from: x.from, reason: x.reason })),
+    [
+      { verb: 'builds on', status: 'available', ref: `discussions/archive/${aName}`, from: `discussions/${aName}`, reason: 'reuses the toggle' },
+      { verb: 'changes', status: 'available', ref: `discussions/archive/${aName}`, from: `discussions/${aName}`, reason: 'default from hidden to shown' },
+      { verb: 'builds on', status: 'available', ref: `discussions/archive/${bName}`, from: `brainstorms/${bName}`, reason: 'uses the promoted idea' },
+      { verb: 'builds on', status: 'unavailable', ref: undefined, from: 'discussions/2026-12-01-gone-board', reason: 'missing target stays unavailable' },
+    ],
+  );
+  assert.deepEqual(cTrail.later, []);
+
+  // 2. Reverse lookup on archived A: sees both crumbs from C
+  const aTrail = boards.boardBreadcrumbs(cwd, aDir);
+  assert.deepEqual(aTrail.earlier, []);
+  assert.deepEqual(
+    aTrail.later.map((x) => ({ verb: x.verb, ref: x.ref, reason: x.reason })),
+    [
+      { verb: 'builds on', ref: `discussions/${cName}`, reason: 'reuses the toggle' },
+      { verb: 'changes', ref: `discussions/${cName}`, reason: 'default from hidden to shown' },
+    ],
+  );
+
+  // 3. Forward lookup on D (.continued-from only) and E (.continued-from deduplicated by crumb)
+  const dTrail = boards.boardBreadcrumbs(cwd, dDir);
+  assert.deepEqual(
+    dTrail.earlier.map((x) => ({ verb: x.verb, status: x.status, ref: x.ref, reason: x.reason })),
+    [{ verb: 'continued from', status: 'available', ref: `discussions/archive/${bName}`, reason: null }],
+  );
+  const eTrail = boards.boardBreadcrumbs(cwd, eDir);
+  assert.deepEqual(
+    eTrail.earlier.map((x) => ({ verb: x.verb, status: x.status, ref: x.ref, reason: x.reason })),
+    [{ verb: 'changes', status: 'available', ref: `discussions/archive/${bName}`, reason: 'refined the promoted idea' }],
+  );
+
+  // 4. Reverse lookup on promoted B: C (via brainstorms/ crumb), D (via .continued-from),
+  // and E (crumb only — .continued-from deduplicated in reverse too).
+  const bTrail = boards.boardBreadcrumbs(cwd, bDir);
+  assert.deepEqual(bTrail.earlier, []);
+  assert.deepEqual(
+    bTrail.later.map((x) => ({ verb: x.verb, ref: x.ref, reason: x.reason })),
+    [
+      { verb: 'builds on', ref: `discussions/${cName}`, reason: 'uses the promoted idea' },
+      { verb: 'continued from', ref: `discussions/${dName}`, reason: null },
+      { verb: 'changes', ref: `discussions/${eName}`, reason: 'refined the promoted idea' },
+    ],
+  );
+});
