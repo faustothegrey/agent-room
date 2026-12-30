@@ -33,7 +33,7 @@ A room of any type may declare its own local stdio MCP service in `room.md` fron
 
 - **How the launcher works:** `bin/room-mcp <room folder>` resolves the room folder, reads `mcp` from `room.md`, and runs that executable directly with the room's folder as working directory, passing stdin, stdout, and stderr straight through. It forwards termination signals (`SIGTERM`, `SIGINT`, `SIGHUP`) and preserves the child's exit code or signal; the room's service is responsible for exiting when stdin closes and cleaning up its own children. It does not need the agent-room server to be running, and never writes anything of its own to stdout.
 - **Refusals:** the launcher exits non-zero with a clear message on stderr if the `mcp` field is missing or empty, or if the path is absolute, missing, not a regular executable file, or resolves outside the room (via `..` or a symlink).
-- **Registration example** (e.g. in `~/.hermes/config.yaml`, passing the room folder as a separate argument so paths with spaces register cleanly):
+- **Registration example** (e.g. in `~/.hermes/config.yaml`, passing the room folder as a separate argument so paths with spaces register cleanly). A client started outside a terminal may have a short `PATH` without `node`, so the launcher (or a room service that uses `#!/usr/bin/env …`) fails to start; in that case set `PATH` in the client's `env` for this server:
 
 ```yaml
 mcp_servers:
@@ -41,6 +41,8 @@ mcp_servers:
     command: /path/to/agent-room/bin/room-mcp
     args:
       - /path/to/my room
+    env:
+      PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 ```
 
 - **Limits:**

@@ -106,6 +106,14 @@ test('room-mcp runs a room MCP service with room cwd, passes MCP stdio through, 
       let buf = '';
       let stderr = '';
       let wake = null;
+      let exitInfo = null;
+      const exited = new Promise((resolve) => {
+        child.once('exit', (code, signal) => {
+          exitInfo = { code, signal };
+          wake?.();
+          resolve(exitInfo);
+        });
+      });
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
@@ -123,7 +131,12 @@ test('room-mcp runs a room MCP service with room cwd, passes MCP stdio through, 
       child.stderr.on('data', (chunk) => { stderr += chunk; });
 
       const nextMsg = async () => {
-        while (!responses.length) await new Promise((r) => { wake = r; });
+        while (!responses.length) {
+          if (exitInfo) {
+            throw new Error(`room-mcp exited before replying (code=${exitInfo.code}, signal=${exitInfo.signal}): ${stderr.trim()}`);
+          }
+          await new Promise((r) => { wake = r; });
+        }
         return responses.shift();
       };
       const send = (obj) => child.stdin.write(JSON.stringify(obj) + '\n');
@@ -149,7 +162,6 @@ test('room-mcp runs a room MCP service with room cwd, passes MCP stdio through, 
 
         assert.equal(readFileSync(cwdFile, 'utf8'), room);
 
-        const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
         child.stdin.end();
         const { code, signal } = await exited;
         assert.equal(code, 0);
@@ -193,6 +205,9 @@ test('room-mcp refuses invalid, missing, empty, non-executable, and escaping dec
     const nonExec = makeRoom('non-exec', 'mcp: plain.mjs');
     writeFileSync(join(nonExec, 'plain.mjs'), '#!/usr/bin/env node\n');
     chmodSync(join(nonExec, 'plain.mjs'), 0o644);
+    const noShebang = makeRoom('no-shebang', 'mcp: no-shebang.mjs');
+    writeFileSync(join(noShebang, 'no-shebang.mjs'), 'console.log("no shebang");\n');
+    chmodSync(join(noShebang, 'no-shebang.mjs'), 0o755);
     const dotdot = makeRoom('dotdot', 'mcp: ../outside-exec.mjs');
     const symlinkEscape = makeRoom('symlink-escape', 'mcp: link.mjs');
     symlinkSync(outsideExec, join(symlinkEscape, 'link.mjs'));
@@ -210,17 +225,25 @@ test('room-mcp refuses invalid, missing, empty, non-executable, and escaping dec
       [[dirTarget], /not a regular file/i, 'directory target'],
       [[dotTarget], /not a regular file/i, 'dot target'],
       [[nonExec], /not executable/i, 'non-executable file'],
+      [[noShebang], /#! line/i, 'executable without shebang'],
       [[dotdot], /outside the room/i, 'dotdot traversal'],
       [[symlinkEscape], /outside the room/i, 'symlink escape'],
     ];
 
-    const results = await Promise.all(cases.map(async ([args, stderrRe, label]) => {
-      const res = await runLauncher(args);
-      assert.notEqual(res.status, 0, `${label}: expected non-zero exit`);
-      assert.equal(res.stdout, '', `${label}: stdout must remain empty`);
-      assert.match(res.stderr, stderrRe, `${label}: stderr was ${JSON.stringify(res.stderr)}`);
-      return [label, res.stderr];
-    }));
+    const results = [];
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < cases.length; i += BATCH_SIZE) {
+      const batch = cases.slice(i, i + BATCH_SIZE);
+      const batchResults = await Promise.all(batch.map(async ([args, stderrRe, label]) => {
+        const res = await runLauncher(args);
+        assert.notEqual(res.status, 0, `${label}: expected non-zero exit`);
+        assert.equal(res.stdout, '', `${label}: stdout must remain empty`);
+        assert.match(res.stderr, stderrRe, `${label}: stderr was ${JSON.stringify(res.stderr)}`);
+        assert.doesNotMatch(res.stderr, /^\s+at /m, `${label}: must not print a stack trace`);
+        return [label, res.stderr];
+      }));
+      results.push(...batchResults);
+    }
     const byLabel = new Map(results);
     assert.notEqual(byLabel.get('empty mcp field'), byLabel.get('missing room.md'));
   } finally {

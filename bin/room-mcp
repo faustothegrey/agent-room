@@ -94,10 +94,22 @@ try {
   fail(`mcp target "${rawMcp}" is not executable.`);
 }
 
-const child = spawn(targetReal, [], {
-  cwd: roomReal,
-  stdio: 'inherit',
-});
+function formatSpawnError(err) {
+  if (err?.code === 'ENOEXEC') {
+    return `failed to start "${rawMcp}": exec format error (check that the file has a valid #! line or is a runnable binary).`;
+  }
+  return `failed to start "${rawMcp}": ${err?.message ?? String(err)}`;
+}
+
+let child;
+try {
+  child = spawn(targetReal, [], {
+    cwd: roomReal,
+    stdio: 'inherit',
+  });
+} catch (err) {
+  fail(formatSpawnError(err));
+}
 
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 const handlers = SIGNALS.map((sig) => {
@@ -116,7 +128,7 @@ function cleanupSignals() {
 
 child.on('error', (err) => {
   cleanupSignals();
-  fail(`failed to start "${rawMcp}": ${err.message}`);
+  fail(formatSpawnError(err));
 });
 
 child.on('exit', (code, signal) => {
