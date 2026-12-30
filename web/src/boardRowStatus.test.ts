@@ -28,13 +28,13 @@ describe('boardRowStatus', () => {
       path: 'discussions/archive/2026-11-01-alpha',
       closed: true,
       merged: true,
-    }))).toEqual({ text: 'archived · closed · merged', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'closed', text: 'archived · closed · merged', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       archived: true,
       path: 'discussions/deferred/2026-11-01-alpha',
       closing: 'waiting',
-    }))).toEqual({ text: 'deferred · closing · waiting for worker', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'ongoing', text: 'deferred · closing · waiting for worker', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       kind: 'brainstorm',
@@ -43,7 +43,7 @@ describe('boardRowStatus', () => {
       archived: true,
       path: 'brainstorms/archive/2026-11-01-idea',
       closed: true,
-    }))).toEqual({ text: 'archived brainstorm', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'closed', text: 'archived brainstorm', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       kind: 'research',
@@ -53,7 +53,7 @@ describe('boardRowStatus', () => {
       path: 'discussions/archive/2026-11-01-res',
       closed: true,
       merged: true,
-    }))).toEqual({ text: 'archived research · closed', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'closed', text: 'archived research · closed', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       kind: 'analysis',
@@ -61,7 +61,7 @@ describe('boardRowStatus', () => {
       allowsWorkReady: false,
       archived: true,
       path: 'discussions/deferred/2026-11-01-an',
-    }))).toEqual({ text: 'deferred analysis', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'idle', text: 'deferred analysis', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       kind: 'workbench',
@@ -70,7 +70,7 @@ describe('boardRowStatus', () => {
       archived: true,
       path: 'discussions/archive/2026-11-01-wb',
       closed: true,
-    }))).toEqual({ text: 'archived · closed', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'closed', text: 'archived · closed', tooltip: undefined, conflictWarning: null });
   });
 
   it('handles rows without an open entry using current and roomStarted', () => {
@@ -83,12 +83,12 @@ describe('boardRowStatus', () => {
     expect(boardRowStatus(base({
       entry: { started: true, workerBusy: true },
       conflicts: ['a.txt'],
-    }))).toEqual({ text: 'ongoing', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'ongoing', text: 'ongoing', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       workerBusyInRoom: true,
       conflicts: ['a.txt'],
-    }))).toEqual({ text: 'ongoing', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'ongoing', text: 'ongoing', tooltip: undefined, conflictWarning: null });
   });
 
   it('ignores worker-only flags for kinds without a worker', () => {
@@ -100,14 +100,14 @@ describe('boardRowStatus', () => {
       conflicts: ['a.txt'],
       merged: true,
       hasWorkerPendingList: true,
-    }))).toEqual({ text: 'idle', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'idle', text: 'idle', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       kind: 'analysis',
       hasWorker: false,
       allowsWorkReady: false,
       entry: { started: true, working: true },
-    }))).toEqual({ text: 'ongoing', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'ongoing', text: 'ongoing', tooltip: undefined, conflictWarning: null });
   });
 
   it('gates work ready on allowsWorkReady and merge suffix on hasWorker', () => {
@@ -115,25 +115,25 @@ describe('boardRowStatus', () => {
       entry: { started: true, workReady: true },
       allowsWorkReady: false,
       merge: { canMerge: true, catchUp: false },
-    }))).toEqual({ text: 'idle', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'idle', text: 'idle', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       hasWorker: false,
       allowsWorkReady: true,
       entry: { started: true, workReady: true },
       merge: { canMerge: true, catchUp: false },
-    }))).toEqual({ text: 'work ready', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'work ready', text: 'work ready', tooltip: undefined, conflictWarning: null });
   });
 
   it('shows finished next to work ready, gated on allowsWorkReady', () => {
     expect(boardRowStatus(base({
       entry: { started: true, finished: true },
-    }))).toEqual({ text: 'finished', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'finished', text: 'finished', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       entry: { started: true, finished: true },
       merged: true,
-    }))).toEqual({ text: 'finished · merged', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'finished', text: 'finished · merged', tooltip: undefined, conflictWarning: null });
 
     // Gated on allowsWorkReady (e.g. non-sprints never show finished).
     expect(boardRowStatus(base({
@@ -141,7 +141,7 @@ describe('boardRowStatus', () => {
       hasWorker: false,
       allowsWorkReady: false,
       entry: { started: true, finished: true },
-    }))).toEqual({ text: 'idle', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'idle', text: 'idle', tooltip: undefined, conflictWarning: null });
 
     // Precedence: work ready, ready for auto dev, waiting for input, closed, ongoing win over finished.
     expect(boardRowStatus(base({
@@ -170,7 +170,7 @@ describe('boardRowStatus', () => {
     expect(boardRowStatus(base({
       entry: { started: true, workReady: true },
       merge: { canMerge: false, catchUp: false, disabledReason: '' },
-    }))).toEqual({ text: 'work ready · merge blocked', tooltip: undefined, conflictWarning: null });
+    }))).toEqual({ state: 'work ready', text: 'work ready · merge blocked', tooltip: undefined, conflictWarning: null });
 
     expect(boardRowStatus(base({
       merged: true,
@@ -186,6 +186,6 @@ describe('boardRowStatus', () => {
     expect(boardRowStatus(base({
       closed: true,
       conflicts: ['a.txt'],
-    }))).toEqual({ text: 'closed', tooltip: undefined, conflictWarning: 'Worker conflict: a.txt' });
+    }))).toEqual({ state: 'closed', text: 'closed', tooltip: undefined, conflictWarning: 'Worker conflict: a.txt' });
   });
 });

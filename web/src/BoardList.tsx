@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardKind, Room, WorkerInfo } from '../../src/contract.d.ts';
-import { boardRowStatus } from './boardRowStatus';
+import { boardRowStatus, boardRowStatusInput } from './boardRowStatus';
 import { testFailedTooltip } from './Services';
 
 type OrderKind = 'sprints' | 'brainstorms';
@@ -201,24 +201,7 @@ export function BoardList({
     const kindLabel = kp?.label ?? 'sprint';
     const kindPossessive = kp?.possessive ?? 'sprint’s';
     const closing = brainstorm ? null : room?.closingBoards?.[name];
-    const status = boardRowStatus({
-      kind,
-      path,
-      archived,
-      hasWorker,
-      allowsWorkReady: !!kp?.allowsWorkReady,
-      current,
-      roomStarted: !!room?.started,
-      closed,
-      closing,
-      entry,
-      workerBusyInRoom: !!room?.busyWorkers?.includes(name),
-      conflicts: work?.conflicts,
-      merge: workerInfo?.mergeable?.[name],
-      merged: !!workerInfo?.merged?.includes(name),
-      hasWorkerPendingList: !!workerInfo?.pending,
-      hasPendingWork: !!work,
-    });
+    const status = boardRowStatus(boardRowStatusInput(room, workerInfo, { name, path, brainstorm, archived }));
     const pendingText = work ? [work.ahead && `${work.ahead} ${work.ahead === 1 ? 'commit' : 'commits'} not merged into main`, work.dirty && 'uncommitted changes'].filter(Boolean).join(' · ') : '';
     const stats = room?.researchStats?.[name];
     const count = Number.isSafeInteger(stats?.laps) && stats!.laps >= 0 ? stats!.laps : 0;

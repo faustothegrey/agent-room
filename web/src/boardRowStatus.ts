@@ -1,4 +1,4 @@
-import type { BoardKind, MergeReadiness, OpenBoard } from '../../src/contract';
+import type { BoardKind, MergeReadiness, OpenBoard, Room, WorkerInfo } from '../../src/contract';
 
 export type BoardRowStatusEntry = Partial<Pick<
   OpenBoard,
@@ -24,13 +24,59 @@ export interface BoardRowStatusInput {
   hasPendingWork: boolean;
 }
 
+export type RowState = 'ongoing' | 'closed' | 'waiting for input' | 'not started' | 'ready for auto dev' | 'work ready' | 'finished' | 'idle';
+
 export interface BoardRowStatus {
+  state: RowState;
   text: string;
   tooltip: string | undefined;
   conflictWarning: string | null;
 }
 
-type RowState = 'ongoing' | 'closed' | 'waiting for input' | 'not started' | 'ready for auto dev' | 'work ready' | 'finished' | 'idle';
+export function boardRowStatusInput(
+  room: Room | null,
+  workerInfo: WorkerInfo | null,
+  board: { name: string; path: string; brainstorm: boolean; archived?: boolean },
+): BoardRowStatusInput {
+  const { name, path, brainstorm, archived = false } = board;
+  const current = room?.active === path;
+  const open = room?.open?.find((entry) => entry.active === path && !entry.current);
+  const entry = room?.open?.find((item) => item.active === path);
+  const closed = brainstorm ? !current && !open : !!room?.closedBoards?.includes(name);
+  const kind: BoardKind = brainstorm
+    ? 'brainstorm'
+    : room?.workbenches?.includes(name)
+      ? 'workbench'
+      : room?.researches?.includes(name)
+        ? 'research'
+        : room?.analyses?.includes(name)
+          ? 'analysis'
+          : 'sprint';
+  const work = workerInfo?.pending?.find((item) => item.lane === name);
+  const policy = room?.boardPolicy ?? null;
+  const rowPolicy = policy?.rows[path];
+  const kp = policy?.kinds[kind];
+  const hasWorker = !!(rowPolicy ? rowPolicy.hasWorker : kp?.hasWorker);
+  const closing = brainstorm ? null : room?.closingBoards?.[name];
+  return {
+    kind,
+    path,
+    archived,
+    hasWorker,
+    allowsWorkReady: !!kp?.allowsWorkReady,
+    current,
+    roomStarted: !!room?.started,
+    closed,
+    closing,
+    entry,
+    workerBusyInRoom: !!room?.busyWorkers?.includes(name),
+    conflicts: work?.conflicts,
+    merge: workerInfo?.mergeable?.[name],
+    merged: !!workerInfo?.merged?.includes(name),
+    hasWorkerPendingList: !!workerInfo?.pending,
+    hasPendingWork: !!work,
+  };
+}
 
 // Priority order for a board row's primary state (first match wins).
 function resolveState(input: BoardRowStatusInput, workerBusy: boolean, hasConflicts: boolean): RowState {
@@ -89,7 +135,7 @@ export function boardRowStatus(input: BoardRowStatusInput): BoardRowStatus {
       : '';
     const closedTag = input.kind !== 'brainstorm' && input.closed ? ' · closed' : '';
     const mergedTag = input.hasWorker && input.merged ? ' · merged' : '';
-    return { text: bucket + kindTag + closedTag + closingText + mergedTag, tooltip, conflictWarning };
+    return { state, text: bucket + kindTag + closedTag + closingText + mergedTag, tooltip, conflictWarning };
   }
 
   const workerWorking = input.hasWorker && input.entry?.working ? ' · worker working' : '';
@@ -100,6 +146,7 @@ export function boardRowStatus(input: BoardRowStatusInput): BoardRowStatus {
     : '';
 
   return {
+    state,
     text: state + mergeSuffix + workerWorking + closingText + changed,
     tooltip,
     conflictWarning,

@@ -13,11 +13,14 @@ import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
 import { createVoiceAnnouncer, isSpeechSupported, VOICE_ENABLED_KEY, type VoiceAnnouncer } from './voiceAnnouncements';
 import { BoardList, removeFromBoardOrder } from './BoardList';
+import { boardRowStatus, boardRowStatusInput, type RowState } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
 import type { BoardKind, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PrimaryRoomRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
+const AUTO_DEV_FINISHED_MS = 10_000;
+const HEADER_BOARD_STATES: ReadonlySet<RowState> = new Set(['finished', 'work ready', 'ready for auto dev', 'waiting for input']);
 const WORKER_TARGET_KEY = 'agent-room:worker-target';
 const HEADER_COLLAPSED_KEY = 'agent-room:header-collapsed';
 function isPhoneViewport(): boolean {
@@ -321,6 +324,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const focusWorker = useRef(false);
   const [room, setRoom] = useState<Room | null>(null);
   const [workerInfo, setWorkerInfo] = useState<WorkerInfo | null>(null);
+  const [autoDevFinishedNotice, setAutoDevFinishedNotice] = useState(false);
+  const autoDevFinishedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [boardDialog, setBoardDialog] = useState<BoardDialog | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const dialogElement = useRef<HTMLDialogElement>(null);
@@ -1439,6 +1444,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
       setFailure((previous) => ({ agent, error, time, earlier: previous ? previous.earlier + 1 : 0 }));
     };
+    const clearAutoDevFinishedNotice = () => {
+      clearTimeout(autoDevFinishedTimer.current);
+      autoDevFinishedTimer.current = undefined;
+      setAutoDevFinishedNotice(false);
+    };
     const events = new EventSource('__events');
     events.onmessage = ({ data }) => {
       const event = JSON.parse(data) as ScreenEvent;
@@ -1458,6 +1468,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         } catch {}
       };
       if (event.type === 'reset') {
+        clearAutoDevFinishedNotice();
         setWorkerInfo(event.workerInfo ?? null);
         setMonitor(event.monitor ?? {}); setQuota({ gauges: event.quota, at: event.quotaAt });
         setWorkInput(!!event.workInput); setWorking(event.working ?? null); setRetryBusy(null);
@@ -1534,7 +1545,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       } else if (event.type === 'checkpoint') {
         voiceAnnouncerRef.current?.announce(event);
       } else if (event.type === 'thinking') {
-        setThinking(event.name); if (event.name) setYourTurn(false);
+        setThinking(event.name); if (event.name) { setYourTurn(false); clearAutoDevFinishedNotice(); }
       } else if (event.type === 'turn') {
         setThinking(null); setYourTurn(true); addStatus(event.text);
       } else if (event.type === 'note') {
@@ -1565,8 +1576,21 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           setSubtab(event.file ? 'document' : 'explorer'); if (event.file) openDocument();
         }
       } else if (event.type === 'room') {
-        const changed = roomRef.current && roomRef.current.active !== event.room.active;
-        const wasNoAgents = roomRef.current?.boardPolicy ? !roomRef.current.boardPolicy.current.hasAgents : false;
+        const prevRoom = roomRef.current;
+        const changed = !!prevRoom && prevRoom.active !== event.room.active;
+        const prevAutoDevStatus = prevRoom?.autoDev?.status ?? null;
+        const nextAutoDevStatus = event.room.autoDev?.status ?? null;
+        if (changed || nextAutoDevStatus !== 'finished') {
+          clearAutoDevFinishedNotice();
+        } else if (prevRoom && prevAutoDevStatus !== 'finished') {
+          clearTimeout(autoDevFinishedTimer.current);
+          setAutoDevFinishedNotice(true);
+          autoDevFinishedTimer.current = setTimeout(() => {
+            autoDevFinishedTimer.current = undefined;
+            setAutoDevFinishedNotice(false);
+          }, AUTO_DEV_FINISHED_MS);
+        }
+        const wasNoAgents = prevRoom?.boardPolicy ? !prevRoom.boardPolicy.current.hasAgents : false;
         if (changed && peekRef.current) {
           peekRef.current = null; setPeek(null); setMessages([]); liveMessages.current = []; offerEpoch.current++; setOffers([]);
         }
@@ -1598,7 +1622,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         setEnded(true); setRestarting(true); state.command = true; updateBusy(); addStatus('Restarting the server: this page reloads when the new one answers.'); events.close();
       }
     };
-    return () => { events.close(); clearTimeout(state.show); clearTimeout(state.fail); state.show = undefined; state.fail = undefined; };
+    return () => { events.close(); clearTimeout(state.show); clearTimeout(state.fail); state.show = undefined; state.fail = undefined; clearTimeout(autoDevFinishedTimer.current); autoDevFinishedTimer.current = undefined; };
   }, [version, refresh, navigate]);
 
   const isDataAnalysis = room?.roomType === 'data-analysis';
@@ -1853,11 +1877,29 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const closingNow = !peek && !remote && room && !room.brainstorm && room.active?.startsWith('discussions/') ? room.closingBoards?.[room.active.slice('discussions/'.length)] ?? null : null;
   const waitingForFirstMessage = !!(room && !peek && !remote && !viewLayout && !room.active && !thinking);
   const discussionKind = room?.brainstorm ? 'brainstorm' : room?.research ? 'research board' : room?.analysis ? 'analysis board' : 'sprint';
+  const showAutoDevFinished = autoDev?.status === 'finished' && autoDevFinishedNotice;
+  const activeBoardStatus = room?.active
+    ? boardRowStatus(boardRowStatusInput(room, workerInfo, {
+        name: room.active.split('/').at(-1)!,
+        path: room.active,
+        brainstorm: !!room.brainstorm || room.active.startsWith('brainstorms/'),
+        archived: false,
+      }))
+    : null;
+  const headerBoardStatus = autoDev?.status !== 'paused' && activeBoardStatus && HEADER_BOARD_STATES.has(activeBoardStatus.state)
+    ? activeBoardStatus
+    : null;
+  const showHeaderBoardStatus = !closingNow && !peek && !waitingForFirstMessage && tab !== 'worker' && !!room
+    && !(remote || viewLayout) && !thinking && room.autoDev?.status !== 'running' && !showAutoDevFinished
+    && turnVisible && !!headerBoardStatus;
   const discStatus = closingNow === 'waiting' ? 'closing · waiting for worker' : closingNow === 'writing' ? 'closing · writing statement'
     : peek ? 'Peeking · read-only'
     : waitingForFirstMessage ? `New · waiting for first ${room.workbench ? 'instruction' : 'message'}`
     : tab === 'worker' ? (working ? working + ' is working' : 'idle') : !room ? ''
-    : remote || viewLayout ? 'read-only' : thinking ? thinking + ' is thinking' : room.autoDev?.status === 'running' ? '' : turnVisible ? 'your turn' : '';
+    : remote || viewLayout ? 'read-only' : thinking ? thinking + ' is thinking'
+    : room.autoDev?.status === 'running' || showAutoDevFinished ? ''
+    : turnVisible ? (headerBoardStatus ? headerBoardStatus.text : 'your turn') : '';
+  const discStatusTooltip = showHeaderBoardStatus ? headerBoardStatus?.tooltip : undefined;
   const lane = policy?.current.hasWorker && room?.active?.startsWith('discussions/') ? room.active.slice('discussions/'.length) : null;
   const closeLabel = room?.brainstorm ? 'Close brainstorm' : (room?.research || room?.analysis) ? 'Close' : lane && workerInfo?.pending?.some((item) => item.lane === lane) ? 'Close with pending work' : 'Close';
   const reveal = async () => {
@@ -1911,8 +1953,8 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     ? <span id="disc-autodev">Auto dev running · cycle {autoDev.cycle} of {autoDev.max} · {autoDev.waiting ? 'worker is working' : 'discussion is reviewing'}</span>
     : autoDev?.status === 'paused'
       ? <span id="disc-autodev" className="paused">Auto dev paused · {autoDev.reason}</span>
-      : autoDev?.status === 'finished'
-        ? <span id="disc-autodev">Auto dev finished · review and merge its worker branch</span>
+      : showAutoDevFinished
+        ? <span id="disc-autodev">Auto dev finished</span>
         : null;
   return <main className={'app' + (phoneLayout ? ` phone phone-${phoneActivePane}` : '') + (boardsClosed ? ' list-collapsed' : '') + (headerCollapsed ? ' header-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '') + (panelDragging ? ' panel-dragging' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
     {((focusTarget === 'preview' && previewTarget) || (focusTarget === 'document' && doc)) && <div id="focus-bar" role="region" aria-label="Focus room bar">
@@ -2132,12 +2174,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     <div id="disc-info"><h1 id="disc" data-active={!peek && !remote && room?.active ? 'true' : 'false'}>{titleIcon && <><span title={titleIcon.label} aria-hidden="true">{titleIcon.icon}</span>{' '}</>}{title}</h1>
     {phoneLayout ? (
       <span id="disc-meta" className="disc-meta">
-        <span id="disc-status" aria-live="polite">{discStatus === 'your turn' ? <span aria-label="Turn status">your turn</span> : discStatus}</span>
+        <span id="disc-status" aria-live="polite" title={discStatusTooltip}>{discStatus === 'your turn' ? <span aria-label="Turn status">your turn</span> : discStatus}</span>
         {discStatus && autoDevNode && <span aria-hidden="true"> · </span>}
         {autoDevNode}
       </span>
     ) : <>
-      <span id="disc-status" aria-live="polite">{discStatus === 'your turn' ? <span aria-label="Turn status">your turn</span> : discStatus}</span>
+      <span id="disc-status" aria-live="polite" title={discStatusTooltip}>{discStatus === 'your turn' ? <span aria-label="Turn status">your turn</span> : discStatus}</span>
       {autoDevNode}
       {!peek && !remote && room?.allowScheduledFollowUp && (
         <span id="disc-followup" className="followup-pill" title="This board's agents may schedule one queued follow-up (workbench included) through an agreed summary">
