@@ -4,7 +4,7 @@
 :root { color-scheme: dark; --line: #8884; --dim: #888; }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
-.app { height: 100vh; display: grid; grid-template-rows: auto 1fr; grid-template-columns: 62px var(--list, 240px) 9px 1fr; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
+.app { height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto 1fr; grid-template-columns: 62px var(--list, 240px) 9px 1fr; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
 .app.list-collapsed { grid-template-columns: 62px 32px 1fr; }
 .app.service-open { grid-template-columns: 62px minmax(0, calc((100% - 62px) / 2)) var(--list, 240px) 9px 1fr; }
 .app.service-open.list-collapsed { grid-template-columns: 62px minmax(0, calc((100% - 62px) / 2)) 32px 1fr; }
@@ -29,11 +29,11 @@ body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
 #main-panel.stacked { grid-template-columns: 1fr; grid-template-rows: auto var(--top, 55%) 9px 1fr; }
 #main-panel.side-closed { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
 #main-panel.side-closed > #split, #main-panel.side-closed > #right { display: none; }
-#cancel-creation { margin-left: auto; }
+#cancel-creation { flex: none; }
 #disc-header { grid-column: 1 / -1; display: flex; align-items: center; gap: .4rem .8rem; padding: .3rem .65rem; border-bottom: 1px solid var(--line); background: #88808; min-height: 2.2rem; min-width: 0; }
 #disc-header.new-board { --new-board-accent: light-dark(#2563eb, #60a5fa); background: #3b82f61f; border-bottom-color: var(--new-board-accent); }
 #disc-header.peeking { background: #f59e0b1f; border-bottom-color: #f59e0b; }
-#disc-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .6rem; min-width: 0; overflow-wrap: anywhere; }
+#disc-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .6rem; min-width: 0; overflow-wrap: anywhere; margin-right: auto; }
 /* The header: three zones, room (left), activity (middle: system messages and busy workers), monitoring (right).
    Rare room and server actions sit in the ▾ menus; the gauges never shrink. */
 #header { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: fit-content(20rem) minmax(0, 1fr) auto; gap: .5rem .8rem; align-items: center; padding: .4rem .8rem; border-bottom: 1px solid var(--line); font-size: .80rem; }
@@ -182,9 +182,16 @@ a#disc-continued-from:hover, button#disc-continued-from:hover { text-decoration:
 }
 @media (max-width: 600px) {
   #header { grid-template-columns: 1fr; }
-  #disc-zone { grid-row: 2; flex-direction: column; align-items: stretch; }
+  #disc-zone { grid-row: auto; flex-direction: column; align-items: stretch; }
+  #disc-zone.disc-zone-empty { display: none; }
   #system-messages { flex: none; }
-  #server-zone { grid-row: 3; }
+  #server-zone { grid-column: 1; grid-row: auto; }
+  #monitor { display: flex; flex-direction: column; align-items: stretch; gap: .25rem; width: 100%; min-width: 0; flex: 1 1 auto; }
+  #monitor:not(:has(.gauge)) { flex-wrap: wrap; white-space: normal; }
+  #gauges .quota { grid-row: auto; display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .45rem; border-left: 0; padding-left: 0; min-width: 0; }
+  #gauges .quota:not(:first-child) { border-top: 1px solid var(--line); padding-top: .2rem; }
+  #gauges .quota b { min-width: 3.4rem; }
+  #gauges .quota .quota-meta { order: 3; margin-left: auto; }
 }
 .discussion-lines { margin: .4rem 0; min-width: 0; flex: 1; }
 .discussion-lines > summary { cursor: pointer; padding: .4rem 0; overflow-wrap: anywhere; }

@@ -19,6 +19,20 @@ import type { BoardKind, ContinuedFromInfo, FinderRequest, FollowUpPermissionReq
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
 const WORKER_TARGET_KEY = 'agent-room:worker-target';
+const HEADER_COLLAPSED_KEY = 'agent-room:header-collapsed';
+function isPhoneViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.matchMedia === 'function') return window.matchMedia('(max-width: 600px)').matches;
+  return window.innerWidth <= 600;
+}
+function initialHeaderCollapsed(): boolean {
+  try {
+    const saved = localStorage.getItem(HEADER_COLLAPSED_KEY);
+    if (saved === '1') return true;
+    if (saved === '0') return false;
+  } catch {}
+  return isPhoneViewport();
+}
 function Splitter({ id, label, horizontal = false, dividerRef, onStart, onMove, onEnd, onKeyDown }: {
   id: string; label: string; horizontal?: boolean; dividerRef?: React.Ref<HTMLDivElement>;
   onStart: () => void; onMove: (x: number, y: number) => void; onEnd: (x: number, y: number) => void;
@@ -32,7 +46,7 @@ function Splitter({ id, label, horizontal = false, dividerRef, onStart, onMove, 
     onPointerUp={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; onEnd(event.clientX, event.clientY); event.currentTarget.releasePointerCapture(event.pointerId); setDragging(false); }}
     onPointerCancel={(event) => { onEnd(event.clientX, event.clientY); setDragging(false); }}><span aria-hidden="true">⋮</span></div>;
 }
-type StatusLine = { text: string; error: boolean };
+type StatusLine = { id: number; text: string; error: boolean };
 type Failure = { agent: string; error: string; time: string; earlier: number };
 type Layout = { stacked: boolean; sideClosed: boolean; left: number | null; top: number | null };
 type BoardDialog = { kind: 'merge'; keepOpen?: boolean; name: string; preview: MergePreview; changed: boolean; error?: string } | { kind: 'discard'; name: string; preview: DiscardPreview; changed: boolean; error?: string } | { kind: 'catchup'; name: string; target: string; behind: number; message: string; changed: boolean; error?: string };
@@ -186,22 +200,43 @@ function attachmentError(files: File[]) {
   if (files.reduce((total, file) => total + file.size, 0) > ATTACH_TOTAL) return 'Over 250 MB at once: attach fewer files per message.';
 }
 
+function AttachButton({ setFiles, sending, disabled, compact = false }: {
+  setFiles: (update: (previous: File[]) => File[]) => void;
+  sending: boolean;
+  disabled: boolean;
+  compact?: boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return <>
+    <button type="button" className={compact ? 'attach phone-attach' : 'attach'} aria-label={compact ? 'Attach files' : undefined} title="Attach files to your next message: saved into the files/ folder when you send it (25 MB at most each)" disabled={sending || disabled} onClick={() => input.current?.click()}>{compact ? '📎' : '📎 Attach'}</button>
+    <input ref={input} type="file" aria-label="Attach files" multiple hidden onChange={(event) => {
+      const chosen = Array.from(event.target.files ?? []);
+      setFiles((previous) => [...previous, ...chosen]);
+      event.target.value = '';
+    }} />
+  </>;
+}
+
+function AttachmentChips({ files, setFiles, sending }: {
+  files: File[];
+  setFiles: (update: (previous: File[]) => File[]) => void;
+  sending: boolean;
+}) {
+  return <>
+    {files.map((file, index) => <span className="chip" key={index}>{file.name} · {sizeText(file.size)} <button type="button" title="Remove this attachment" aria-label={`Remove ${file.name}`} disabled={sending} onClick={() => setFiles((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
+    {sending && files.length > 0 && <span>Saving the attachments…</span>}
+  </>;
+}
+
 function AttachmentPicker({ files, setFiles, sending, disabled }: {
   files: File[];
   setFiles: (update: (previous: File[]) => File[]) => void;
   sending: boolean;
   disabled: boolean;
 }) {
-  const input = useRef<HTMLInputElement>(null);
   return <>
-    <button type="button" className="attach" title="Attach files to your next message: saved into the files/ folder when you send it (25 MB at most each)" disabled={sending || disabled} onClick={() => input.current?.click()}>📎 Attach</button>
-    <input ref={input} type="file" aria-label="Attach files" multiple hidden onChange={(event) => {
-      const chosen = Array.from(event.target.files ?? []);
-      setFiles((previous) => [...previous, ...chosen]);
-      event.target.value = '';
-    }} />
-    {files.map((file, index) => <span className="chip" key={index}>{file.name} · {sizeText(file.size)} <button type="button" title="Remove this attachment" aria-label={`Remove ${file.name}`} disabled={sending} onClick={() => setFiles((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
-    {sending && files.length > 0 && <span>Saving the attachments…</span>}
+    <AttachButton setFiles={setFiles} sending={sending} disabled={disabled} />
+    <AttachmentChips files={files} setFiles={setFiles} sending={sending} />
   </>;
 }
 
@@ -370,7 +405,46 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   }, []);
   const [healthOpen, setHealthOpen] = useState(false);
   const [scheduleReload, setScheduleReload] = useState(0);
+  const [isPhone, setIsPhone] = useState(isPhoneViewport);
+  const isPhoneRef = useRef(isPhone);
+  isPhoneRef.current = isPhone;
+  const [phoneMenuOpen, setPhoneMenuOpen] = useState(false);
+  const [phonePane, setPhonePane] = useState<'chat' | 'side' | 'boards'>('chat');
+  const [serverState, setServerState] = useState<'up' | 'down' | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const update = () => setIsPhone(isPhoneViewport());
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 600px)') : null;
+    mq?.addEventListener?.('change', update);
+    window.addEventListener('resize', update);
+    return () => {
+      mq?.removeEventListener?.('change', update);
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+  const wasPhoneRef = useRef(isPhone);
+  useEffect(() => {
+    if (wasPhoneRef.current === isPhone) return;
+    wasPhoneRef.current = isPhone;
+    setPhoneMenuOpen(false);
+    if (isPhone) setPhonePane('chat');
+  }, [isPhone]);
+  const returnToPhoneChat = () => {
+    if (!phoneLayoutRef.current) return;
+    setPhoneMenuOpen(false);
+    setPhonePane('chat');
+  };
   const openService = (name: Service | null) => {
+    if (phoneLayoutRef.current) {
+      setPhoneMenuOpen(false);
+      serviceRef.current = name;
+      setService(name);
+      if (name === null) {
+        setPhonePane('chat');
+        if (listBeforeService.current !== null) { setBoardsClosed(listBeforeService.current); listBeforeService.current = null; }
+      }
+      return;
+    }
     if (name) { if (serviceRef.current === null) { listBeforeService.current = boardsClosed; setBoardsClosed(true); } serviceRef.current = name; setService(name); return; }
     if (serviceRef.current === null) return;
     serviceRef.current = null; setService(null);
@@ -404,6 +478,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [previewRoute, setPreviewRoute] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<'preview' | 'document' | null>(null);
   const focusMode = focusTarget !== null;
+  const phoneLayout = isPhone && !focusMode;
+  const phoneLayoutRef = useRef(phoneLayout);
+  phoneLayoutRef.current = phoneLayout;
   const [focusCollapsed, setFocusCollapsed] = useState(false);
   const [focusUnread, setFocusUnread] = useState(0);
   const [scriptCopied, setScriptCopied] = useState(false);
@@ -447,7 +524,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [receivedFiles, setReceivedFiles] = useState<string[]>([]);
   const [layout, setLayout] = useState<Layout>(initialLayout);
   const layoutRef = useRef(layout); layoutRef.current = layout;
-  const docShown = focusTarget === 'document' ? !!doc : focusTarget === 'preview' ? false : subtab === 'document' && !layout.sideClosed;
+  const phoneActivePane: 'menu' | 'service' | 'boards' | 'side' | 'chat' =
+    phoneMenuOpen ? 'menu'
+    : service !== null ? 'service'
+    : phonePane;
+  const docShown = focusTarget === 'document' ? !!doc : focusTarget === 'preview' ? false : subtab === 'document' && (phoneLayout ? phoneActivePane === 'side' : !layout.sideClosed);
   const docShownRef = useRef(docShown); docShownRef.current = docShown;
   const postDocVisibility = (shown: boolean) => {
     const message: VisibilityMessage = { type: 'agent-room:visibility', shown };
@@ -491,6 +572,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   }, [room?.folder, room?.active, peek, viewLayout]);
   const openDocument = () => {
     if (focusTargetRef.current === 'preview') { setFocusTarget(null); setFocusCollapsed(false); }
+    if (phoneLayoutRef.current) {
+      setPhoneMenuOpen(false);
+      setPhonePane('side');
+      return;
+    }
     if (layoutRef.current.sideClosed) applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed');
   };
   useEffect(() => {
@@ -854,6 +940,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const [follow, setFollow] = useState(() => { try { return localStorage.getItem('agent-room.followMentions') === '1'; } catch { return false; } });
   const followRef = useRef(follow); followRef.current = follow;
   const [status, setStatus] = useState<StatusLine[]>([]);
+  const statusSeq = useRef(0);
+  const [headerCollapsed, setHeaderCollapsed] = useState(initialHeaderCollapsed);
+  const [headerSeenStatusId, setHeaderSeenStatusId] = useState(0);
+  const [peerWarning, setPeerWarning] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState<'on' | 'failed' | null>(null);
   const [input, setInput] = useState(false);
@@ -890,12 +980,23 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   // The Activity area's moving status: its last two lines; a Worker error doesn't flash the busy bar.
   const addStatus = (text: string, error = false, source?: 'Worker') => {
     if (!text) return;
-    setStatus((lines) => [...lines, { text: (source ? source + ' · ' : '') + text, error }].slice(-2));
+    setStatus((lines) => [...lines, { id: ++statusSeq.current, text: (source ? source + ' · ' : '') + text, error }].slice(-2));
     const state = busyState.current;
     if (error && source !== 'Worker' && (state.command || state.posting > 0 || Date.now() - state.ended <= 1500)) {
       setBusy('failed'); clearTimeout(state.fail);
       state.fail = setTimeout(() => { state.fail = undefined; setBusy(state.command || state.posting > 0 ? 'on' : null); }, 1500);
     }
+  };
+  useEffect(() => {
+    if (!headerCollapsed) setHeaderSeenStatusId(statusSeq.current);
+  }, [headerCollapsed, status]);
+  const toggleHeader = () => {
+    setHeaderCollapsed((previous) => {
+      const next = !previous;
+      if (!next) setHeaderSeenStatusId(statusSeq.current);
+      try { localStorage.setItem(HEADER_COLLAPSED_KEY, next ? '1' : '0'); } catch {}
+      return next;
+    });
   };
   const post = async (path: '__finder' | '__schedule' | '__queue' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__follow-up-permission' | '__view' | '__pair' | '__newroom' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose', body: Record<string, never> | FinderRequest | FollowUpPermissionRequest | ScheduleRequest | QueueRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest) => {
     const state = busyState.current; state.posting++; updateBusy();
@@ -1236,6 +1337,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
 
   const showFile = async (file: string, explicit = true) => {
     if (explicit && focusTargetRef.current === 'preview') { setFocusTarget(null); setFocusCollapsed(false); }
+    if (explicit && phoneLayoutRef.current) { setPhoneMenuOpen(false); setPhonePane('side'); }
     setOffers([]); offerEpoch.current++;
     try { await post('__show', { file }); } catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); }
   };
@@ -1363,7 +1465,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         for (const m of event.worker ?? []) if ('note' in m) addStatus(m.note, !!m.error, 'Worker');
         // The startup checks' summary, kept by the server for pages that connect after it was sent.
         const startup = event.startup;
-        if (startup) setStatus((lines) => lines.some((l) => l.text === startup) ? lines : [...lines, { text: startup, error: true }].slice(-2));
+        if (startup) setStatus((lines) => lines.some((l) => l.text === startup) ? lines : [...lines, { id: ++statusSeq.current, text: startup, error: true }].slice(-2));
         const nextPolicy = event.room?.boardPolicy;
         const nextKindPolicy = event.peek ? nextPolicy?.kinds[event.peek.kind] : nextPolicy?.current;
         const prevNoAgents = roomRef.current?.boardPolicy ? !roomRef.current.boardPolicy.current.hasAgents : false;
@@ -1769,7 +1871,50 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   };
   const roomName = room?.folder?.replace(/[/]+$/, '').split('/').pop() || room?.folder || 'agent-room';
   const focusDocPath = doc ? (doc.startsWith('__received/') ? doc.split('/').slice(4).join('/') : doc) : null;
-  return <main className={'app' + (boardsClosed ? ' list-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '') + (panelDragging ? ' panel-dragging' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
+  const providerWarning = Object.keys(monitor).some((p) => providerHealth(monitor, p)?.level);
+  const hasUnseenError = status.some((line) => line.error && line.id > headerSeenStatusId);
+  const headerAlerts: string[] = [];
+  if (failure) headerAlerts.push(`${failure.agent} failed`);
+  if (hasUnseenError) headerAlerts.push('error message');
+  if (providerWarning) headerAlerts.push('provider health warning');
+  if (peerWarning) headerAlerts.push(peerWarning);
+  const headerWarning = headerCollapsed && headerAlerts.length > 0;
+  const headerToggleLabel = !headerCollapsed
+    ? 'Collapse header'
+    : headerWarning
+      ? `Expand header (${headerAlerts.join(', ')})`
+      : 'Expand header';
+  const activityEmpty = !failure && status.length === 0 && busyWorkers.length === 0;
+  const busyBar = busy && <div id="busy" className={headerCollapsed ? 'header-collapsed-busy' : undefined} aria-label="Busy" data-state={busy}><span hidden>{busy === 'on' ? 'Working…' : 'Action failed'}</span></div>;
+  const discValue = text.trim();
+  const discSendDisabled = ended || sending || (!discValue && !files.length && !pointed.length) || (!!peek && (!discValue.startsWith('/') || files.length > 0));
+  const workSendDisabled = workerInputDisabled || sendingWorkFiles || (!workText.trim() && !(room?.workbench && workFiles.length > 0));
+  const continuedFrom = !peek && !remote ? room?.continuedFrom ?? null : null;
+  const renderContinuedFrom = (inMenu = false) => {
+    if (!continuedFrom) return null;
+    if (continuedFrom.status === 'unavailable') {
+      return <span id="disc-continued-from" className="continued-from unavailable" title={`Source unavailable (${continuedFrom.from})`}>Source unavailable</span>;
+    }
+    const { openUrl, tip, open } = describeSourceBoard(continuedFrom);
+    const closeActions = () => { if (inMenu && actionsMenu.current) actionsMenu.current.open = false; };
+    if (openUrl) {
+      return <a id="disc-continued-from" className="continued-from" href={openUrl} title={tip} onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        closeActions();
+        open();
+      }}>Continued from {continuedFrom.title}</a>;
+    }
+    return <button type="button" id="disc-continued-from" className="continued-from" title={tip} onClick={() => { closeActions(); open(); }}>Continued from {continuedFrom.title}</button>;
+  };
+  const autoDevNode = autoDev?.status === 'running'
+    ? <span id="disc-autodev">Auto dev running · cycle {autoDev.cycle} of {autoDev.max} · {autoDev.waiting ? 'worker is working' : 'discussion is reviewing'}</span>
+    : autoDev?.status === 'paused'
+      ? <span id="disc-autodev" className="paused">Auto dev paused · {autoDev.reason}</span>
+      : autoDev?.status === 'finished'
+        ? <span id="disc-autodev">Auto dev finished · review and merge its worker branch</span>
+        : null;
+  return <main className={'app' + (phoneLayout ? ` phone phone-${phoneActivePane}` : '') + (boardsClosed ? ' list-collapsed' : '') + (headerCollapsed ? ' header-collapsed' : '') + (service ? ' service-open' : '') + (focusMode ? ' focus-mode' : '') + (focusTarget === 'preview' ? ' focus-preview' : '') + (focusTarget === 'document' ? ' focus-document' : '') + (focusMode && focusCollapsed ? ' focus-collapsed' : '') + (panelDragging ? ' panel-dragging' : '')} style={{ '--list': listWidth + 'px' } as React.CSSProperties}>
     {((focusTarget === 'preview' && previewTarget) || (focusTarget === 'document' && doc)) && <div id="focus-bar" role="region" aria-label="Focus room bar">
       <span className="focus-brand">agent-room</span>
       <span className="focus-room" title={room?.folder ?? undefined}>{roomName} · {title}</span>
@@ -1785,13 +1930,13 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <span className="focus-edge-hint">Esc</span>
     </button>}
     {capturing && outline && <div aria-hidden="true" className="capture-outline" style={{ left: outline.left, top: outline.top, width: outline.width, height: outline.height }} />}
-    <header id="header">
+    <header id="header" hidden={headerCollapsed}>
     <RoomZones openHealth={() => { setHealthOpen(true); openService('providers'); }} folder={room?.folder ?? null} active={room?.active ?? null} replica={replica} replicaOff={replicaOff} viewing={remote?.line ?? null} newRoom={newRoom} readOnly={!!peek || !!viewLayout}
       post={(path, body) => post(path, body)} status={(text, error) => addStatus(text, error)} navigate={(url) => notesGuard(() => navigate(url))}
       roomName={roomName} code={room?.code} gauges={quota.gauges} at={quota.at} monitor={monitor}
       ended={ended} restarting={restarting} command={(text) => void boardCommand(text)} shutdown={() => void shutdownServer()} serverChanged={serverChanged} serverSlot={serverSlot}
-      voiceOn={voiceOn} voiceSupported={voiceSupported} onVoiceToggle={(next) => voiceAnnouncerRef.current?.setEnabled(next)}>
-    <div id="disc-zone" className="zone disc-zone" aria-label="Activity">
+      voiceOn={voiceOn} voiceSupported={voiceSupported} onVoiceToggle={(next) => voiceAnnouncerRef.current?.setEnabled(next)} onPeerWarning={setPeerWarning} onServerState={setServerState}>
+    <div id="disc-zone" className={'zone disc-zone' + (activityEmpty ? ' disc-zone-empty' : '')} aria-label="Activity">
       <section id="system-messages" aria-label="System messages" role="log" aria-live="polite" aria-relevant="additions">
         {failure && <div id="pinned-error" className="pinned-error"><span title={failure.error}>✗ {failure.agent} failed {failure.time}: {failure.error.split(/\r?\n/)[0]}{failure.earlier ? ` (+${failure.earlier} earlier)` : ''}</span> <button type="button" title="Dismiss" aria-label="Dismiss pinned error" onClick={() => setFailure(null)}>✕</button></div>}
         {status.map((line, index) => <p key={index} className={line.error ? 'status error' : 'status'} title={line.text}>{line.text}</p>)}
@@ -1799,8 +1944,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       {busyWorkers.length > 0 && <div id="disc-workers" className="disc-workers" aria-live="polite">{busyWorkers.map((entry) => <span key={entry.url}><span className="busy-dot">● </span>{displayTitle(entry.active?.split('/').at(-1), entry.title)} · Worker is working</span>)}</div>}
     </div>
     </RoomZones>
-    {busy && <div id="busy" aria-label="Busy" data-state={busy}><span hidden>{busy === 'on' ? 'Working…' : 'Action failed'}</span></div>}
+    {!headerCollapsed && busyBar}
     </header>
+    {headerCollapsed && busyBar}
     {boardDialog && (() => {
       const dialogTitle = boardDialog.kind === 'merge'
         ? (boardDialog.keepOpen ? boardDialog.preview.title : `Merge and Close: merge ${boardDialog.preview.branch} into ${boardDialog.preview.targetBranch}`)
@@ -1830,9 +1976,18 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       {boardDialog.error && <p role="alert">{boardDialog.error}</p>}
       <button type="button" disabled={dialogBusy} onClick={() => setBoardDialog(null)}>Cancel</button> <button type="button" disabled={dialogBusy} onClick={() => void confirmBoardAction()}>{confirmLabel}</button>
     </dialog>; })()}
-    <nav id="control-bar" aria-label="Services">
+    <nav id="control-bar" aria-label="Services" hidden={phoneLayout && phoneActivePane !== 'menu'}>
       <div id="server-head" ref={setServerSlot} />
-      <button type="button" className="ctrl-btn" id="ctrl-boards" aria-pressed={service === null} title="Boards and conversation" onClick={() => { if (service) openService(null); else if (boardsClosed) { setBoardsClosed(false); refreshWorker(); try { localStorage.setItem('agent-room:list-collapsed', '0'); } catch {} } }}><span className="ctrl-ico">💬</span> <span className="ctrl-lbl">Boards</span></button>
+      <button type="button" className="ctrl-btn" id="ctrl-boards" aria-pressed={phoneLayout ? phonePane === 'boards' && service === null : service === null} title="Boards and conversation" onClick={() => {
+        if (phoneLayout) {
+          if (service) openService(null);
+          setPhoneMenuOpen(false);
+          setPhonePane('boards');
+          refreshWorker();
+          return;
+        }
+        if (service) openService(null); else if (boardsClosed) { setBoardsClosed(false); refreshWorker(); try { localStorage.setItem('agent-room:list-collapsed', '0'); } catch {} }
+      }}><span className="ctrl-ico">💬</span> <span className="ctrl-lbl">Boards</span></button>
       <div className="ctrl-tip-wrap">
         <button type="button" className="ctrl-btn" aria-pressed={service === 'providers'} title={sessionLines ? undefined : 'Default providers and models for new boards, and provider health'} aria-describedby={sessionLines ? 'providers-tip' : undefined} onClick={() => openService(service === 'providers' ? null : 'providers')}><span className="ctrl-ico">⚙</span> <span className="ctrl-lbl">Providers</span></button>
         {sessionLines && <div id="providers-tip" className="ctrl-tip" role="tooltip"><strong>This room's sessions</strong>{sessionLines.map((line, i) => <div key={i}>{line}</div>)}</div>}
@@ -1843,23 +1998,26 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       {isLocalPage && <button type="button" id="ctrl-terminal" className={'ctrl-btn' + (shellAlive ? ' running' : '')} aria-pressed={service === 'terminal'} title="A shell on this computer, in the room's folder. Only from this computer, not from other devices." onClick={() => openService(service === 'terminal' ? null : 'terminal')}><span className="ctrl-ico">⌨</span> <span className="ctrl-lbl">Terminal</span></button>}
       <button type="button" id="ctrl-office" className="ctrl-btn" aria-pressed={service === 'office'} title="Playful pixel-art office showing this board's agents and worker" onClick={() => openService(service === 'office' ? null : 'office')}><span className="ctrl-ico">🏢</span> <span className="ctrl-lbl">Office</span></button>
     </nav>
-    <section id="services-panel" aria-label="Services panel" hidden={!service}>
+    <section id="services-panel" aria-label="Services panel" hidden={phoneLayout ? phoneActivePane !== 'service' : !service}>
       <div id="services-bar"><span id="services-title">{service ? SERVICES[service] : ''}</span><button type="button" className="pane-ctrl" title="Close services panel" aria-label="Close services panel" onClick={() => openService(null)}>✕</button></div>
-      {service === 'providers' && <div className="view" id="providers"><ProvidersPanel open healthOpen={healthOpen} setHealthOpen={setHealthOpen} warning={Object.keys(monitor).some((p) => providerHealth(monitor, p)?.level)} monitorTick={monitorTick} post={(path, body) => post(path, body)} queue={settingsQueue} done={() => openService(null)} /></div>}
+      {service === 'providers' && <div className="view" id="providers"><ProvidersPanel open healthOpen={healthOpen} setHealthOpen={setHealthOpen} warning={providerWarning} monitorTick={monitorTick} post={(path, body) => post(path, body)} queue={settingsQueue} done={() => openService(null)} /></div>}
       <div className="view" id="instructions" hidden={service !== 'instructions'}><InstructionsPanel open={service === 'instructions'} /></div>
       <div className="view" id="schedule" hidden={service !== 'schedule'}><SchedulePanel open={service === 'schedule'} reload={scheduleReload} post={(path, body) => post(path, body)} resolveBoard={resolveScheduledBoard} /></div>
       <div className="view" id="notes" hidden={service !== 'notes'}><Notes open={service === 'notes'} show={() => openService('notes')} api={notesApi} kept={notesKept} brainstorm={(value) => createBoard('/brainstorm', value)} brainstormDisabled={canAddBoards ? '' : ended ? 'This room has ended.' : peek ? 'Leave the peek to create a brainstorm.' : viewLayout ? 'This view is read-only.' : 'A brainstorm cannot be created here.'} armed={!!armedCreation['/brainstorm']} post={(path, body) => post(path, body)} /></div>
       {isLocalPage && <div className="view" id="terminal" hidden={service !== 'terminal'}><TerminalPane visible={service === 'terminal'} fitKey={layout} running={setShellAlive} /></div>}
       <div className="view" id="office" hidden={service !== 'office'}><Office boardTitle={title} agents={room?.agents ?? room?.members?.map((m) => m.name) ?? []} workerName={room?.worker || 'Worker'} thinking={thinking} working={working} passedAgents={passedAgents} failedAgents={(room?.failedAgents ?? []).map((f) => f.name)} roundEnded={yourTurn} workbench={peek ? peek.kind === 'workbench' : !!room?.workbench} /></div>
     </section>
-    <aside ref={listPanel} id="list-panel" className="next-boards" aria-label="Boards">
-      <div id="list-head">{!boardsClosed && <span id="list-title">Boards</span>}<button type="button" id="list-toggle" title={boardsClosed ? 'Expand boards list' : 'Collapse boards list'} aria-label={boardsClosed ? 'Expand boards list' : 'Collapse boards list'} aria-expanded={!boardsClosed} onClick={() => { const next = !boardsClosed; setBoardsClosed(next); if (!next) refreshWorker(); if (serviceRef.current === null) { try { localStorage.setItem('agent-room:list-collapsed', next ? '1' : '0'); } catch {} } }}>{boardsClosed ? '»' : '«'}</button></div>
-      {peeking && <button type="button" id="boards-peek-back" title="Back to current" aria-label="Back to current" onClick={leavePeek}>{boardsClosed ? '↩' : '↩ Back to current'}</button>}
+    <aside ref={listPanel} id="list-panel" className="next-boards" aria-label="Boards" hidden={phoneLayout && phoneActivePane !== 'boards'}>
+      <div id="list-head">{(!boardsClosed || phoneLayout) && <span id="list-title">Boards</span>}<button type="button" id="list-toggle" title={phoneLayout ? 'Close boards list' : boardsClosed ? 'Expand boards list' : 'Collapse boards list'} aria-label={phoneLayout ? 'Close boards list' : boardsClosed ? 'Expand boards list' : 'Collapse boards list'} aria-expanded={phoneLayout ? true : !boardsClosed} onClick={() => {
+        if (phoneLayout) { setPhonePane('chat'); return; }
+        const next = !boardsClosed; setBoardsClosed(next); if (!next) refreshWorker(); if (serviceRef.current === null) { try { localStorage.setItem('agent-room:list-collapsed', next ? '1' : '0'); } catch {} }
+      }}>{phoneLayout ? '✕' : boardsClosed ? '»' : '«'}</button></div>
+      {peeking && <button type="button" id="boards-peek-back" title="Back to current" aria-label="Back to current" onClick={() => { leavePeek(); returnToPhoneChat(); }}>{boardsClosed && !phoneLayout ? '↩' : '↩ Back to current'}</button>}
       <BoardList
         room={room}
         workerInfo={workerInfo}
         boards={{ sprints: foundSprints, analysis, research, brainstorms, inactive, loaded: !!fileDetails }}
-        collapsed={boardsClosed}
+        collapsed={phoneLayout ? false : boardsClosed}
         canRowAct={!!(room && input && !viewing.current)}
         canAddBoards={canAddBoards}
         hasRemoteReceived={!!replica?.received.some((line) => !line.local)}
@@ -1885,16 +2043,16 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         orderSync={orderSync}
         boardTitle={boardTitle}
         renderMergeControls={mergeControls}
-        onOpenBoard={activateBoard}
-        onOpenBoardWorker={openBoardWorker}
-        onBackToCurrent={() => void backToCurrent()}
-        onNavigate={(url) => notesGuard(() => navigate(url))}
+        onOpenBoard={(...args) => { returnToPhoneChat(); activateBoard(...args); }}
+        onOpenBoardWorker={(...args) => { returnToPhoneChat(); openBoardWorker(...args); }}
+        onBackToCurrent={() => { returnToPhoneChat(); void backToCurrent(); }}
+        onNavigate={(url) => { returnToPhoneChat(); notesGuard(() => navigate(url)); }}
         onPeekFiles={(target) => { setFilePeek(target); setExplorerMode('board'); setSubtab('explorer'); openDocument(); }}
-        onPeekChat={(ref) => { setExplorerMode('board'); setSubtab('explorer'); void boardCommand('/peek ' + ref); }}
-        onBoardCommand={(command) => void boardCommand(command)}
+        onPeekChat={(ref) => { returnToPhoneChat(); setExplorerMode('board'); setSubtab('explorer'); void boardCommand('/peek ' + ref); }}
+        onBoardCommand={(command) => { if (command.startsWith('/resume ') || command.startsWith('/continue ')) returnToPhoneChat(); void boardCommand(command); }}
         onArchiveBoard={(path, ref) => void archiveBoard(path, ref)}
         onCancelClose={(name) => void cancelClose(name)}
-        onCreateBoard={(command) => createBoard(command)}
+        onCreateBoard={(command) => { returnToPhoneChat(); createBoard(command); }}
         queueSlot={<BoardQueue
           queuedBoards={queuedBoards}
           open={boardSections.has('queue')}
@@ -1907,10 +2065,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           onOpenRowMenu={(key) => { if (actionsMenu.current) actionsMenu.current.open = false; rowMenuRef.current = key; setRowMenu(key); }}
           post={(path, body) => post(path, body)}
           onQueueChange={setQueuedBoards}
-          onStarted={(url) => { if (url) notesGuard(() => navigate(url)); }}
+          onStarted={(url) => { returnToPhoneChat(); if (url) notesGuard(() => navigate(url)); }}
           boardUrlFor={(boardRef) => room?.open?.find((entry) => entry.active === boardRef)?.url ?? null}
           sourceAction={describeSourceBoard}
           onOpenBoard={(boardRef) => {
+            returnToPhoneChat();
             const openEntry = room?.open?.find((entry) => entry.active === boardRef);
             if (openEntry) notesGuard(() => navigate(openEntry.url));
             else void boardCommand('/resume ' + (boardRef.startsWith('discussions/') ? boardRef.slice('discussions/'.length) : boardRef));
@@ -1925,7 +2084,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
             <div className="local-label">{line.node} · round {line.round}</div>
             <details className="menu row-menu" open={rowMenu === key} onToggle={(event) => { const isOpen = event.currentTarget.open; if (isOpen && rowMenuRef.current !== key) { rowMenuRef.current = key; setRowMenu(key); } else if (!isOpen && rowMenuRef.current === key) { rowMenuRef.current = null; setRowMenu(null); } }}>
               <summary aria-label={`Board actions for ${label}`} title="Actions">⋯</summary><div className="row-menu-items menu-items" hidden={rowMenu !== key}>
-                <button type="button" title="View this peer’s sprint in full, read-only" onClick={() => { setRowMenu(null); void viewRemote(line); }}>View chat</button>
+                <button type="button" title="View this peer’s sprint in full, read-only" onClick={() => { setRowMenu(null); returnToPhoneChat(); void viewRemote(line); }}>View chat</button>
                 <button type="button" title="Peek at this received sprint’s files in Explorer" onClick={peekReceived}>Peek files</button>
               </div>
             </details>
@@ -1933,10 +2092,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         })}</details>}
       />
     </aside>
-    {!boardsClosed && <Splitter id="list-split" label="Resize Boards list" onStart={() => { listDragStart.current = listWidth; }} onMove={(x) => resizeList(x, false)} onEnd={(x) => finishListDrag(x)} onKeyDown={(event) => { if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); const left = listPanel.current?.getBoundingClientRect().left ?? 0; resizeList(left + listWidth + (event.key === 'ArrowLeft' ? -24 : 24) + 3, true); }} />}
+    {!boardsClosed && !phoneLayout && <Splitter id="list-split" label="Resize Boards list" onStart={() => { listDragStart.current = listWidth; }} onMove={(x) => resizeList(x, false)} onEnd={(x) => finishListDrag(x)} onKeyDown={(event) => { if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); const left = listPanel.current?.getBoundingClientRect().left ?? 0; resizeList(left + listWidth + (event.key === 'ArrowLeft' ? -24 : 24) + 3, true); }} />}
     <div ref={panel} id="main-panel" className={'next-layout' + (layout.stacked ? ' stacked' : '') + (layout.sideClosed ? ' closed side-closed' : '')} style={{ '--left': layout.left ? layout.left + 'px' : '55%', '--top': layout.top ? layout.top + 'px' : '55%' } as React.CSSProperties}>
     <div id="disc-header" className={peek ? 'peeking' : waitingForFirstMessage ? 'new-board' : undefined} aria-label="Current discussion">
-    {(canSummary || canAct) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
+    {phoneLayout && <button type="button" id="phone-menu-toggle" className="phone-menu-btn" aria-label={phoneMenuOpen ? 'Close menu' : 'Menu'} title={phoneMenuOpen ? 'Close menu' : 'Menu'} aria-expanded={phoneMenuOpen} aria-controls="control-bar" data-server-state={serverState ?? undefined} onClick={() => setPhoneMenuOpen((open) => !open)}><span aria-hidden="true">☰</span><i className="menu-server-dot" aria-hidden="true" /></button>}
+    {(canSummary || canAct || (phoneLayout && !!continuedFrom)) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
@@ -1966,38 +2126,31 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           : <button key={target} type="button" title={room.research ? 'Keep the folder and start fresh sprint sessions; linked recurring tasks are turned off.' : 'Move this brainstorm to discussions/: its agents keep their sessions and are told the new folder.'} onClick={() => runAction('convert', '/convert ' + room.active, true)}>{armedActions.convert ? room.research ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/' : 'Turn into a sprint'}</button>)}
         {canClose && <button type="button" title={`Close this ${room?.brainstorm ? 'brainstorm' : room?.workbench ? 'workbench' : room?.research ? 'research board' : room?.analysis ? 'analysis board' : 'sprint'}: its agents stop; the other open boards stay. Its checkpoint is kept: Resume it from ${room?.brainstorm ? 'Brainstorms' : room?.research ? 'Research' : room?.analysis ? 'Analysis' : 'Sprints'}.`} onClick={() => runAction('close', '/close', !!room?.started)}>{armedActions.close ? `Click again: this ${room?.brainstorm ? 'brainstorm' : room?.workbench ? 'workbench' : room?.research ? 'research board' : room?.analysis ? 'analysis board' : 'sprint'} closes (its agents stop)` : closeLabel}</button>}
         {canClose && lane && !room?.closedBoards?.includes(lane) && mergeControls(lane)}
+        {phoneLayout && continuedFrom && <>{(canSummary || canAct) && <hr aria-hidden="true" />}{renderContinuedFrom(true)}</>}
       </div>
     </details>}
     <div id="disc-info"><h1 id="disc" data-active={!peek && !remote && room?.active ? 'true' : 'false'}>{titleIcon && <><span title={titleIcon.label} aria-hidden="true">{titleIcon.icon}</span>{' '}</>}{title}</h1>
-      <span id="disc-status" aria-live="polite">{discStatus === 'your turn' ? <span aria-label="Turn status">your turn</span> : discStatus}</span>
-    {autoDev?.status === 'running' && <span id="disc-autodev">Auto dev running · cycle {autoDev.cycle} of {autoDev.max} · {autoDev.waiting ? 'worker is working' : 'discussion is reviewing'}</span>}
-    {autoDev?.status === 'paused' && <span id="disc-autodev" className="paused">Auto dev paused · {autoDev.reason}</span>}
-    {autoDev?.status === 'finished' && <span id="disc-autodev">Auto dev finished · review and merge its worker branch</span>}
-    {!peek && !remote && room?.allowScheduledFollowUp && (
-      <span id="disc-followup" className="followup-pill" title="This board's agents may schedule one queued follow-up (workbench included) through an agreed summary">
-        1 scheduled follow-up allowed
+    {phoneLayout ? (
+      <span id="disc-meta" className="disc-meta">
+        <span id="disc-status" aria-live="polite">{discStatus === 'your turn' ? <span aria-label="Turn status">your turn</span> : discStatus}</span>
+        {discStatus && autoDevNode && <span aria-hidden="true"> · </span>}
+        {autoDevNode}
       </span>
-    )}
-    {(() => {
-      const cf = !peek && !remote ? room?.continuedFrom ?? null : null;
-      if (!cf) return null;
-      if (cf.status === 'unavailable') {
-        return <span id="disc-continued-from" className="continued-from unavailable" title={`Source unavailable (${cf.from})`}>Source unavailable</span>;
-      }
-      const { openUrl, tip, open } = describeSourceBoard(cf);
-      if (openUrl) {
-        return <a id="disc-continued-from" className="continued-from" href={openUrl} title={tip} onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-          event.preventDefault();
-          open();
-        }}>Continued from {cf.title}</a>;
-      }
-      return <button type="button" id="disc-continued-from" className="continued-from" title={tip} onClick={open}>Continued from {cf.title}</button>;
-    })()}
+    ) : <>
+      <span id="disc-status" aria-live="polite">{discStatus === 'your turn' ? <span aria-label="Turn status">your turn</span> : discStatus}</span>
+      {autoDevNode}
+      {!peek && !remote && room?.allowScheduledFollowUp && (
+        <span id="disc-followup" className="followup-pill" title="This board's agents may schedule one queued follow-up (workbench included) through an agreed summary">
+          1 scheduled follow-up allowed
+        </span>
+      )}
+      {renderContinuedFrom(false)}
+    </>}
     </div>
     {canCancel && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}
+    <button type="button" id="header-toggle" className={headerWarning ? 'warning' : undefined} aria-expanded={!headerCollapsed} aria-controls="header" aria-label={headerToggleLabel} title={headerToggleLabel} onClick={toggleHeader}>{headerCollapsed ? (headerWarning ? '⚠' : '▾') : '▴'}</button>
     </div>
-    <div ref={conversation} id="left" className="next-conversation" style={focusMode ? { left: focusPanel.x, top: focusPanel.y, width: focusPanel.w, height: focusPanel.h, bottom: 'auto' } : undefined} onPointerMove={moveFocusDrag} onPointerUp={endFocusDrag} onPointerCancel={endFocusDrag}>
+    <div ref={conversation} id="left" className="next-conversation" inert={phoneLayout && phoneActivePane !== 'chat' ? true : undefined} style={focusMode ? { left: focusPanel.x, top: focusPanel.y, width: focusPanel.w, height: focusPanel.h, bottom: 'auto' } : undefined} onPointerMove={moveFocusDrag} onPointerUp={endFocusDrag} onPointerCancel={endFocusDrag}>
     {focusMode && <div id="focus-panel-bar" onPointerDown={(event) => { if ((event.target as Element).closest('button')) return; startFocusDrag('move', event); }}>
       <span className="focus-panel-title">Room</span>
       <button type="button" id="focus-collapse" title="Collapse room panel to edge tab" onClick={collapseFocusPanel}>— Collapse</button>
@@ -2006,7 +2159,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     <div id="tabs" role="tablist" aria-label="Conversation tabs">
       {showTalkTab && <button type="button" role="tab" id="tab-talk" className={'tab' + (tab === 'discussion' ? ' on' : '')} aria-selected={tab === 'discussion'} onClick={() => { tabRef.current = 'discussion'; setTab('discussion'); }}>Discussion</button>}
       {showWorkTab && <button type="button" role="tab" id="tab-work" className={'tab' + (tab === 'worker' ? ' on' : '') + (workerNews ? ' news' : '')} aria-label={workerNews ? 'Worker · new' : 'Worker'} aria-selected={tab === 'worker'} onClick={() => { tabRef.current = 'worker'; setTab('worker'); setWorkerNews(false); refreshWorker(); }}>Worker{working ? ' …' : ''}</button>}
-      <span id="tab-controls">{layout.sideClosed && <button type="button" className="pane-ctrl" title="Open side pane" aria-label="Open side pane" onClick={() => applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed')}>◫ Side pane</button>}</span>
+      <span id="tab-controls">{(layout.sideClosed || phoneLayout) && <button type="button" className="pane-ctrl" title="Open side pane" aria-label="Open side pane" onClick={() => { if (phoneLayout) { setPhoneMenuOpen(false); setPhonePane('side'); } else applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed'); }}>◫ Side pane</button>}</span>
     </div>
     {tab === 'worker' && <section className="view next-pane" id="work" aria-label="Worker conversation">
       <SettingsPanel scope="work" room={room} post={(path, body) => post(path, body)} queue={settingsQueue} />
@@ -2029,8 +2182,17 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       </div>}
       {workInput && room?.ownCheckout && !!policy?.current.hasWorker && !peek && !viewLayout && <div className="capture-tools"><button type="button" disabled={ended || !!workerInfo?.disabled} aria-pressed={capturing} onClick={() => setCapturing((active) => !active)}>{capturing ? 'Cancel capture' : 'Capture UI live'}</button>{capturing && <span> Point at an element and press Alt+P; Esc cancels.</span>}</div>}
       {captures.map((capture, index) => <div className="capture-chip" key={capture.id}><details><summary>Captured element {index + 1}</summary><pre>{capture.clue}</pre></details><button type="button" aria-label={`Remove captured element ${index + 1}`} onClick={() => setCaptures((previous) => previous.filter((item) => item.id !== capture.id))}>✕</button></div>)}
-      {workInput && <textarea className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? (isDataAnalysis ? 'A brainstorm has no worker.' : 'Turn this brainstorm into a sprint to send work.') : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />}
-      {workInput && room?.workbench && <div className="attach-row"><AttachmentPicker files={workFiles} setFiles={setWorkFiles} sending={sendingWorkFiles} disabled={workerInputDisabled} /></div>}
+      {workInput && phoneLayout ? <>
+        {room?.workbench && workFiles.length > 0 && <div className="attach-row"><AttachmentChips files={workFiles} setFiles={setWorkFiles} sending={sendingWorkFiles} /></div>}
+        <div className="composer-row">
+          {room?.workbench && <AttachButton compact setFiles={setWorkFiles} sending={sendingWorkFiles} disabled={workerInputDisabled} />}
+          <textarea className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? (isDataAnalysis ? 'A brainstorm has no worker.' : 'Turn this brainstorm into a sprint to send work.') : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />
+          <button type="button" className="send-btn" id="wsend" disabled={workSendDisabled} onClick={() => void sendWork()}>Send</button>
+        </div>
+      </> : <>
+        {workInput && <textarea className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? (isDataAnalysis ? 'A brainstorm has no worker.' : 'Turn this brainstorm into a sprint to send work.') : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />}
+        {workInput && room?.workbench && <div className="attach-row"><AttachmentPicker files={workFiles} setFiles={setWorkFiles} sending={sendingWorkFiles} disabled={workerInputDisabled} /></div>}
+      </>}
       </div>
     </section>}
     {retryDialog && <dialog ref={retryDialogElement} aria-label="Retry with…" onCancel={() => setRetryDialog(null)}><form onSubmit={(event) => { event.preventDefault(); void submitRetry(); }}>
@@ -2061,7 +2223,21 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     {tab === 'discussion' && offers.length > 0 && <div className="mention-offer" aria-label="File mentions">{offers.map((file) => <button type="button" key={file} title={`Show ${file} in Document`} onClick={() => void showFile(file)}>📄 Show {file.split('/').at(-1)}</button>)} <button type="button" title="Dismiss" aria-label="Dismiss file mentions" onClick={() => { offerEpoch.current++; setOffers([]); }}>✕</button></div>}
     {autoDev?.status === 'paused' && autoDev.offer?.text && <div id="autodev" className="paused" role="status"><p>Next agreed instruction:</p><p>{autoDev.offer.text}</p><p><button type="button" onClick={() => void boardCommand('/autodev')}>Restart auto dev ({autoDev.max} more)</button> Restarting grants another {autoDev.max} worker cycles.</p></div>}
     {autoDev?.status === 'paused' && autoDev.offer?.error && <div id="autodev" className="paused" role="status">The latest agreed instruction can’t be sent: {autoDev.offer.error}.</div>}
-    {input && !room?.workbench && <>
+    {input && !room?.workbench && (phoneLayout ? <>
+      {!remote && (choosingKind || files.length > 0 || pointed.length > 0 || !!pointNotice) && <div className="attach-row">
+        {choosingKind && <div className="research-kind" role="group" aria-label="Research kind" title="Chosen once, with the first message: neither on is a Feasibility check">{(['deep', 'theoretical'] as const).map((key) => <button type="button" key={key} aria-pressed={researchKind[key]} disabled={ended} title={key === 'deep' ? 'Deep: question the premises, search the web, up to 30 laps per message (otherwise 6)' : 'Theoretical: end with what was understood, instead of a feasibility scorecard and verdict'} onClick={() => setResearchKind((kind) => ({ ...kind, [key]: !kind[key] }))}>{key === 'deep' ? 'Deep' : 'Theoretical'}</button>)}</div>}
+        <AttachmentChips files={files} setFiles={setFiles} sending={sending} />
+        {pointed.map((point, index) => <span className="chip" title={point.text} key={index}>{point.label} <button type="button" title="Stop pointing at this" aria-label={`Stop pointing at ${point.label}`} onClick={() => setPointed((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
+        {pointNotice && <span className="point-notice" role="status">{pointNotice} <button type="button" title="Dismiss" aria-label="Dismiss capture notice" onClick={() => setPointNotice(null)}>✕</button></span>}
+      </div>}
+      {!remote && <div className="composer-row">
+        <AttachButton compact setFiles={setFiles} sending={sending} disabled={ended || !!peek || !room || !!room.workbench} />
+        <textarea className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
+          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
+          onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+        <button type="button" className="send-btn" id="send" disabled={discSendDisabled} onClick={() => void send()}>Send</button>
+      </div>}
+    </> : <>
       {!remote && <textarea className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
         placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
         onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />}
@@ -2069,7 +2245,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         {pointed.map((point, index) => <span className="chip" title={point.text} key={index}>{point.label} <button type="button" title="Stop pointing at this" aria-label={`Stop pointing at ${point.label}`} onClick={() => setPointed((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
         {pointNotice && <span className="point-notice" role="status">{pointNotice} <button type="button" title="Dismiss" aria-label="Dismiss capture notice" onClick={() => setPointNotice(null)}>✕</button></span>}
       </div>
-    </>}
+    </>)}
     </div>
     </div>
     </div>
@@ -2084,9 +2260,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         const size = stacked ? rect?.height : rect?.width;
         resize((size || (stacked ? layoutRef.current.top : layoutRef.current.left) || 0) + (event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -24 : 24), stacked, true);
       }} />
-    <div id="right" className="next-side" hidden={layout.sideClosed}>
-      <div id="subtabs"><button type="button" id="tab-explorer" className={'tab' + (subtab === 'explorer' ? ' on' : '') + (peek || filePeek || receivedPeek ? ' peeking' : '')} aria-label={peek || filePeek || receivedPeek ? 'Explorer tab' : undefined} data-peeking={peek || filePeek || receivedPeek ? 'true' : undefined} aria-pressed={subtab === 'explorer'} onClick={() => void reveal()}>Explorer</button><button type="button" id="tab-document" className={'tab' + (subtab === 'document' ? ' on' : '')} disabled={!doc} title={doc ? undefined : 'Choose a file in Explorer'} aria-pressed={subtab === 'document'} onClick={() => { openDocument(); setSubtab('document'); }}>Document</button><button type="button" id="tab-preview" className={'tab' + (subtab === 'preview' ? ' on' : '')} aria-pressed={subtab === 'preview'} onClick={() => { if (layoutRef.current.sideClosed) applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed'); setSubtab('preview'); }}>Preview</button>
-        <span id="side-controls"><button type="button" className="pane-ctrl" title={layout.stacked ? 'Place conversation and side pane side by side' : 'Stack conversation above side pane'} onClick={() => applyLayout({ ...layoutRef.current, stacked: !layoutRef.current.stacked }, true, 'split-orient')}>{layout.stacked ? '⇆' : '⇅'}</button><button type="button" className="pane-ctrl" title="Close side pane" onClick={() => applyLayout({ ...layoutRef.current, sideClosed: true }, true, 'side-closed')}>✕</button></span></div>
+    <div id="right" className="next-side" hidden={focusMode ? false : phoneLayout ? phoneActivePane !== 'side' : layout.sideClosed}>
+      <div id="subtabs"><button type="button" id="tab-explorer" className={'tab' + (subtab === 'explorer' ? ' on' : '') + (peek || filePeek || receivedPeek ? ' peeking' : '')} aria-label={peek || filePeek || receivedPeek ? 'Explorer tab' : undefined} data-peeking={peek || filePeek || receivedPeek ? 'true' : undefined} aria-pressed={subtab === 'explorer'} onClick={() => void reveal()}>Explorer</button><button type="button" id="tab-document" className={'tab' + (subtab === 'document' ? ' on' : '')} disabled={!doc} title={doc ? undefined : 'Choose a file in Explorer'} aria-pressed={subtab === 'document'} onClick={() => { openDocument(); setSubtab('document'); }}>Document</button><button type="button" id="tab-preview" className={'tab' + (subtab === 'preview' ? ' on' : '')} aria-pressed={subtab === 'preview'} onClick={() => { if (!phoneLayout && layoutRef.current.sideClosed) applyLayout({ ...layoutRef.current, sideClosed: false }, true, 'side-closed'); setSubtab('preview'); }}>Preview</button>
+        <span id="side-controls">{!phoneLayout && <button type="button" className="pane-ctrl" title={layout.stacked ? 'Place conversation and side pane side by side' : 'Stack conversation above side pane'} onClick={() => applyLayout({ ...layoutRef.current, stacked: !layoutRef.current.stacked }, true, 'split-orient')}>{layout.stacked ? '⇆' : '⇅'}</button>}<button type="button" className="pane-ctrl" title="Close side pane" onClick={() => { if (phoneLayout) setPhonePane('chat'); else applyLayout({ ...layoutRef.current, sideClosed: true }, true, 'side-closed'); }}>✕</button></span></div>
       <div className="view" id="explorer" hidden={subtab !== 'explorer'}><div id="pane">
       <section ref={explorer} id="files" aria-label={peek || filePeek || received ? 'Peeked board files' : 'Explorer files'} hidden={subtab !== 'explorer'}>
         {receivedPeek && !remote && <p className="peek-banner">Looking at <b>{displayTitle(receivedPeek.name, receivedPeek.title ?? undefined)}</b> <button type="button" onClick={leavePeek}>Back to current</button></p>}

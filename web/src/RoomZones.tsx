@@ -127,8 +127,10 @@ type Props = {
   openHealth: () => void; ended: boolean; restarting: boolean; command: (text: string) => void; shutdown: () => void; serverChanged: () => void;
   serverSlot: HTMLElement | null; // where the server menu goes: the top of the left bar
   voiceOn?: boolean; voiceSupported?: boolean; onVoiceToggle?: (next: boolean) => void;
+  onPeerWarning?: (text: string | null) => void;
+  onServerState?: (state: 'up' | 'down' | null) => void;
 };
-export function RoomZones({ children, roomName, folder, active, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot, voiceOn, voiceSupported, onVoiceToggle }: Props) {
+export function RoomZones({ children, roomName, folder, active, replica, replicaOff, viewing, newRoom, readOnly, post, status, navigate, code, gauges, at, monitor, openHealth, ended, restarting, command, shutdown, serverChanged, serverSlot, voiceOn, voiceSupported, onVoiceToggle, onPeerWarning, onServerState }: Props) {
   // A modal question drawn in the page, as ask() does: each button's act runs inside its click (so
   // it may open a window); the promise resolves to what it returns (undefined for Escape).
   const [question, setQuestion] = useState<Ask | null>(null);
@@ -265,6 +267,13 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
     return () => { stopped = true; clearInterval(timer); };
   }, []);
   const v = version(code);
+  const peerWarningText = down > 0 && server.state !== 'down' ? downText : null;
+  const onPeerWarningRef = useRef(onPeerWarning);
+  onPeerWarningRef.current = onPeerWarning;
+  useEffect(() => { onPeerWarningRef.current?.(peerWarningText); }, [peerWarningText]);
+  const onServerStateRef = useRef(onServerState);
+  onServerStateRef.current = onServerState;
+  useEffect(() => { onServerStateRef.current?.(server.state); }, [server.state]);
   // The header's grid items, as on /__room: the Room zone, then `children` (the Activity zone), then Monitoring.
   return <>
     <div id="room-zone" className="zone" aria-label="Room"><div className="zone-line">
@@ -280,7 +289,7 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
       <span id="replica-header" className="hover-detail" role="tooltip" aria-label="Room details">{folder && <code>{folder}</code>}{replica && <span>{replicaLine(replica, active, viewing, location.port)}</span>}</span>
       </div><div id="server-box">
       {server.host && <span id="host">{server.host}</span>}
-      {down > 0 && server.state !== 'down' && <button type="button" id="peer-warning" title={downText} aria-label={downText} onClick={() => setPeersOpen(true)}>⚠</button>}
+      {peerWarningText && <button type="button" id="peer-warning" title={peerWarningText} aria-label={peerWarningText} onClick={() => setPeersOpen(true)}>⚠</button>}
       {onVoiceToggle && <button type="button" id="voice-toggle" role="switch" aria-checked={!!voiceOn} aria-label="Voice announcements" disabled={voiceSupported === false}
         title={voiceSupported === false ? 'Voice announcements are not supported in this browser' : voiceOn ? 'Voice announcements on for the last active room (click to turn off)' : 'Voice announcements off (click to speak board checkpoints for the last active room)'}
         onClick={() => onVoiceToggle(!voiceOn)}>{voiceOn ? '🔊 Voice' : '🔇 Voice'}</button>}
@@ -305,10 +314,10 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
           return <option key={r.id} value={mode + ':' + r.path} disabled={r.current || open}>{r.root + ' · ' + (r.board || 'No sprint started') + pages + (r.current ? ' (current)' : open ? ' (open in another window)' : '')}</option>;
         })}</optgroup>)}
       </select>}
-      {question && <dialog ref={askDialog} id="ask" aria-label={question.text} onCancel={(e) => { e.preventDefault(); answer(); }}>
+      {question && createPortal(<dialog ref={askDialog} id="ask" aria-label={question.text} onCancel={(e) => { e.preventDefault(); answer(); }}>
         <p id="ask-text">{question.text}</p>{question.checkbox && <label className="ask-checkbox"><input type="checkbox" checked={askChecked} onChange={(e) => setAskChecked(e.target.checked)} /> {question.checkbox}</label>}<div id="ask-buttons">{question.buttons.map(([label, act], i) => <button type="button" key={label} autoFocus={i === question.buttons.length - 1} onClick={() => answer(act)}>{label}</button>)}</div>
-      </dialog>}
-      {peersOpen && <dialog ref={peersDialog} id="peers" aria-label="Peers" onCancel={(e) => { e.preventDefault(); setPeersOpen(false); }}>
+      </dialog>, document.body)}
+      {peersOpen && createPortal(<dialog ref={peersDialog} id="peers" aria-label="Peers" onCancel={(e) => { e.preventDefault(); setPeersOpen(false); }}>
         {(replica || replicaOff) && <h3>Peers</h3>}
         {!replica && replicaOff && <p className="status">{replicaOff}</p>}
         {replica?.peers.map((peer) => <div className="peer-row" key={peer.name} title={peer.error ?? undefined}>
@@ -318,7 +327,7 @@ export function RoomZones({ children, roomName, folder, active, replica, replica
           {' · project ' + (peer.project?.commit ? peer.project.commit + (peer.project.dirty ? '+' : '') : 'version unavailable')}
         </div>)}
         <div id="peers-buttons"><button type="button" onClick={() => { peersDialog.current?.close?.(); setPeersOpen(false); }}>Close</button></div>
-      </dialog>}
+      </dialog>, document.body)}
     </div>
     {children}
     <div id="server-zone" className="zone" aria-label="Monitoring"><div id="monitor"><Gauges gauges={gauges} at={at} monitor={monitor} openHealth={openHealth} /></div></div>
