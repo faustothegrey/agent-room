@@ -432,6 +432,22 @@ function continuedFromView(ctx, open) {
   if (!resolved) return null;
   return sourceBoardView(ctx, resolved.from, resolved, open);
 }
+function trailEntryView(ctx, entry, open) {
+  if (entry.status !== 'available') {
+    return { status: 'unavailable', verb: entry.verb, reason: entry.reason ?? null, from: entry.from };
+  }
+  const resolved = { status: 'found', ref: entry.ref, dir: entry.dir, name: entry.name, section: entry.section, rootDir: entry.rootDir, kind: entry.kind, key: entry.key };
+  const view = sourceBoardView(ctx, entry.from, resolved, open);
+  return { ...view, verb: entry.verb, reason: entry.reason ?? null };
+}
+function trailViewFor(ctx, dir, open = openList(ctx)) {
+  if (!dir) return null;
+  const raw = cachedBoardBreadcrumbs(ctx, dir);
+  const earlier = raw.earlier.map((e) => trailEntryView(ctx, e, open));
+  const later = raw.later.map((e) => trailEntryView(ctx, e, open));
+  if (!earlier.length && !later.length) return null;
+  return { earlier, later };
+}
 function header(ctx) {
   const d = ctx.board;
   const specs = (ctx.agentSpecs ?? '').split(',').filter(Boolean).map((s) => parseSpec(s));
@@ -463,6 +479,7 @@ function header(ctx) {
     research: !!ctx.state.research, // a research board, in discussions/<name>/ with .research marker
     analysis: !!ctx.state.analysis, // an analysis board, in discussions/<name>/ with .analysis marker
     continuedFrom: continuedFromView(ctx, open),
+    trail: trailViewFor(ctx, d?.dir, open),
     allowScheduledFollowUp: isFollowUpAllowed(ctx),
     workbenches: workbenchNames(ctx),
     researches: researchNames(ctx), analyses: analysisNames(ctx), researchStats: researchStats(ctx),
@@ -1989,9 +2006,10 @@ const boards = boardsModule.createBoards({
     scheduler.setFollowUpGrant(scheduleRoom(c), boardRef, !!grantId, grantId || null);
   }, pageOf,
   modelLabel, currentSettings, saveClosed,
+  formatTrail: (c, dir) => trailViewFor(c, dir),
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({

@@ -381,6 +381,18 @@ export function createBoardContinuedFrom({
     return { earlier, later };
   }
 
+  function formatChangedLater(root, dir, { hasClosingStatement = true, trail = null } = {}) {
+    if (!root || !dir) return '';
+    const { later } = trail ?? boardBreadcrumbs(root, dir);
+    const changes = later.filter((entry) => entry.verb === 'changes');
+    if (!changes.length) return '';
+    const lines = changes.map((entry) => `- ${entry.ref} — ${entry.reason}`);
+    const note = hasClosingStatement
+      ? 'these may replace decisions in the closing statement below'
+      : 'these may replace earlier decisions from this board';
+    return `Later boards changed ideas from this board (${note}):\n${lines.join('\n')}`;
+  }
+
   return {
     resolveSourceBoard,
     earliestTranscriptName,
@@ -392,5 +404,6 @@ export function createBoardContinuedFrom({
     parseBreadcrumbs,
     readBreadcrumbs,
     boardBreadcrumbs,
+    formatChangedLater,
   };
 }

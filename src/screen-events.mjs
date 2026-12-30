@@ -170,6 +170,7 @@ function roomView(room) {
     research: room.research,
     analysis: room.analysis,
     continuedFrom: room.continuedFrom ?? null,
+    trail: room.trail ?? null,
     workbenches: room.workbenches,
     researches: room.researches,
     analyses: room.analyses,

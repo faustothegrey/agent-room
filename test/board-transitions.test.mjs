@@ -845,6 +845,7 @@ test('header() exposes continuedFrom across open, paused, closed/archived/deferr
       key: `${cwd}${keySuffix}`,
       hub: { rooms, noScreen: false },
       state,
+      sessions: new Map(),
       room: createRoom([fake('A'), fake('B')], state),
       worker: fake('W'),
       agentSpecs: 'claude:A,claude:B',
@@ -1128,4 +1129,129 @@ test('boardBreadcrumbs resolves archived, promoted, missing, self-links, reverse
       { verb: 'changes', ref: `discussions/${eName}`, reason: 'refined the promoted idea' },
     ],
   );
+});
+
+test('briefing() lists later boards that changed a resumed/fresh board before its closing statement, and adds nothing when none changed it', (t) => {
+  const { cwd, ctx, boards } = makeBoardsHarness(t);
+
+  const baseName = '2026-12-10-marks-toggle';
+  const baseDir = join(cwd, 'discussions', baseName);
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(join(baseDir, 'closing-statement.md'), '# Closing\n\nMarks default is hidden. See pending-instructions.md.\n');
+
+  // 1. No later boards yet -> prompt adds nothing and never claims "still valid".
+  ctx.board = { name: baseName, dir: baseDir, title: 'Marks toggle', continued: true };
+  const withoutChanges = boards.briefing(ctx);
+  assert.doesNotMatch(withoutChanges, /Later boards changed/);
+  assert.doesNotMatch(withoutChanges, /still valid/i);
+  assert.match(withoutChanges, /Start from its closing statement:/);
+
+  // 2. A later board that only `builds on` it -> still adds nothing.
+  const buildName = '2026-12-11-shortcuts';
+  const buildDir = join(cwd, 'discussions', buildName);
+  mkdirSync(buildDir, { recursive: true });
+  writeFileSync(join(buildDir, 'closing-statement.md'), `# Closing\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- builds on: discussions/${baseName} — reuses the toggle\n`);
+  boards.invalidateTrails(ctx);
+  const buildsOnly = boards.briefing(ctx);
+  assert.doesNotMatch(buildsOnly, /Later boards changed/);
+  assert.doesNotMatch(buildsOnly, /still valid/i);
+
+  // 3. A later board that `changes` it -> listed before the closing statement.
+  const changeName = '2026-12-12-marks-default';
+  const changeDir = join(cwd, 'discussions', 'archive', changeName);
+  mkdirSync(changeDir, { recursive: true });
+  writeFileSync(join(changeDir, 'closing-statement.md'), `# Closing\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- changes: discussions/${baseName} — default from hidden to shown\n`);
+  boards.invalidateTrails(ctx);
+  const withChanges = boards.briefing(ctx);
+  assert.match(withChanges, /Later boards changed ideas from this board \(these may replace decisions in the closing statement below\):/);
+  assert.match(withChanges, new RegExp(`- discussions/archive/${changeName} — default from hidden to shown`));
+  assert.ok(withChanges.indexOf('Later boards changed') < withChanges.indexOf('Start from its closing statement:'));
+  assert.doesNotMatch(withChanges, new RegExp(buildName));
+});
+
+test('header() caches trail lookups across ordinary header updates and refreshes live and Peek trails on move and delete', async (t) => {
+  const { handleLine, reloaded, setAgentEnabled } = await import('../src/ui.mjs');
+  const { createRoom } = await import('../src/room.mjs');
+  const docs = await import('../src/docs.mjs');
+  const usage = await import('../src/usage.mjs');
+
+  const cwd = mkdtempSync(join(tmpdir(), 'trail-cache-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+  const rooms = new Map();
+  const makeUiCtx = (id, keySuffix = '') => {
+    const state = { transcript: [], seen: new Map() };
+    const fake = (name) => ({ name, provider: 'claude', turn: async () => 'PASS' });
+    const events = [];
+    const ctx = {
+      id,
+      cwd,
+      key: `${cwd}${keySuffix}`,
+      hub: { rooms, noScreen: false },
+      state,
+      sessions: new Map(),
+      room: createRoom([fake('A'), fake('B')], state),
+      worker: fake('W'),
+      agentSpecs: 'claude:A,claude:B',
+      workerSpec: 'claude:W',
+      docs: { ...docs, broadcast: (_screen, ev) => events.push(ev) },
+      usage: { ...usage, fetchQuota: async () => null },
+      totals: {},
+      screen: { clients: new Set(), transcript: state.transcript, worker: [] },
+      logPath: null,
+      board: null,
+      events,
+    };
+    rooms.set(ctx.key, ctx);
+    return ctx;
+  };
+
+  // Board A (closed, archived) and Board B (active, open)
+  const aName = '2026-12-10-origin';
+  const aDir = join(cwd, 'discussions', 'archive', aName);
+  mkdirSync(join(aDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(aDir, 'closing-statement.md'), '# A\n\nSee pending-instructions.md.\n');
+  checkpointsStore.setClosed(cwd, aName, true);
+
+  const bName = '2026-12-12-current';
+  const bDir = join(cwd, 'discussions', bName);
+  mkdirSync(join(bDir, 'transcripts'), { recursive: true });
+  writeFileSync(join(bDir, 'closing-statement.md'), `# B\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- builds on: discussions/${aName} — uses A\n`);
+
+  const ctx = makeUiCtx('main', '');
+  ctx.board = { name: bName, dir: bDir, title: 'Current Board', continued: false };
+  ctx.logPath = join(bDir, 'transcripts', 'session-2026-12-12-1000.md');
+  writeFileSync(ctx.logPath, '# Current\n');
+
+  // 1. Initial show computes and caches the trail.
+  await reloaded(ctx);
+  assert.equal(ctx.screen.room.trail?.earlier.length, 1);
+  assert.equal(ctx.screen.room.trail?.later.length, 0);
+
+  // 2. Add a new closed board C on disk WITHOUT triggering an invalidation event,
+  // then trigger an ordinary header update (setAgentEnabled): cached trail must NOT re-scan disk!
+  const cName = '2026-12-15-later';
+  const cDir = join(cwd, 'discussions', 'archive', cName);
+  mkdirSync(cDir, { recursive: true });
+  writeFileSync(join(cDir, 'closing-statement.md'), `# C\n\nSee pending-instructions.md.\n\n## Breadcrumbs\n- changes: discussions/${bName} — changed B\n- changes: discussions/${aName} — changed A\n`);
+  checkpointsStore.setClosed(cwd, cName, true);
+
+  ctx.state.transcript.push({ speaker: 'A', text: 'boom', error: true });
+  setAgentEnabled(ctx, 'A', false);
+  assert.equal(ctx.screen.room.trail?.later.length, 0, 'ordinary header update must reuse cached trail');
+
+  // 3. Peek at archived A: peekBoard computes A's trail (including C).
+  await handleLine(`/peek archive/${aName}`, ctx);
+  assert.equal(ctx.screen.peek?.trail?.later.length, 2);
+
+  // 4. Move C from archive -> deferred: invalidates cache and refreshes BOTH live room.trail and visible peek.trail!
+  await handleLine(`/move archive/${cName} deferred`, ctx);
+  assert.equal(ctx.screen.room.trail?.later.length, 1);
+  assert.equal(ctx.screen.room.trail?.later[0].ref, `discussions/deferred/${cName}`);
+  assert.ok(ctx.screen.peek?.trail?.later.some((entry) => entry.ref === `discussions/deferred/${cName}`));
+
+  // 5. Delete C: invalidates cache and removes C from BOTH live room.trail and visible peek.trail!
+  await handleLine(`/delete deferred/${cName}`, ctx);
+  assert.equal(ctx.screen.room.trail?.later.length, 0);
+  assert.ok(!ctx.screen.peek?.trail?.later.some((entry) => entry.name === cName || entry.ref?.includes(cName)));
 });

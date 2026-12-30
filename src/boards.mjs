@@ -36,7 +36,7 @@ export function readRoomField(dir, key, { nextLine = false, allowEmpty = false }
 // worker task records (Work in flight), and the count of contexts opened beside. `seed` adopts a
 // room's earlier state (ui.mjs passes what older code kept in the workshop).
 export function newBoardsRoom(seed = {}) {
-  return { closing: seed.closing ?? new Map(), rollbacks: seed.rollbacks ?? new Map(), work: seed.work ?? new Map(), contexts: seed.contexts ?? 0 };
+  return { closing: seed.closing ?? new Map(), rollbacks: seed.rollbacks ?? new Map(), work: seed.work ?? new Map(), contexts: seed.contexts ?? 0, trailCache: seed.trailCache ?? new Map() };
 }
 
 export function createBoards({
@@ -47,6 +47,7 @@ export function createBoards({
   plural, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
   startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
   broadcastSchedule, persistFollowUpGrant = null, pageOf, modelLabel, currentSettings, saveClosed,
+  formatTrail = null,
 }) {
 // This folder's Boards state (see newBoardsRoom): the context's own, a sibling's, or a new one.
 function boardsRoomOf(ctx) {
@@ -70,6 +71,27 @@ const {
   isDefaultEmptyBoard, canCancelSingle, canMoveBoard,
 } = boardKinds;
 const isDirectoryPath = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+function cachedBoardBreadcrumbs(ctx, dir) {
+  if (!dir) return { earlier: [], later: [] };
+  const room = boardsRoomOf(ctx);
+  if (!room.trailCache) room.trailCache = new Map();
+  if (room.trailCache.has(dir)) return room.trailCache.get(dir);
+  const result = boardBreadcrumbs(ctx.cwd, dir);
+  room.trailCache.set(dir, result);
+  return result;
+}
+function invalidateTrails(ctx) {
+  const room = boardsRoomOf(ctx);
+  if (room.trailCache) room.trailCache.clear();
+  else room.trailCache = new Map();
+  for (const c of siblings(ctx)) {
+    if (c.stopped || !c.screen?.peek?.path || !c.docs?.resetEvent) continue;
+    const peekDir = join(c.cwd, c.screen.peek.path);
+    const trail = formatTrail ? formatTrail(c, peekDir) : null;
+    c.screen.peek = { ...c.screen.peek, trail };
+    toScreen(c, c.docs.resetEvent(c.screen));
+  }
+}
 const {
   resolveSourceBoard,
   earliestTranscriptName,
@@ -81,6 +103,7 @@ const {
   parseBreadcrumbs,
   readBreadcrumbs,
   boardBreadcrumbs,
+  formatChangedLater,
 } = createBoardContinuedFrom({
   SECTIONS,
   DATED,
@@ -366,13 +389,27 @@ async function moveBoard(ctx, ref, to, { rollbackConfirmed = false } = {}) {
     showHeader(open);
   }
   const rel = (section) => ['discussions', ...(section ? [section] : []), d.name].join('/');
-  // A page showing a file in it follows the move.
-  if (ctx.screen.doc?.startsWith(rel(d.section) + '/')) {
-    ctx.screen.doc = rel(target) + ctx.screen.doc.slice(rel(d.section).length);
-    toScreen(ctx, { type: 'doc', file: ctx.screen.doc });
+  const fromRel = rel(d.section), toRel = rel(target);
+  // A page showing a file in it or peeking at it follows the move.
+  for (const c of siblings(ctx)) {
+    if (!c.screen) continue;
+    if (c.screen.doc?.startsWith(fromRel + '/')) {
+      c.screen.doc = toRel + c.screen.doc.slice(fromRel.length);
+      toScreen(c, { type: 'doc', file: c.screen.doc });
+    }
+    if (c.screen.peek?.path === fromRel) {
+      c.screen.peek = {
+        ...c.screen.peek,
+        ref: target ? `${target}/${d.name}` : d.name,
+        path: toRel,
+        doc: c.screen.peek.doc?.startsWith(fromRel + '/') ? toRel + c.screen.peek.doc.slice(fromRel.length) : c.screen.peek.doc,
+      };
+    }
+    toScreen(c, { type: 'moved', from: fromRel, to: toRel });
   }
-  toScreen(ctx, { type: 'moved', from: rel(d.section), to: rel(target) });
+  invalidateTrails(ctx);
   if (!open) showHeader(ctx);
+  else showHeader(open);
   log(ctx, `_(moved the sprint ${d.name} to ${target ?? 'active'})_\n\n`);
   note(ctx, `Moved the sprint ${d.name} to ${target ? `${target}/` : 'the active sprints'}.`);
   return { name: d.name };
@@ -413,10 +450,10 @@ function moveBrainstorm(ctx, ref, to) {
         path: toRel,
         doc: c.screen.peek.doc?.startsWith(fromRel + '/') ? toRel + c.screen.peek.doc.slice(fromRel.length) : c.screen.peek.doc,
       };
-      toScreen(c, c.docs.resetEvent(c.screen));
     }
     toScreen(c, { type: 'moved', from: fromRel, to: toRel });
   }
+  invalidateTrails(ctx);
   showHeader(ctx);
   log(ctx, `_(moved the brainstorm ${b.name} to ${target ?? 'active'})_\n\n`);
   note(ctx, `Moved the brainstorm ${b.name} to ${target ? `${target}/` : 'the active brainstorms'}.`);
@@ -490,7 +527,10 @@ async function openBoard(ctx, line, stagedFolder, { continuedFrom = null } = {})
         if (workbench) writeFileSync(join(dir, WORKBENCH_MARKER), 'workbench\n');
         if (research) writeFileSync(join(dir, RESEARCH_MARKER), researchMarker(researchKind));
         if (analysis) writeFileSync(join(dir, ANALYSIS_MARKER), 'analysis\n');
-        if (continuedFrom) writeFileSync(join(dir, CONTINUED_FROM_MARKER), formatContinuedFrom(continuedFrom));
+        if (continuedFrom) {
+          writeFileSync(join(dir, CONTINUED_FROM_MARKER), formatContinuedFrom(continuedFrom));
+          invalidateTrails(ctx);
+        }
         ctx.board = { name, dir, title: title ?? `${kindCap} — ${when(now)}`, continued: false };
         persistFollowUpGrant?.(ctx, folderOf(ctx), workbench ? null : (ctx.state.allowScheduledFollowUp || null));
         log(ctx, how);
@@ -527,13 +567,19 @@ function briefing(ctx) {
   const roomContext = hasRoomFile(ctx.cwd) ? ` Read ${join(ctx.cwd, ROOM_FILE)} as context about this room.` : '';
   const sourceContinuation = !continued ? formatSourceContinuation(ctx.cwd, dir, { forWorker: false }) : '';
   const contBlock = sourceContinuation ? `\n\n${sourceContinuation}` : '';
+  const changedLaterText = (hasClosingStatement) => {
+    if (!continued) return '';
+    const text = formatChangedLater(ctx.cwd, dir, { hasClosingStatement, trail: cachedBoardBreadcrumbs(ctx, dir) });
+    return text ? `\n\n${text}\n\n` : ' ';
+  };
   if (ctx.state.brainstorm) {
     const rules = `This is a brainstorm, not a sprint. Its folder is ${dir}: write nothing except drawings, in ${join(dir, 'drawings')}/ (and queued boards for the room queue, per citizenship.md). `
       + `You may read the project in the room's root, ${ctx.cwd}.${roomContext}`;
     if (!continued) return rules + contBlock;
     // A fresh start with no summary: its saved transcripts are the record to read first.
     const transcripts = `${join(dir, 'transcripts')}/`;
-    return `${rules} This session continues the brainstorm from an earlier one. ` + (s
+    const changedLater = changedLaterText(false);
+    return `${rules} This session continues the brainstorm from an earlier one.${changedLater}` + (s
       ? `Its earlier sessions' transcripts, in ${transcripts}, are the source: this summary of them may omit details.${summary}`
       : `Before replying, read its earlier sessions' transcripts in ${transcripts}: the transcripts are the source, and a summary of them may omit details.`);
   }
@@ -548,9 +594,11 @@ function briefing(ctx) {
       }
       if (existsSync(join(dir, 'closing-statement.md'))) {
         const text = readFileSync(join(dir, 'closing-statement.md'), 'utf8');
-        return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there.${roomContext} Start from its closing statement:\n\n${text}${summary}`;
+        const changedLater = changedLaterText(true);
+        return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there.${roomContext}${changedLater}Start from its closing statement:\n\n${text}${summary}`;
       }
-      return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there.${roomContext} Read its quest.md, learnings.md and transcripts/ folder.${summary}`;
+      const changedLater = changedLaterText(false);
+      return `This session continues the research board in ${dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there.${roomContext}${changedLater}Read its quest.md, learnings.md and transcripts/ folder.${summary}`;
     }
     const instr = ctx.instructions ?? defaultInstructions;
     return instr.fill(instr.RESEARCH_BRIEFING, { dir, root: ctx.cwd }) + roomContext + contBlock;
@@ -570,9 +618,11 @@ function briefing(ctx) {
       }
       if (existsSync(join(dir, 'closing-statement.md'))) {
         const text = readFileSync(join(dir, 'closing-statement.md'), 'utf8');
-        return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext} Start from its closing statement:\n\n${text}${summary}`;
+        const changedLater = changedLaterText(true);
+        return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext}${changedLater}Start from its closing statement:\n\n${text}${summary}`;
       }
-      return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext} Read its notes, drawings and transcripts/ folder.${summary}`;
+      const changedLater = changedLaterText(false);
+      return `This session continues the analysis board in ${dir}: create, read and write this board's documents there, and reusable source facts in ${join(ctx.cwd, 'knowledge')}/.${roomContext}${changedLater}Read its notes, drawings and transcripts/ folder.${summary}`;
     }
     const instr = ctx.instructions ?? defaultInstructions;
     return instr.fill(instr.ANALYSIS_BRIEFING, { dir, root: ctx.cwd }) + roomContext + contBlock;
@@ -584,9 +634,11 @@ function briefing(ctx) {
     }
     if (existsSync(join(dir, 'closing-statement.md'))) {
       const text = readFileSync(join(dir, 'closing-statement.md'), 'utf8');
-      return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there.${roomContext} Start from its closing statement:\n\n${text}${summary}`;
+      const changedLater = changedLaterText(true);
+      return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there.${roomContext}${changedLater}Start from its closing statement:\n\n${text}${summary}`;
     }
-    return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there.${roomContext} Start from its handoff `
+    const changedLater = changedLaterText(false);
+    return `This session continues the sprint in ${dir}: create, read and write this sprint's documents (notes, drawings) there.${roomContext}${changedLater}Start from its handoff `
       + '(see "Where to start reading" in your rulebook); you can also read its notes and its transcripts/ folder.' + summary;
   }
   const instr = ctx.instructions ?? defaultInstructions;
@@ -900,7 +952,8 @@ function peekBoard(ctx, ref) {
       return note(ctx, `${name}\n\n${body}\n`);
     }
     const notes = existsSync(join(dir, 'notes.md')) ? relative(ctx.cwd, join(dir, 'notes.md')).split(sep).join('/') : null;
-    ctx.screen.peek = { name, ref: path, path, kind: 'brainstorm', title: saved?.discussion?.title ?? name, messages: transcript.map(ctx.docs.messageView), doc: notes };
+    const trail = formatTrail ? formatTrail(ctx, dir) : null;
+    ctx.screen.peek = { name, ref: path, path, kind: 'brainstorm', title: saved?.discussion?.title ?? name, messages: transcript.map(ctx.docs.messageView), doc: notes, ...(trail && { trail }) };
     toScreen(ctx, ctx.docs.resetEvent(ctx.screen));
     return note(ctx, `Peeking at ${name} — read-only. Back (or /peek) returns to the board in use.`);
   }
@@ -930,8 +983,9 @@ function peekBoard(ctx, ref) {
     const extra = boardsWorkshop.workerLog(ctx, { origin: d.name }).filter((m) => !known.has(JSON.stringify(m)));
     return [...kept, ...extra];
   })() : null;
+  const trail = formatTrail ? formatTrail(ctx, dir) : null;
   ctx.screen.peek = { name: d.name, ref: refKey, path, kind, title: saved?.discussion?.title ?? d.name,
-    messages: transcript.map(ctx.docs.messageView), ...(hasWorker && { worker: peekWorker }), doc: notes };
+    messages: transcript.map(ctx.docs.messageView), ...(hasWorker && { worker: peekWorker }), doc: notes, ...(trail && { trail }) };
   toScreen(ctx, ctx.docs.resetEvent(ctx.screen));
   return note(ctx, `Peeking at ${d.name} — read-only. Back (or /peek) returns to the board in use.`);
 }
@@ -1163,6 +1217,7 @@ function deleteBrainstorm(ctx, ref) {
     }
     toScreen(c, { type: 'moved', from: fromRel, to: null });
   }
+  invalidateTrails(ctx);
   showHeader(ctx);
   note(ctx, `Deleted the brainstorm ${name}: its folder and checkpoint are gone.`);
 }
@@ -1234,6 +1289,7 @@ async function deleteResearch(ctx, ref) {
     }
     toScreen(c, { type: 'moved', from: fromRel, to: null });
   }
+  invalidateTrails(ctx);
   showHeader(ctx);
   note(ctx, `Deleted the ${kind} ${d.name}: its folder and checkpoint are gone.`);
 }
@@ -1511,9 +1567,11 @@ async function closeBoard(ctx) {
       ctx.state.analysis = true;
       await defaultsForNew(ctx, { reloadAgents: true });
     }
+    invalidateTrails(ctx);
     switchTo(ctx, null);
     return note(ctx, was ? `Closed ${was.name}; its checkpoint is kept. To go back, Resume it in ${brain ? 'Brainstorms' : 'Explorer'}.` : wb ? 'Closed the workbench.' : res ? 'Closed the research board.' : an ? 'Closed the analysis board.' : 'Closed the brainstorm.');
   }
+  invalidateTrails(ctx);
   closeContext(ctx, others[0]);
 }
 
@@ -1960,7 +2018,7 @@ const {
   checkpointSummary, saveCheckpoint, detachWorker,
   endBoardWork: (c) => boardsWorkshop.endBoardWork(c), switchTo, goto,
   siblings, roomDefaults, parseSpec, load, wire, log, note, toScreen, showHeader, refreshWorker,
-  readSchedule, writeSchedule, broadcastSchedule,
+  readSchedule, writeSchedule, broadcastSchedule, invalidateTrails,
 });
 
 const { cancelClose, closeNamedBoard } = createBoardClose({
@@ -1969,7 +2027,8 @@ const { cancelClose, closeNamedBoard } = createBoardClose({
   loadCheckpoint, briefing, firstLine, closeContext, goto, endSession, defaultsForNew, switchTo,
   boardsWorkshop, workerFacts, siblings, multi, ownerOf, parseSpec, load, note, log, toScreen,
   showHeader, plural, cleanupMergedOnClose, pushMergedOnClose, modelLabel, currentSettings, saveClosed,
+  invalidateTrails,
 });
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews };
 }
