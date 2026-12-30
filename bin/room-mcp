@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+// Local stdio launcher for a room's own MCP service declared in room.md (`mcp: <relative path>`).
+// Never writes to stdout (stdout carries the MCP JSON-RPC protocol).
+import { spawn } from 'node:child_process';
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { readRoomField } from '../src/boards.mjs';
+
+function fail(message) {
+  process.stderr.write(`room-mcp: ${message}\n`);
+  process.exit(1);
+}
+
+function expandHome(p) {
+  if (p === '~') return homedir();
+  if (p.startsWith('~/')) return join(homedir(), p.slice(2));
+  return p;
+}
+
+if (process.argv.length !== 3 || !process.argv[2].trim()) {
+  fail('usage: room-mcp <room folder>');
+}
+
+const rawFolder = process.argv[2];
+const resolvedFolder = resolve(expandHome(rawFolder));
+
+let folderStat;
+try {
+  folderStat = statSync(resolvedFolder);
+} catch {
+  fail(`room folder does not exist: ${rawFolder}`);
+}
+if (!folderStat.isDirectory()) {
+  fail(`room path is not a directory: ${rawFolder}`);
+}
+
+let roomReal;
+try {
+  roomReal = realpathSync(resolvedFolder);
+} catch (err) {
+  fail(`could not resolve room folder "${rawFolder}": ${err.message}`);
+}
+
+const rawMcp = readRoomField(roomReal, 'mcp', { allowEmpty: true });
+if (rawMcp === null) {
+  fail(`room.md in ${roomReal} does not declare an mcp field.`);
+}
+if (rawMcp === '') {
+  fail(`room.md in ${roomReal} has an empty mcp field.`);
+}
+if (rawMcp.includes('\0')) {
+  fail(`mcp path "${rawMcp}" is invalid.`);
+}
+if (isAbsolute(rawMcp)) {
+  fail(`mcp path "${rawMcp}" must be a relative path inside the room.`);
+}
+
+const candidate = resolve(roomReal, rawMcp);
+const candidateRel = relative(roomReal, candidate);
+if (candidateRel === '..' || candidateRel.startsWith(`..${sep}`) || isAbsolute(candidateRel)) {
+  fail(`mcp path "${rawMcp}" resolves outside the room.`);
+}
+
+if (!existsSync(candidate)) {
+  fail(`mcp target "${rawMcp}" does not exist.`);
+}
+
+let targetReal;
+try {
+  targetReal = realpathSync(candidate);
+} catch (err) {
+  fail(`mcp target "${rawMcp}" could not be resolved: ${err.message}`);
+}
+
+const realRel = relative(roomReal, targetReal);
+if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+  fail(`mcp target "${rawMcp}" resolves outside the room.`);
+}
+
+let targetStat;
+try {
+  targetStat = statSync(targetReal);
+} catch (err) {
+  fail(`mcp target "${rawMcp}" could not be inspected: ${err.message}`);
+}
+if (!targetStat.isFile()) {
+  fail(`mcp target "${rawMcp}" is not a regular file.`);
+}
+
+try {
+  accessSync(targetReal, constants.X_OK);
+} catch {
+  fail(`mcp target "${rawMcp}" is not executable.`);
+}
+
+const child = spawn(targetReal, [], {
+  cwd: roomReal,
+  stdio: 'inherit',
+});
+
+const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+const handlers = SIGNALS.map((sig) => {
+  const fn = () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill(sig); } catch {}
+    }
+  };
+  process.on(sig, fn);
+  return [sig, fn];
+});
+
+function cleanupSignals() {
+  for (const [sig, fn] of handlers) process.off(sig, fn);
+}
+
+child.on('error', (err) => {
+  cleanupSignals();
+  fail(`failed to start "${rawMcp}": ${err.message}`);
+});
+
+child.on('exit', (code, signal) => {
+  cleanupSignals();
+  if (signal) {
+    try {
+      process.kill(process.pid, signal);
+    } catch {
+      process.exit(1);
+    }
+    return;
+  }
+  process.exit(code ?? 1);
+});

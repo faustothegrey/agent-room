@@ -11,8 +11,10 @@ const { parseSayInput } = await import('./screen-events.mjs');
 const { readCheckpoint, closedBoards } = await import('./checkpoints.mjs');
 const { meterTime } = await import('./usage.mjs');
 const { QUEUE_REL_DIR, checkQueuedBoardFile, createQueue, queueStateFilePath } = await import('./queue.mjs');
+const { readRoomField } = await import('./boards.mjs');
 
 export const DEFAULT_PORT = 5566;
+export const ROOM_MCP_BIN = fileURLToPath(new URL('../bin/room-mcp', import.meta.url));
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const DATED = /^\d{4}-\d{2}-\d{2}-/;
 const SERVER_INFO = { name: 'agent-room', version: '0.1.0' };
@@ -23,7 +25,7 @@ export const roomsFilePath = (home = homedir()) => join(home, '.local', 'state',
 export const TOOLS = [
   {
     name: 'list_rooms',
-    description: 'List known agent-room rooms (saved in ~/.local/state/agent-room/rooms.json plus any open on the running local server), with running status and active board.',
+    description: 'List known agent-room rooms (saved in ~/.local/state/agent-room/rooms.json plus any open on the running local server), with running status, active board, and any declared room MCP service (not verified running).',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -263,6 +265,7 @@ export async function listRoomsTool(opts = {}) {
     }
   }
 
+  const launcher = opts.roomMcpBin ?? ROOM_MCP_BIN;
   const rows = [...byRoot.values()].sort((a, b) => a.root.localeCompare(b.root));
   const lines = [];
   if (!reachable) {
@@ -272,11 +275,17 @@ export async function listRoomsTool(opts = {}) {
     lines.push('No rooms found.');
   } else {
     for (const r of rows) {
+      const hasMcp = Boolean(readRoomField(r.root, 'mcp', { allowEmpty: true }));
+      const mcpSuffix = hasMcp ? ' · MCP service declared (not verified running)' : '';
       if (r.status === 'running') {
         const active = r.active.length ? r.active.join(', ') : 'none';
-        lines.push(`- ${r.root} — running, active: ${active}`);
+        lines.push(`- ${r.root} — running, active: ${active}${mcpSuffix}`);
       } else {
-        lines.push(`- ${r.root} — ${r.status}`);
+        lines.push(`- ${r.root} — ${r.status}${mcpSuffix}`);
+      }
+      if (hasMcp) {
+        lines.push(`  MCP command: ${JSON.stringify(launcher)}`);
+        lines.push(`  MCP args: ${JSON.stringify([r.root])}`);
       }
     }
   }

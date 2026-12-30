@@ -12,6 +12,7 @@ import { refreshQuotaCache } from '../src/usage.mjs';
 import { queueStateFilePath } from '../src/queue.mjs';
 import {
   TOOLS,
+  ROOM_MCP_BIN,
   listRoomsTool,
   listBoardsTool,
   readBoardTool,
@@ -894,6 +895,48 @@ test('mcp list_board_queue and read_queued_board exclude symlinked queued board 
     const readOutside = await readQueuedBoardTool({ root: roomWithOutsideQueue, fileName: '2026-12-12-external.md' }, { home });
     assert.equal(readOutside.isError, true);
     assert.equal(readOutside.content[0].text, 'Queued board not found: 2026-12-12-external.md (use list_board_queue).');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp list_rooms marks rooms declaring mcp without starting them and returns launcher and room path separately', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-list-room-mcp-')));
+  try {
+    const roomsFile = join(dir, 'rooms.json');
+    const roomWithSpaces = join(dir, 'my analysis room');
+    const emptyMcpRoom = join(dir, 'empty-mcp-room');
+    const plainRoom = join(dir, 'plain-room');
+    for (const d of [roomWithSpaces, emptyMcpRoom, plainRoom]) mkdirSync(d);
+
+    const ranMarker = join(dir, 'service-was-started.txt');
+    const serviceScript = join(roomWithSpaces, 'service.mjs');
+    writeFileSync(serviceScript, `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(ranMarker)}, 'started');\n`);
+    writeFileSync(join(roomWithSpaces, 'room.md'), '---\ntype: data-analysis\nmcp: service.mjs\n---\n');
+    writeFileSync(join(emptyMcpRoom, 'room.md'), '---\ntype: data-analysis\nmcp:\n---\n');
+
+    writeFileSync(roomsFile, JSON.stringify([roomWithSpaces, emptyMcpRoom, plainRoom]) + '\n');
+
+    await withMockServer([
+      { id: 'r1', root: roomWithSpaces, board: null, pages: 0 },
+    ], async (port) => {
+      const res = await listRoomsTool({ port, roomsFile });
+      assert.equal(res.isError, undefined);
+      const text = res.content[0].text;
+
+      assert.match(
+        text,
+        new RegExp(`- ${roomWithSpaces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — running, active: none · MCP service declared \\(not verified running\\)`),
+      );
+      assert.ok(text.includes(`  MCP command: ${JSON.stringify(ROOM_MCP_BIN)}`), `expected launcher command in:\n${text}`);
+      assert.ok(text.includes(`  MCP args: ${JSON.stringify([roomWithSpaces])}`), `expected separate room path arg in:\n${text}`);
+
+      assert.match(text, new RegExp(`- ${emptyMcpRoom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — not running on this server$` , 'm'));
+      assert.match(text, new RegExp(`- ${plainRoom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — not running on this server$`, 'm'));
+
+      // list_rooms must never start the declared service
+      assert.throws(() => readFileSync(ranMarker));
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

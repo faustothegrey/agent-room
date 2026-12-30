@@ -1,12 +1,12 @@
 # Local services
 
-This file covers agent-room's local-only services: the MCP stdio service (Hermes), personal notes (**My notes**), and the host shell (**Terminal**). Domain map: [LocalServices](../maps/LocalServices.md).
+This file covers agent-room's local-only services: the MCP stdio service (Hermes), room MCP services (`bin/room-mcp`), personal notes (**My notes**), and the host shell (**Terminal**). Domain map: [LocalServices](../maps/LocalServices.md).
 
 ## MCP service (Hermes)
 
 `src/mcp.mjs` provides a local MCP service over stdio (`node src/mcp.mjs`) for local clients such as Hermes Agent. Whenever a server opens a room, it records the room's canonical root folder in `~/.local/state/agent-room/rooms.json` (never removing entries automatically). All tools talk to the running server on `127.0.0.1` (`AGENT_ROOM_PORT`, default `5566`) and report plainly when no server answers. Tools that take `board` accept either a full ref (`discussions/<name>` or `brainstorms/<name>`) or a bare folder name (refused if ambiguous):
 
-- `list_rooms`: lists saved rooms (skipping folders that no longer exist) plus rooms open on the running local server (`/__health` and per-room health endpoints), with each room's running status and active board.
+- `list_rooms`: lists saved rooms (skipping folders that no longer exist) plus rooms open on the running local server (`/__health` and per-room health endpoints), with each room's running status, active board, and — for any room declaring a non-empty `mcp` field in `room.md` — a note that a room MCP service is declared (not verified running) along with the launcher path and room path as separate arguments (without starting the service).
 - `list_boards(root)`: lists open dated folders in `discussions/` and `brainstorms/` (not `discussions/archive/` or `discussions/deferred/`) without reading file contents, marking the active board or brainstorm when that room is running on the server.
 - `read_board(root, board)`: reports the board's status (working, waiting for the User, or blocked/paused with the UI's reason), recent messages, and session token totals. Open boards are read from their own context (`/r/<id>/__board`); unopened boards are read from saved checkpoints and transcripts on disk.
 - `open_board(root, board)`: for a room already loaded on the server, returns the existing context if the board is already open without opening a duplicate; otherwise opens it in a new context (`/__open-board`, as Resume does) without closing or switching any other open context. Refuses with 409 if the room is not loaded on the server.
@@ -26,6 +26,27 @@ mcp_servers:
     env:
       AGENT_ROOM_PORT: "5566"
 ```
+
+## Room MCP services
+
+A room of any type may declare its own local stdio MCP service in `room.md` front matter with `mcp: <relative path>`, naming one executable file inside the room (no arguments, no shell parsing). The room owns the service's implementation; agent-room only provides the stable launcher `bin/room-mcp <room folder>`.
+
+- **How the launcher works:** `bin/room-mcp <room folder>` resolves the room folder, reads `mcp` from `room.md`, and runs that executable directly with the room's folder as working directory, passing stdin, stdout, and stderr straight through. It forwards termination signals (`SIGTERM`, `SIGINT`, `SIGHUP`) and preserves the child's exit code or signal; the room's service is responsible for exiting when stdin closes and cleaning up its own children. It does not need the agent-room server to be running, and never writes anything of its own to stdout.
+- **Refusals:** the launcher exits non-zero with a clear message on stderr if the `mcp` field is missing or empty, or if the path is absolute, missing, not a regular executable file, or resolves outside the room (via `..` or a symlink).
+- **Registration example** (e.g. in `~/.hermes/config.yaml`, passing the room folder as a separate argument so paths with spaces register cleanly):
+
+```yaml
+mcp_servers:
+  my-room:
+    command: /path/to/agent-room/bin/room-mcp
+    args:
+      - /path/to/my room
+```
+
+- **Limits:**
+  - Local clients only (local stdio on this Mac; no network access).
+  - Registering a room's service lets the client run a program supplied by the room.
+  - What the client reads from the service goes to its AI provider.
 
 ## My notes
 
