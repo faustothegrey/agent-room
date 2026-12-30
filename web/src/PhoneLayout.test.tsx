@@ -234,3 +234,112 @@ it('preserves saved desktop split and open/closed choices across 1280 -> 360 -> 
   expect(document.getElementById('right')?.hidden).toBe(false);
   expect((document.getElementById('box') as HTMLTextAreaElement).value).toBe('keep this draft');
 });
+
+it('restores desktop Boards open state when Providers was opened on desktop, switched to Boards on phone, then widened', () => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+  localStorage.setItem('agent-room:list-collapsed', '0');
+
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+
+  const app = document.querySelector('.app') as HTMLElement;
+  expect(app.classList.contains('list-collapsed')).toBe(false);
+
+  // Open Providers on desktop (folds Boards temporarily)
+  fireEvent.click(screen.getByRole('button', { name: /Providers/ }));
+  expect(app.classList.contains('list-collapsed')).toBe(true);
+
+  // Narrow to 360px, open Menu -> Boards
+  setWidth(360);
+  fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
+  fireEvent.click(screen.getByRole('button', { name: /Boards/ }));
+  expect(app.classList.contains('phone-boards')).toBe(true);
+
+  // Widen back to 1280px: Boards list is restored open
+  setWidth(1280);
+  expect(app.classList.contains('phone')).toBe(false);
+  expect(app.classList.contains('list-collapsed')).toBe(false);
+});
+
+it('keeps phone title row to one status+autodev line, hides follow-up pill, and moves Continued from into Actions', () => {
+  const navigate = vi.fn();
+  const richRoom = {
+    ...room,
+    allowScheduledFollowUp: true,
+    autoDev: { status: 'running', cycle: 1, max: 3, waiting: false },
+    continuedFrom: { from: 'discussions/2026-12-20-origin', ref: 'discussions/2026-12-20-origin', kind: 'sprint', title: 'Origin board', status: 'open', url: '/r/my-room/origin/__room' },
+  };
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 360 });
+  render(<App version="one" refresh={() => {}} navigate={navigate} />);
+  reset({ room: richRoom });
+
+  // Status + auto dev share one #disc-meta line; follow-up pill is absent from title row
+  const meta = document.getElementById('disc-meta')!;
+  expect(meta).toBeTruthy();
+  expect(meta.contains(document.getElementById('disc-status'))).toBe(true);
+  expect(meta.contains(document.getElementById('disc-autodev'))).toBe(true);
+  expect(document.getElementById('disc-followup')).toBeNull();
+
+  // Continued from lives inside Actions menu and reuses the same handler
+  const actionsMenu = document.getElementById('actions-menu')!;
+  const discInfo = document.getElementById('disc-info')!;
+  const cfLink = document.getElementById('disc-continued-from')!;
+  expect(actionsMenu.contains(cfLink)).toBe(true);
+  expect(discInfo.contains(cfLink)).toBe(false);
+  expect(cfLink.textContent).toBe('Continued from Origin board');
+  fireEvent.click(cfLink);
+  expect(navigate).toHaveBeenCalledWith('/r/my-room/origin/__room');
+
+  // Above 600px: follow-up pill and Continued from return to #disc-info
+  setWidth(1280);
+  expect(document.getElementById('disc-meta')).toBeNull();
+  expect(document.getElementById('disc-followup')).toBeTruthy();
+  expect(discInfo.contains(document.getElementById('disc-continued-from'))).toBe(true);
+});
+
+it('keeps Focus mode unchanged at <= 600px (Document and Preview) and preserves the draft', () => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 360 });
+  render(<App version="one" refresh={() => {}} />);
+  reset({ doc: 'discussions/2026-12-30-live/notes.md' });
+
+  const app = document.querySelector('.app')!;
+  fireEvent.change(document.getElementById('box')!, { target: { value: 'draft during focus' } });
+
+  // Open Side pane -> Document -> Focus
+  fireEvent.click(screen.getByRole('button', { name: 'Open side pane' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Document' }));
+  fireEvent.click(document.getElementById('doc-focus')!);
+
+  expect(app.classList.contains('focus-mode')).toBe(true);
+  expect(app.classList.contains('phone')).toBe(false);
+  expect(document.getElementById('right')?.hidden).toBe(false);
+  expect(document.getElementById('send')).toBeNull();
+  expect((document.getElementById('box') as HTMLTextAreaElement).value).toBe('draft during focus');
+
+  // Exit Document Focus: back to phone layout with draft kept
+  fireEvent.click(document.getElementById('focus-toggle')!);
+  expect(app.classList.contains('focus-mode')).toBe(false);
+  expect(app.classList.contains('phone')).toBe(true);
+  expect(document.getElementById('send')).toBeTruthy();
+  expect((document.getElementById('box') as HTMLTextAreaElement).value).toBe('draft during focus');
+
+  // Preview Focus at 360px
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  const urlInput = screen.getByLabelText('App address');
+  fireEvent.change(urlInput, { target: { value: 'http://localhost:3000' } });
+  fireEvent.submit(urlInput.closest('form')!);
+  fireEvent.click(screen.getByRole('button', { name: /Focus/ }));
+
+  expect(app.classList.contains('focus-mode')).toBe(true);
+  expect(app.classList.contains('focus-preview')).toBe(true);
+  expect(app.classList.contains('phone')).toBe(false);
+  expect(document.getElementById('right')?.hidden).toBe(false);
+  expect(document.getElementById('send')).toBeNull();
+  expect((document.getElementById('box') as HTMLTextAreaElement).value).toBe('draft during focus');
+
+  // Exit Preview Focus: draft still kept
+  fireEvent.click(document.getElementById('focus-toggle')!);
+  expect(app.classList.contains('focus-mode')).toBe(false);
+  expect(app.classList.contains('phone')).toBe(true);
+  expect((document.getElementById('box') as HTMLTextAreaElement).value).toBe('draft during focus');
+});

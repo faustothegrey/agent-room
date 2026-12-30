@@ -229,21 +229,41 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
     font-size: .84rem;
     line-height: 1.25;
   }
-  .app:not(.focus-mode) #disc-status,
-  .app:not(.focus-mode) #disc-autodev,
-  .app:not(.focus-mode) #disc-followup,
-  .app:not(.focus-mode) #disc-continued-from {
+  .app:not(.focus-mode) #disc-meta {
+    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: .7rem;
-    line-height: 1.2;
+    line-height: 1.25;
+    min-height: 1.25em;
     max-width: 100%;
+    color: var(--dim);
+  }
+  .app:not(.focus-mode) #disc-meta #disc-status,
+  .app:not(.focus-mode) #disc-meta #disc-autodev {
+    display: inline;
+    font-size: inherit;
+    line-height: inherit;
   }
   .app:not(.focus-mode) #disc-header.new-board #disc-status,
   .app:not(.focus-mode) #disc-header.peeking #disc-status {
-    width: fit-content;
-    padding: 0 .4rem;
+    border: 0;
+    padding: 0 .35rem;
+    line-height: inherit;
+  }
+  .app:not(.focus-mode) #actions-menu .menu-items #disc-continued-from {
+    display: block;
+    width: 100%;
+    padding: .3rem .6rem;
+    border-radius: 4px;
+    font-size: .80rem;
+    text-align: left;
+  }
+  .app:not(.focus-mode) #actions-menu .menu-items a#disc-continued-from:hover,
+  .app:not(.focus-mode) #actions-menu .menu-items button#disc-continued-from:hover {
+    background: #8882;
+    text-decoration: none;
   }
   /* Full-width Menu (#control-bar). */
   .app.phone:not(.focus-mode) #control-bar {
