@@ -31,7 +31,8 @@ replying.
   drafts, drawings, charts), in the room's **`knowledge/`** folder, and new queued board files in
   `discussions/queue/` (per `citizenship.md`).
 - Write **elsewhere in the room only when the User asks** (for example, a finished report goes
-  where the User asks), and say exactly what you changed.
+  where the User asks), and say exactly what you changed. When the User asks to expose results to
+  other agents, write the service in the room and declare it with `mcp` in `room.md`.
 - **Edit carefully.** The room may have no Git, so nothing can be undone. Add or correct individual
   records rather than rewriting whole files.
 
