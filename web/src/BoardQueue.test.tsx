@@ -581,3 +581,75 @@ it('shows Allow one scheduled follow-up in Actions ▾ and header indicator on d
   }
   expect(document.getElementById('disc-followup')).toBeNull();
 });
+
+it('supports send-back checkbox in Add/Edit and Start dialog, notes scheduled starts do not send back, and shows/cancels waiting returns in header', async () => {
+  const cancelPosts: Record<string, unknown>[] = [];
+  const schedulePosts: Record<string, unknown>[] = [];
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'ret.md',
+      kind: 'sprint',
+      title: 'Return sprint',
+      from: 'discussions/2026-12-12-alpha',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-12-alpha',
+        ref: 'discussions/2026-12-12-alpha',
+        title: 'Alpha',
+        kind: 'sprint',
+        url: '/r/alpha/__room',
+        peekRef: '2026-12-12-alpha',
+      },
+      sendBack: true,
+      body: 'Do child work',
+    }),
+  ];
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '__cancelreturn' && init?.method === 'POST') {
+      cancelPosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+      return { ok: true, status: 204, json: async () => ({}), text: async () => '' } as Response;
+    }
+    if (url === '__schedule' && init?.method === 'POST') {
+      schedulePosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({ tasks: [], queued: [] }), text: async () => '' } as Response;
+    }
+    return baseFetch(url, init);
+  });
+
+  setup({
+    waitingReturns: [
+      { id: 'r1', childRef: 'discussions/2026-12-31-child-a', childTitle: 'Child A', childKind: 'sprint', url: '/r/child-a/__room', peekRef: '2026-12-31-child-a' },
+      { id: 'r2', childRef: 'discussions/2026-12-31-child-b', childTitle: 'Child B', childKind: 'research', url: null, peekRef: '2026-12-31-child-b' },
+    ],
+  });
+  const user = userEvent.setup();
+
+  // Header shows both waiting children and Cancel posts __cancelreturn.
+  const waitingContainer = document.getElementById('disc-waiting-returns')!;
+  expect(waitingContainer).toBeTruthy();
+  expect(within(waitingContainer).getByRole('link', { name: 'Waiting for Child A' }).getAttribute('href')).toBe('/r/child-a/__room');
+  expect(within(waitingContainer).getByRole('button', { name: 'Waiting for Child B' })).toBeTruthy();
+  await user.click(within(waitingContainer).getByRole('button', { name: 'Cancel waiting for Child A' }));
+  await waitFor(() => expect(cancelPosts).toEqual([{ id: 'r1' }]));
+
+  // Schedule dialog warns when send-back: true is set and keeps approved snapshot unchanged.
+  await user.click(await screen.findByLabelText('Queue actions for Return sprint'));
+  await user.click(screen.getByRole('button', { name: 'Schedule start…' }));
+  const schedDialog = screen.getByRole('dialog', { name: 'Schedule start for Return sprint' });
+  expect(schedDialog.textContent).toContain('scheduled start won\'t send the result back yet');
+  await user.click(within(schedDialog).getByRole('button', { name: 'Schedule start' }));
+  await waitFor(() => expect(schedulePosts.length).toBe(1));
+  expect('sendBack' in (schedulePosts[0].approved as Record<string, unknown>)).toBe(false);
+
+  // Start dialog pre-ticks "Send result back to Alpha" and sends User's choice (unticking overrides).
+  await user.click(screen.getByLabelText('Queue actions for Return sprint'));
+  await user.click(screen.getByRole('button', { name: 'Start' }));
+  const startDialog = screen.getByRole('dialog', { name: 'Start Return sprint' });
+  const startCheck = within(startDialog).getByRole('checkbox', { name: 'Send result back to Alpha' }) as HTMLInputElement;
+  expect(startCheck.checked).toBe(true);
+  await user.click(startCheck);
+  expect(startCheck.checked).toBe(false);
+  await user.click(within(startDialog).getByRole('button', { name: 'Start and send' }));
+  await waitFor(() => expect(queuePosts.some((p) => p.action === 'start' && p.sendBack === false)).toBe(true));
+});

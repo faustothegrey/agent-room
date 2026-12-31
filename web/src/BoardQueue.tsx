@@ -63,6 +63,7 @@ type FormState = {
   title: string;
   why: string;
   from: string;
+  sendBack: boolean;
   researchKind: ResearchKind;
   body: string;
   error: string | null;
@@ -109,7 +110,7 @@ export function BoardQueue({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [formBusy, setFormBusy] = useState(false);
-  const [startTarget, setStartTarget] = useState<{ queuedBoard: QueuedBoard; changed?: boolean; ambiguous?: boolean; error: string | null } | null>(null);
+  const [startTarget, setStartTarget] = useState<{ queuedBoard: QueuedBoard; sendBack: boolean; changed?: boolean; ambiguous?: boolean; error: string | null } | null>(null);
   const [startBusy, setStartBusy] = useState(false);
   const [scheduleTarget, setScheduleTarget] = useState<{ queuedBoard: QueuedBoard; date: string; time: string; error: string | null } | null>(null);
   const [scheduleBusy, setScheduleBusy] = useState(false);
@@ -158,6 +159,7 @@ export function BoardQueue({
       title: '',
       why: '',
       from: currentBoard ?? '',
+      sendBack: false,
       researchKind: { deep: false, theoretical: false },
       body: '',
       error: null,
@@ -173,6 +175,7 @@ export function BoardQueue({
       title: queuedBoard.title,
       why: queuedBoard.why,
       from: queuedBoard.from,
+      sendBack: !!queuedBoard.sendBack,
       researchKind: { deep: !!queuedBoard.researchKind?.deep, theoretical: !!queuedBoard.researchKind?.theoretical },
       body: queuedBoard.body,
       error: null,
@@ -192,6 +195,7 @@ export function BoardQueue({
             title: form.title,
             why: form.why,
             from: form.from,
+            sendBack: form.sendBack,
             researchKind: form.kind === 'research' ? form.researchKind : undefined,
             body: form.body,
           }
@@ -202,6 +206,7 @@ export function BoardQueue({
             title: form.title,
             why: form.why,
             from: form.from,
+            sendBack: form.sendBack,
             researchKind: form.kind === 'research' ? form.researchKind : undefined,
             body: form.body,
           };
@@ -323,6 +328,7 @@ export function BoardQueue({
         action: 'start',
         id: startTarget.queuedBoard.id,
         expectedBody: startTarget.queuedBoard.body,
+        ...(startTarget.queuedBoard.source?.status === 'available' ? { sendBack: startTarget.sendBack } : {}),
         ...(forceResend ? { forceResend: true } : {}),
       });
       if (!response.ok) {
@@ -333,6 +339,7 @@ export function BoardQueue({
           if (Array.isArray(parsed.queuedBoards)) onQueueChange(parsed.queuedBoards);
           setStartTarget({
             queuedBoard: parsed.queuedBoard,
+            sendBack: parsed.queuedBoard.source?.status === 'available' ? startTarget.sendBack : false,
             changed: true,
             ambiguous: parsed.queuedBoard.pendingStatus === 'sending',
             error: parsed.error ?? 'This queued board changed since you opened Start. Review the updated text below and confirm again.',
@@ -343,6 +350,7 @@ export function BoardQueue({
           if (Array.isArray(parsed.queuedBoards)) onQueueChange(parsed.queuedBoards);
           setStartTarget({
             queuedBoard: parsed.queuedBoard,
+            sendBack: parsed.queuedBoard.source?.status === 'available' ? startTarget.sendBack : false,
             ambiguous: true,
             error: parsed.error ?? 'This may already have been sent. Check the board before sending again.',
           });
@@ -568,7 +576,7 @@ export function BoardQueue({
                   <button
                     type="button"
                     disabled={queuedBoard.starting}
-                    onClick={() => { setRowMenu(null); setStartTarget({ queuedBoard, error: null }); }}
+                    onClick={() => { setRowMenu(null); setStartTarget({ queuedBoard, sendBack: !!queuedBoard.sendBack, error: null }); }}
                   >
                     {queuedBoard.pendingBoard ? 'Start (retry)' : 'Start'}
                   </button>
@@ -681,6 +689,15 @@ export function BoardQueue({
               onChange={(e) => setForm((cur) => (cur ? { ...cur, from: e.target.value } : null))}
             />
           </label>
+          <label className="queue-check">
+            <input
+              type="checkbox"
+              checked={form.sendBack}
+              disabled={formBusy}
+              onChange={(e) => setForm((cur) => (cur ? { ...cur, sendBack: e.target.checked } : null))}
+            />
+            <span>Send result back to source board</span>
+          </label>
           <label>
             <span>{form.kind === 'workbench' ? 'Worker instruction' : 'Opening message'}</span>
             <textarea
@@ -733,6 +750,17 @@ export function BoardQueue({
         )}
         <p>{startTarget.queuedBoard.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
         <pre className="queue-confirm-text">{startTarget.queuedBoard.body}</pre>
+        {startTarget.queuedBoard.source?.status === 'available' && (
+          <label className="queue-check">
+            <input
+              type="checkbox"
+              checked={startTarget.sendBack}
+              disabled={startBusy}
+              onChange={(e) => setStartTarget((cur) => (cur ? { ...cur, sendBack: e.target.checked } : null))}
+            />
+            <span>Send result back to {startTarget.queuedBoard.source.title}</span>
+          </label>
+        )}
         {startTarget.error && !startTarget.changed && !startTarget.ambiguous && <p role="alert" className="queue-error">{startTarget.error}</p>}
         <div className="queue-dialog-actions">
           <button type="button" disabled={startBusy} onClick={() => setStartTarget(null)}>Cancel</button>
@@ -804,6 +832,9 @@ export function BoardQueue({
             </label>
           </div>
           <p className="settings-hint">Starts at or after this time, once no other scheduled board is running, quota is above the floor, and Test prompts pass.</p>
+          {scheduleTarget.queuedBoard.sendBack && (
+            <p className="discard-warn">This queued board asks to send its result back, but a scheduled start won&apos;t send the result back yet.</p>
+          )}
           <p>{scheduleTarget.queuedBoard.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
           <pre className="queue-confirm-text">{scheduleTarget.queuedBoard.body}</pre>
           {scheduleTarget.error && <p role="alert" className="queue-error">{scheduleTarget.error}</p>}

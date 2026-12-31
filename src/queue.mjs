@@ -104,6 +104,7 @@ export function parseQueuedBoardMarkdown(raw, { id = '', mtimeMs = 0, boardKinds
   const from = unquoteYaml(fields.from ?? '').trim();
   const by = unquoteYaml(fields.by ?? '').trim();
   const date = unquoteYaml(fields.date ?? '').trim();
+  const sendBack = fields['send-back'] !== undefined ? parseBool(fields['send-back']) : false;
   const researchKind = {
     deep: fields.deep !== undefined ? parseBool(fields.deep) : false,
     theoretical: fields.theoretical !== undefined ? parseBool(fields.theoretical) : false,
@@ -116,13 +117,14 @@ export function parseQueuedBoardMarkdown(raw, { id = '', mtimeMs = 0, boardKinds
     from,
     by,
     date,
+    sendBack,
     researchKind,
     body: body.trim(),
     mtimeMs,
   };
 }
 
-export function serializeQueuedBoardMarkdown({ kind, title, why = '', from = '', by = '', date = '', researchKind = null, body = '' }) {
+export function serializeQueuedBoardMarkdown({ kind, title, why = '', from = '', by = '', date = '', sendBack = false, researchKind = null, body = '' }) {
   const lines = [
     '---',
     `kind: ${quoteYaml(kind)}`,
@@ -132,6 +134,7 @@ export function serializeQueuedBoardMarkdown({ kind, title, why = '', from = '',
   if (from) lines.push(`from: ${quoteYaml(from)}`);
   if (by) lines.push(`by: ${quoteYaml(by)}`);
   if (date) lines.push(`date: ${quoteYaml(date)}`);
+  if (sendBack) lines.push('send-back: true');
   if (kind === 'research') {
     if (researchKind?.deep) lines.push('deep: true');
     if (researchKind?.theoretical) lines.push('theoretical: true');
@@ -290,10 +293,11 @@ export function createQueue({
     }
     const why = String(body?.why ?? '').trim();
     const from = String(body?.from ?? '').trim();
+    const sendBack = body?.sendBack === true;
     const researchKind = kind === 'research'
       ? { deep: body?.researchKind?.deep === true, theoretical: body?.researchKind?.theoretical === true }
       : { deep: false, theoretical: false };
-    return { kind, title, why, from, researchKind, body: text };
+    return { kind, title, why, from, sendBack, researchKind, body: text };
   }
 
   function createUniqueQueuedBoardFile(room, fields) {
@@ -374,7 +378,10 @@ export function createQueue({
       return getQueue(room);
     }
     if (action === 'start') {
-      const res = await startQueuedBoard(room, req.id, req.expectedBody, { forceResend: req.forceResend === true });
+      const res = await startQueuedBoard(room, req.id, req.expectedBody, {
+        forceResend: req.forceResend === true,
+        sendBack: req.sendBack === true,
+      });
       schedule?.onManualStart?.(room, req.id);
       return res;
     }
@@ -391,6 +398,7 @@ export function createQueue({
       source: boards?.resolveSource ? boards.resolveSource(room, queuedBoard.from) : null,
       by: queuedBoard.by,
       date: queuedBoard.date,
+      sendBack: !!queuedBoard.sendBack,
       researchKind: queuedBoard.kind === 'research' ? queuedBoard.researchKind : { deep: false, theoretical: false },
       body: queuedBoard.body,
       pendingBoard: state.pending[queuedBoard.id]?.boardRef ?? null,
@@ -431,7 +439,7 @@ export function createQueue({
     writeState(room, stateAfter);
   }
 
-  async function startQueuedBoard(room, id, expectedBody, { forceResend = false, scheduled = false, expectedApproved = null, beforeLap = null, onFirstTurn = null } = {}) {
+  async function startQueuedBoard(room, id, expectedBody, { forceResend = false, scheduled = false, sendBack = false, expectedApproved = null, beforeLap = null, onFirstTurn = null } = {}) {
     const full = queuedBoardPath(room, id);
     if (!existsSync(full)) throw new Error('Queued board not found.');
     const starting = startingSetFor(room);
@@ -506,6 +514,7 @@ export function createQueue({
         queuedBoard,
         pendingBoardRef: pending?.boardRef ?? null,
         scheduled,
+        sendBack: !scheduled && sendBack === true,
         beforeLap,
         onFirstTurn,
         onBoardCreated(boardRef) {

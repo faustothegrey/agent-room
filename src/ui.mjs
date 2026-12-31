@@ -383,6 +383,7 @@ function wire(ctx) {
   ctx.screen.retryWork = (id, settings) => retryWork(ctx, id, settings);
   ctx.screen.stopWorker = (mode) => stopWorker(ctx, mode);
   ctx.screen.cancelClose = (name) => cancelClose(ctx, name);
+  ctx.screen.cancelReturn = (id) => cancelBoardReturn(ctx, id);
   ctx.screen.discardPreview = (name) => discardPreview(ctx, name);
   ctx.screen.closeAndDiscard = (name, snapshot) => closeAndDiscard(ctx, name, snapshot);
   ctx.screen.mergePreview = (name) => mergeLanePreview(ctx, name);
@@ -480,6 +481,7 @@ function header(ctx) {
     analysis: !!ctx.state.analysis, // an analysis board, in discussions/<name>/ with .analysis marker
     continuedFrom: continuedFromView(ctx, open),
     trail: trailViewFor(ctx, d?.dir, open),
+    waitingReturns: waitingForParent(ctx, open),
     allowScheduledFollowUp: isFollowUpAllowed(ctx),
     workbenches: workbenchNames(ctx),
     researches: researchNames(ctx), analyses: analysisNames(ctx), researchStats: researchStats(ctx),
@@ -1254,6 +1256,7 @@ export async function handleLine(line, ctx, staged) {
   if (line === AUTO_DEV_REPORT) return autoDevReport(ctx);
   if (line === AUTO_DEV_MERGE) return autoDevMerge(ctx);
   if (line === AUTO_DEV_FAILURE) return autoDevFailure(ctx);
+  if (line === BOARD_RETURN_DELIVER) return deliverQueuedReturn(ctx);
   const rollback = /^\/rollback\s+(\S+)$/.exec(line);
   if (rollback) return requestRollback(ctx, rollback[1]);
   const archiveRollback = /^\/archive-rollback\s+(\S+)$/.exec(line);
@@ -2007,9 +2010,15 @@ const boards = boardsModule.createBoards({
   }, pageOf,
   modelLabel, currentSettings, saveClosed,
   formatTrail: (c, dir) => trailViewFor(c, dir),
+  postWorkbenchMessage: (c, { message, origin, owner }) => {
+    const view = { ...c.docs.messageView(message), origin, owner };
+    shopOf(c).log.push(view);
+    toShop(c, { type: 'work', message: view });
+    return view;
+  },
 });
-export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews } = boards;
+export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce, BOARD_RETURN_DELIVER, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, deliverQueuedReturn, waitingForParent } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({

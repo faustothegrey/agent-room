@@ -78,6 +78,12 @@ body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
 a#disc-continued-from, button#disc-continued-from { color: var(--accent, light-dark(#2563eb, #60a5fa)); background: none; border: none; padding: 0; font-family: inherit; font-weight: inherit; cursor: pointer; text-decoration: none; }
 a#disc-continued-from:hover, button#disc-continued-from:hover { text-decoration: underline; }
 #disc-continued-from.unavailable { color: var(--dim); font-style: italic; }
+.waiting-returns { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.waiting-return-pill { display: inline-flex; align-items: center; gap: .35rem; padding: .08rem .45rem; font-size: .74rem; line-height: 1.35; border: 1px solid var(--line); border-radius: 999px; background: #3b82f618; color: light-dark(#1e40af, #bfdbfe); }
+.waiting-return-link { color: inherit; background: none; border: none; padding: 0; font: inherit; cursor: pointer; text-decoration: none; }
+.waiting-return-link:hover { text-decoration: underline; }
+.waiting-return-cancel { font-size: .7rem; padding: .02rem .35rem; border: 1px solid currentColor; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; opacity: .85; }
+.waiting-return-cancel:hover { opacity: 1; background: #8882; }
 #disc-trail.trail-menu { flex: none; }
 #disc-trail.trail-menu > summary { padding: .1rem .45rem; margin-left: 0; font-size: .74rem; line-height: 1.35; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; background: #8881; }
 #disc-trail.trail-menu > summary:hover, #disc-trail.trail-menu[open] > summary { color: CanvasText; border-color: #8886; }

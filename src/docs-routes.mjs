@@ -356,7 +356,7 @@ function handleScreen(req, res, url, dir, screen) {
       (err) => send(400, 'text/plain; charset=utf-8', err.message));
     return true;
   }
-  if (['/__say', '/__show', '/__work', '/__workerinfo', '/__newroom', '/__primary', '/__retry', '/__agent-enabled', '/__follow-up-permission', '/__cancelclose', '/__stopworker', '/__discard', '/__merge', '/__catchup'].includes(url.pathname)) {
+  if (['/__say', '/__show', '/__work', '/__workerinfo', '/__newroom', '/__primary', '/__retry', '/__agent-enabled', '/__follow-up-permission', '/__cancelclose', '/__cancelreturn', '/__stopworker', '/__discard', '/__merge', '/__catchup'].includes(url.pathname)) {
     if (req.method !== 'POST' || !fromOwnPage(req)) { send(403, 'text/plain; charset=utf-8', 'Refused: only the room page can send input.'); return true; }
     readJson(req, ['/__say', '/__work'].includes(url.pathname) ? ATTACH_TOTAL * 1.4 : undefined).then((body) => {
       if (url.pathname === '/__newroom') {
@@ -387,6 +387,11 @@ function handleScreen(req, res, url, dir, screen) {
       if (url.pathname === '/__cancelclose') {
         if (screen.isViewing?.(req.headers['x-view-client'])) return send(409, 'text/plain', 'Read-only: return to this node before cancelling Close.');
         if (!screen.cancelClose?.(body?.name)) return send(409, 'text/plain; charset=utf-8', 'Close is no longer waiting for the worker.');
+        return send(204, 'text/plain', '');
+      }
+      if (url.pathname === '/__cancelreturn') {
+        if (screen.isViewing?.(req.headers['x-view-client'])) return send(409, 'text/plain', 'Read-only: return to this node before cancelling a board return.');
+        if (!screen.cancelReturn?.(body?.id)) return send(409, 'text/plain; charset=utf-8', 'This board is no longer waiting for that result.');
         return send(204, 'text/plain', '');
       }
       if (url.pathname === '/__discard') {

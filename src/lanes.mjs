@@ -1035,7 +1035,7 @@ async function closeAndDiscard(ctx, name, snapshot) {
       ? `Worker work discarded: ${plural(preview.commits.length, 'commit')} kept at \`${savedRef}\`.`
       : 'Worker work discarded: nothing committed.';
     try {
-      await boards.closeBoard(ctx, d.name, { extraLine: discardLine, rethrow: true });
+      await boards.closeBoard(ctx, d.name, { extraLine: discardLine, rethrow: true, discarded: true });
     } catch (err) {
       failReport('close sprint', err, ['sprint not closed']);
     }
@@ -1313,6 +1313,12 @@ async function runMergeIntoRoom(ctx, name, snapshot, { actionLabel, _beforeMerge
         ...(recordError && { recordError }),
         ...(pushRes && { pushed: pushRes.ok, pushTarget: pushRes.target, pushError: pushRes.reason }),
       };
+    }
+
+    try {
+      await boards.onBoardMerged?.(ctx, d.name, { commit: mergeCommit, commitFull: mergeCommitFull, targetBranch });
+    } catch (err) {
+      workshop.notify(ctx, `✗ Merged ${d.name} into ${targetBranch} as ${mergeCommit}, but could not send the result back (${err.message || err}).`, true);
     }
 
     return await afterMerge({ d, place, state, targetBranch, mergeCommit, mergeCommitFull, restart, recordError, wasFinished });

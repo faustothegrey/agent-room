@@ -136,12 +136,22 @@ export type ContinuedFromInfo =
       status: 'unavailable';
       from: string;
     };
+export interface WaitingReturnInfo {
+  id: string;
+  childRef: string;
+  childTitle: string;
+  childKind: BoardKind;
+  url: string | null;
+  peekRef: string;
+}
+export interface CancelReturnRequest { id: string }
 export interface Room {
   folder: string; primary?: boolean; roomType?: RoomType; previewCommand?: string | null; boardPolicy?: BoardPolicy; ownCheckout?: boolean; agents: string[]; worker: string; workerModel: string | null;
   cliSessions: CliSessions | null; board: string; active: string | null; started: boolean;
   fresh: boolean; brainstorm: boolean; workbench: boolean; research: boolean; analysis: boolean;
   continuedFrom?: ContinuedFromInfo | null;
   trail?: BoardTrail | null;
+  waitingReturns?: WaitingReturnInfo[];
   allowScheduledFollowUp?: boolean;
   workbenches: string[]; researches: string[]; analyses: string[]; researchStats: Record<string, ResearchStats>; members: Member[];
   failedAgents: { name: string; disabled: boolean }[]; autoDev: AutoDev | null; workerStop: WorkerStop | null;
@@ -210,6 +220,7 @@ export interface QueuedBoard {
   source?: ContinuedFromInfo | null;
   by: string;
   date: string;
+  sendBack?: boolean;
   researchKind: ResearchKind;
   body: string;
   pendingBoard: string | null;
@@ -219,11 +230,11 @@ export interface QueuedBoard {
 }
 export interface QueueData { queuedBoards: QueuedBoard[] }
 export type QueueRequest =
-  | { action: 'add'; kind: BoardKind; title: string; why?: string; from?: string; researchKind?: ResearchKind; body: string }
-  | { action: 'edit'; id: string; kind: BoardKind; title: string; why?: string; from?: string; researchKind?: ResearchKind; body: string }
+  | { action: 'add'; kind: BoardKind; title: string; why?: string; from?: string; sendBack?: boolean; researchKind?: ResearchKind; body: string }
+  | { action: 'edit'; id: string; kind: BoardKind; title: string; why?: string; from?: string; sendBack?: boolean; researchKind?: ResearchKind; body: string }
   | { action: 'drop'; id: string }
   | { action: 'reorder'; order: string[] }
-  | { action: 'start'; id: string; expectedBody: string; forceResend?: boolean };
+  | { action: 'start'; id: string; expectedBody: string; forceResend?: boolean; sendBack?: boolean };
 export interface QueueStartReply extends QueueData { ok?: true; changed?: boolean; ambiguous?: boolean; queuedBoard?: QueuedBoard; error?: string; boardRef?: string; url?: string | null; alreadyAccepted?: boolean }
 // GET __instructions (Instructions service): the prompt catalog, read-only.
 export interface InstructionSet { type: string; pieces: { id: string; intent: string; when: string; content: string }[] }

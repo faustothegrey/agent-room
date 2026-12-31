@@ -6,7 +6,7 @@ This file covers the room-local board queue (`discussions/queue/`), scheduled re
 
 ### Queue files and state
 
-- Each queued board is one Markdown file in `discussions/queue/` with YAML front matter (`kind`, `title`, `why`, `from`, `by`, `date`, plus `deep`/`theoretical` for research) and a body holding the opening message (or worker instruction for a workbench). `discussions/queue/` is never listed as a board.
+- Each queued board is one Markdown file in `discussions/queue/` with YAML front matter (`kind`, `title`, `why`, `from`, `by`, `date`, optional `send-back: true`, plus `deep`/`theoretical` for research) and a body holding the opening message (or worker instruction for a workbench). `discussions/queue/` is never listed as a board.
 - Agents in any board (sprints, brainstorms, research, analysis, and the worker, via `rulebooks/citizenship.md`) may add real follow-up queued boards by creating one new `.md` file in the room root's `discussions/queue/` without editing or overwriting existing files. The worker writes to the room root's `discussions/queue/` using the absolute path in its prompt, never to its worktree or branch.
 - Queue order and pending launch state live in `~/.local/state/agent-room/queues/<sha256 of the room folder>.json`, outside the project's working tree. Files missing from the state file land at the bottom by date, and new files added to `discussions/queue/` appear automatically without a reload. Agent-room never rewrites a queued board file it did not create or edit from the UI.
 
@@ -14,12 +14,12 @@ This file covers the room-local board queue (`discussions/queue/`), scheduled re
 
 - **Queue** (open by default in **Boards**) shows each item's kind icon, title, and source board. When the source board resolves, its name is a link with a small link icon that navigates like **Continued from** (switching if open, continuing if paused, or peeking read-only if closed, archived, or deferred) without expanding the row; otherwise it appears as muted text without the icon.
 - Hovering or clicking a row shows its `why` and opening text. Drag or use **Move up** / **Move down** to reorder.
-- **+ Add** in the header and **Edit** in `⋯` share one form (kinds follow the room type's creation rules; research boards offer **Deep** and **Theoretical**, defaulting to Feasibility). **Drop** removes the queued board. Both **Edit** and **Drop** are refused while a queued board is starting.
+- **+ Add** in the header and **Edit** in `⋯` share one form (kinds follow the room type's creation rules; research boards offer **Deep** and **Theoretical**, defaulting to Feasibility; **Send result back to source board** sets `send-back: true`). **Drop** removes the queued board. Both **Edit** and **Drop** are refused while a queued board is starting.
 - **Schedule start…** in `⋯` schedules a one-shot launch through **Schedule**, and the row shows its scheduled time and state; see [Scheduled queued boards](#scheduled-queued-boards) and [Delegated follow-up scheduling](#delegated-follow-up-scheduling) under [Schedule](#schedule).
 
 ### Starting a queued board
 
-- **Start** previews the exact text it will send and submits that previewed text for verification (if the file changed meanwhile, it refuses and shows the updated text to confirm again), then creates the board through the normal path for that kind with that text as its first message (or worker instruction on a workbench).
+- **Start** previews the exact text it will send and submits that previewed text for verification (if the file changed meanwhile, it refuses and shows the updated text to confirm again), then creates the board through the normal path for that kind with that text as its first message (or worker instruction on a workbench). When `from:` resolves to a single board, the Start dialog also shows **Send result back to `<parent title>`**, pre-ticked when the queue file has `send-back: true`; the User's choice at Start wins (see [Sending results back](Boards.md#sending-results-back)).
 - A queued board is deleted only once the new board has recorded the opening message in its transcript and started the round (or once a workbench queues and persists its instruction).
 - Agent-room tracks explicit launch states (`created`, `sending`, `accepted`) in the queue state file:
   - `sending` is recorded before dispatching the text and `accepted` in the same step the board records or persists it; an explicit refusal clears `sending` back to `created` so an ordinary retry needs no extra confirmation.
@@ -52,7 +52,7 @@ Open **Schedule** from the Control bar to configure one-shot and daily recurring
 
 ### Scheduled queued boards
 
-- Any queued board (sprint, workbench, research, analysis, or brainstorm) can be scheduled to start once from its Queue row's `⋯` → **Schedule start…** dialog, which previews the exact launch details (kind, Deep/Theoretical, source board, and exact text) alongside a local date and time (defaulting to now) and saves an appointment keyed by the queue file name.
+- Any queued board (sprint, workbench, research, analysis, or brainstorm) can be scheduled to start once from its Queue row's `⋯` → **Schedule start…** dialog, which previews the exact launch details (kind, Deep/Theoretical, source board, and exact text) alongside a local date and time (defaulting to now) and saves an appointment keyed by the queue file name. Scheduled and delegated starts do not create a return trip yet; when the queue file has `send-back: true`, the Schedule dialog notes that a scheduled start will not send the result back yet.
 - Unlike scheduled research, the chosen time is an **earliest start**: missed runs while agent-room is stopped or the computer is asleep still start later. Scheduled research keeps its exact-time behaviour and does not wait for queued boards.
 - At or after its time, a scheduled queued board starts once:
   - no other scheduled board (research or queued) is running;

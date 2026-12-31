@@ -99,6 +99,22 @@ Your first message asks Claude for a short title (using no tools or saved sessio
 - Queued tasks are reported as not started and are never re-sent. The next instruction from that board tells the worker once that its previous instruction was interrupted.
 - A task from a board without a full checkpoint yet (after Start fresh, or Resume from a closing statement or pending handoff before the first message) is recorded in a small checkpoint so these recovery records survive; the discussion still starts from that statement or handoff. Tasks sent before a new board's first message (which names and creates it) remain unrecorded.
 
+### Sending results back
+
+- When a queued board is started manually from **Queue** with **Send result back to `<parent title>`** ticked (see [Starting a queued board](QueueAndSchedule.md#starting-a-queued-board)), agent-room stores one return record in `~/.local/state/agent-room/paused/<sha256 of the room folder>/returns.json` (beside the merged-work records, written atomically). The record survives Reload, Restart, launch retries, and moving, archiving, deferring, or converting either board.
+- While waiting, the parent board's header shows **Waiting for `<child title>`** (linking to the child, with a **Cancel** button that drops only the return and leaves the child running); a parent can wait for several children at once. If a waited-on child is deleted or can no longer be found, agent-room reports it and ends the wait.
+- Exactly one result is sent at the first of:
+  - the child's whole worker branch is merged (Merge, Merge and Close, or auto dev's merge; partial merges that leave newer commits on the branch do not count; a full merge still counts even if later cleanup, push, or Close fails) → **merged** (with commit);
+  - the child is closed with no unmerged worker commits left → **concluded**;
+  - the child is closed with pending worker work (including on a workbench) or discarded → **closed without merging**.
+  An explicit brainstorm Close covers both single-context and multi-context close paths; switching boards, cancelling Close, or a failed Close sends nothing. A failure to send never fails a merge or Close: it is reported and the record is kept for retry.
+- Delivery adds one `agent-room` message to the parent's conversation and transcript naming the child's title, path, outcome, and pointer to its closing statement (or for a brainstorm, its latest summary and transcripts). It does not start a round or pause auto dev:
+  - If a turn is running in the parent, the message is queued so no agent's `seen` position skips it.
+  - If the parent is a workbench, the result appears in its **Worker** tab.
+  - If the parent is paused, the result waits and is delivered on Continue or Resume.
+  - If the parent is closed, it is not reopened: a room notice announces the result immediately, and Resume delivers it.
+  - Delivered records are marked on disk so a Restart never delivers the same result twice.
+
 ### Switching and opening rooms
 
 - **Switch room…** (in the Room header menu) lists this server's rooms with their root folders, active boards, and open page counts (refreshed on click; rooms of other server processes are not listed). The primary room is marked `(primary)`. Each room appears under **Switch this tab to** (the room you leave keeps running) and **Open in new window**. The current room is disabled (`(current)`), and any room with a page already open on any device (provisional) is disabled (`(open in another window)`). Opening a room URL by hand or choosing the same room simultaneously in two windows is not blocked.

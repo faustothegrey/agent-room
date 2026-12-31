@@ -42,6 +42,7 @@ room can be of any kind.
   - `from`: source board path (e.g. `discussions/<folder>` or `brainstorms/<folder>`).
   - `by`: your agent name.
   - `date`: `YYYY-MM-DD`.
+  - `send-back: true` (optional): set this only when your board needs the queued board's result to continue.
   - For `research` boards only, optional `deep: true` and/or `theoretical: true` (omit both for Feasibility).
   - Body (after the closing `---`): the exact opening message (or worker instruction) to send when
     the User starts the queued board.

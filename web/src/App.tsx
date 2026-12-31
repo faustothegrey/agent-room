@@ -16,7 +16,7 @@ import { BoardList, removeFromBoardOrder } from './BoardList';
 import { boardRowStatus, boardRowStatusInput, type RowState } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
 import { AttachButton, AttachmentChips, AttachmentPicker, attachmentError, encodeAttachments } from './Attachments';
-import type { BoardKind, BoardTrail, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PrimaryRoomRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, TrailEntry, ViewedLine, ViewReply, ViewRequest, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
+import type { BoardKind, BoardTrail, CancelReturnRequest, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PrimaryRoomRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, TrailEntry, ViewedLine, ViewReply, ViewRequest, WaitingReturnInfo, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
@@ -958,7 +958,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       return next;
     });
   };
-  const post = async (path: '__finder' | '__schedule' | '__queue' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__follow-up-permission' | '__view' | '__pair' | '__newroom' | '__primary' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose', body: Record<string, never> | FinderRequest | FollowUpPermissionRequest | PrimaryRoomRequest | ScheduleRequest | QueueRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest) => {
+  const post = async (path: '__finder' | '__schedule' | '__queue' | '__provider-health' | '__prompt-test' | '__capability-test' | '__notes/new' | '__notes/save' | '__notes/remove' | '__settings' | '__agent-enabled' | '__follow-up-permission' | '__view' | '__pair' | '__newroom' | '__primary' | '/__shutdown' | '/__shutdown?confirmed=yes' | '__say' | '__work' | '__retry' | '__stopworker' | '__show' | '__workerinfo' | '__merge' | '__discard' | '__catchup' | '__cancelclose' | '__cancelreturn', body: Record<string, never> | FinderRequest | FollowUpPermissionRequest | PrimaryRoomRequest | ScheduleRequest | QueueRequest | PromptTestRequest | NoteRequest | SettingsSaveRequest | AgentEnabledRequest | ViewRequest | PairRequest | NewRoomRequest | SayRequest | WorkRequest | RetryRequest | StopWorkerRequest | ShowRequest | WorkerInfoRequest | BoardActionRequest | CancelReturnRequest) => {
     const state = busyState.current; state.posting++; updateBusy();
     try {
       return await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-view-client': client.current }, body: JSON.stringify(body) });
@@ -1214,6 +1214,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   };
   const cancelClose = async (name: string) => {
     try { const response = await post('__cancelclose', { name }); if (!response.ok) throw new Error(await response.text()); }
+    catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); }
+  };
+  const cancelBoardReturn = async (id: string) => {
+    try { const response = await post('__cancelreturn', { id }); if (!response.ok) throw new Error(await response.text()); }
     catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); }
   };
   useEffect(() => {
@@ -1887,6 +1891,64 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const discSendDisabled = ended || sending || (!discValue && !files.length && !pointed.length) || (!!peek && (!discValue.startsWith('/') || files.length > 0));
   const workSendDisabled = workerInputDisabled || sendingWorkFiles || (!workText.trim() && !(room?.workbench && workFiles.length > 0));
   const continuedFrom = !peek && !remote ? room?.continuedFrom ?? null : null;
+  const waitingReturns: WaitingReturnInfo[] = !peek && !remote ? (room?.waitingReturns ?? []) : [];
+  const renderWaitingReturns = (inMenu: boolean) => {
+    if (!waitingReturns.length) return null;
+    const closeActions = () => { if (inMenu && actionsMenu.current) actionsMenu.current.open = false; };
+    return (
+      <span id={inMenu ? undefined : 'disc-waiting-returns'} className="waiting-returns">
+        {waitingReturns.map((item) => {
+          const openUrl = item.url;
+          const label = `Waiting for ${item.childTitle}`;
+          const link = openUrl ? (
+            <a
+              href={openUrl}
+              className="waiting-return-link"
+              title={`Open ${item.childTitle} (${item.childRef})`}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                closeActions();
+                returnToPhoneChat();
+                notesGuard(() => navigate(openUrl));
+              }}
+            >
+              {label}
+            </a>
+          ) : (
+            <button
+              type="button"
+              className="waiting-return-link"
+              title={`Open ${item.childTitle} (${item.childRef})`}
+              onClick={() => {
+                closeActions();
+                returnToPhoneChat();
+                void boardCommand('/resume ' + (item.childRef.startsWith('discussions/') ? item.childRef.slice('discussions/'.length) : item.childRef));
+              }}
+            >
+              {label}
+            </button>
+          );
+          return (
+            <span key={item.id} className="waiting-return-pill">
+              {link}
+              {canAct && (
+                <button
+                  type="button"
+                  className="waiting-return-cancel"
+                  aria-label={`Cancel waiting for ${item.childTitle}`}
+                  title="Stop waiting for this board's result (keeps the board)"
+                  onClick={() => { closeActions(); void cancelBoardReturn(item.id); }}
+                >
+                  Cancel
+                </button>
+              )}
+            </span>
+          );
+        })}
+      </span>
+    );
+  };
   const rawTrail: BoardTrail | null = remote ? null : peek ? (peek.trail ?? null) : (room?.trail ?? null);
   const visibleTrail: BoardTrail | null = (() => {
     if (!rawTrail || (rawTrail.earlier.length === 0 && rawTrail.later.length === 0)) return null;
@@ -2185,7 +2247,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     <div ref={panel} id="main-panel" className={'next-layout' + (layout.stacked ? ' stacked' : '') + (layout.sideClosed ? ' closed side-closed' : '')} style={{ '--left': layout.left ? layout.left + 'px' : '55%', '--top': layout.top ? layout.top + 'px' : '55%' } as React.CSSProperties}>
     <div id="disc-header" className={peek ? 'peeking' : waitingForFirstMessage ? 'new-board' : undefined} aria-label="Current discussion">
     {phoneLayout && <button type="button" id="phone-menu-toggle" className="phone-menu-btn" aria-label={phoneMenuOpen ? 'Close menu' : 'Menu'} title={phoneMenuOpen ? 'Close menu' : 'Menu'} aria-expanded={phoneMenuOpen} aria-controls="control-bar" data-server-state={serverState ?? undefined} onClick={() => setPhoneMenuOpen((open) => !open)}><span aria-hidden="true">☰</span><i className="menu-server-dot" aria-hidden="true" /></button>}
-    {(canSummary || canAct || (phoneLayout && (!!continuedFrom || !!visibleTrail))) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
+    {(canSummary || canAct || (phoneLayout && (!!continuedFrom || !!visibleTrail || waitingReturns.length > 0))) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
@@ -2217,6 +2279,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         {canClose && lane && !room?.closedBoards?.includes(lane) && mergeControls(lane)}
         {phoneLayout && continuedFrom && <>{(canSummary || canAct) && <hr aria-hidden="true" />}{renderContinuedFrom(true)}</>}
         {phoneLayout && visibleTrail && <>{(canSummary || canAct || !!continuedFrom) && <hr aria-hidden="true" />}{renderTrail(true)}</>}
+        {phoneLayout && waitingReturns.length > 0 && <>{(canSummary || canAct || !!continuedFrom || !!visibleTrail) && <hr aria-hidden="true" />}{renderWaitingReturns(true)}</>}
       </div>
     </details>}
     <div id="disc-info"><h1 id="disc" data-active={!peek && !remote && room?.active ? 'true' : 'false'}>{titleIcon && <><span title={titleIcon.label} aria-hidden="true">{titleIcon.icon}</span>{' '}</>}{title}</h1>
@@ -2236,6 +2299,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       )}
       {renderContinuedFrom(false)}
       {renderTrail(false)}
+      {renderWaitingReturns(false)}
     </>}
     </div>
     {canCancel && <button type="button" id="cancel-creation" title="Discard this new board and return to the board you came from" onClick={() => void boardCommand('/cancel')}>Cancel</button>}

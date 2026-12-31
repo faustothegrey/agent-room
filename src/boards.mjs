@@ -11,6 +11,7 @@ const { createBoardConversions } = await import(`./board-conversions.mjs${versio
 const { createBoardRollbacks } = await import(`./board-rollbacks.mjs${version}`);
 const { createBoardClose } = await import(`./board-close.mjs${version}`);
 const { createBoardContinuedFrom } = await import(`./board-continued-from.mjs${version}`);
+const { createBoardReturns } = await import(`./board-returns.mjs${version}`);
 const { detectBoardLanguage, detectMessageLanguage } = await import(`./screen-events.mjs${version}`);
 
 // Room file (room.md) constants and front-matter field reader, shared with lanes.mjs (via versioned import).
@@ -47,7 +48,7 @@ export function createBoards({
   plural, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
   startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
   broadcastSchedule, persistFollowUpGrant = null, pageOf, modelLabel, currentSettings, saveClosed,
-  formatTrail = null,
+  formatTrail = null, postWorkbenchMessage = null,
 }) {
 // This folder's Boards state (see newBoardsRoom): the context's own, a sibling's, or a new one.
 function boardsRoomOf(ctx) {
@@ -1044,6 +1045,7 @@ async function resumeBoard(ctx, ref, { loadRoom = load } = {}) {
     ctx.closedBriefing = !isWb;
     wire(ctx);
     await reportWork(ctx, name, freshSaved.work);
+    deliverPendingReturns(ctx);
     if (isWb) {
       note(ctx, `Resumed the workbench ${name}.`);
       refreshWorker(ctx).catch(() => {});
@@ -1056,6 +1058,7 @@ async function resumeBoard(ctx, ref, { loadRoom = load } = {}) {
     setClosed(ctx, name, false);
     showHeader(ctx);
     await reportWork(ctx, name, saved.work);
+    deliverPendingReturns(ctx);
     if (!isNoWorker) refreshWorker(ctx).catch(() => {});
     return;
   }
@@ -1076,6 +1079,7 @@ async function resumeBoard(ctx, ref, { loadRoom = load } = {}) {
   ctx.freshSummary = isWb ? null : checkpointSummary(saved);
   note(ctx, isWb ? `Resumed the workbench ${name}.` : `Resumed the ${kindLabel} ${name}: it has no saved session, so your next message starts a fresh one there, from its ${isRes ? 'quest notes' : isAn ? 'notes and transcripts' : 'handoff and notes'}${ctx.freshSummary ? ' and the summary chosen at Start fresh' : ''}.`);
   await reportWork(ctx, name, saved?.work);
+  deliverPendingReturns(ctx);
 }
 
 // Resume from a full checkpoint (a discussion's or a brainstorm's): built first, then the session in
@@ -1111,12 +1115,17 @@ async function resumeBrainstorm(ctx, ref) {
   if (multi(ctx) && !fresh(ctx)) return besideWith(ctx, (next) => resumeBrainstorm(next, ref));
   if (section && !moveBrainstorm(ctx, ref, 'active')) return;
   const saved = readCheckpoint(ctx, key);
-  if (saved && !saved.fresh) return continueFrom(ctx, saved, name, true);
+  if (saved && !saved.fresh) {
+    await continueFrom(ctx, saved, name, true);
+    deliverPendingReturns(ctx);
+    return;
+  }
   if (saved?.fresh && (saved.version !== 1 || saved.root !== realpathSync(ctx.cwd) || saved.discussion?.name !== name || !saved.brainstorm))
     throw new Error(`The checkpoint of ${name} is invalid. It was kept; Start fresh starts the brainstorm from its latest summary or transcripts instead.`);
   await leaveSession(ctx, `resuming the brainstorm ${name}`);
   enterBrainstorm(ctx, name, saved);
   note(ctx, `Resumed the brainstorm ${name}: it has no saved session, so your next message starts a fresh one there, from ${ctx.freshSummary ? 'its latest summary' : 'its transcripts'}.`);
+  deliverPendingReturns(ctx);
 }
 // Makes the brainstorm in brainstorms/<name>/ the one in use, to continue in a fresh session.
 function enterBrainstorm(ctx, name, saved) {
@@ -1218,6 +1227,7 @@ function deleteBrainstorm(ctx, ref) {
     toScreen(c, { type: 'moved', from: fromRel, to: null });
   }
   invalidateTrails(ctx);
+  onBoardDeleted(ctx, { dir, ref: fromRel, title: name });
   showHeader(ctx);
   note(ctx, `Deleted the brainstorm ${name}: its folder and checkpoint are gone.`);
 }
@@ -1290,6 +1300,7 @@ async function deleteResearch(ctx, ref) {
     toScreen(c, { type: 'moved', from: fromRel, to: null });
   }
   invalidateTrails(ctx);
+  onBoardDeleted(ctx, { dir, ref: fromRel, title: d.name });
   showHeader(ctx);
   note(ctx, `Deleted the ${kind} ${d.name}: its folder and checkpoint are gone.`);
 }
@@ -1560,6 +1571,16 @@ async function closeBoard(ctx) {
   if ((!others.length || !multi(ctx)) && isDefaultEmpty)
     return note(ctx, 'Nothing to close: no board is open here.');
   if (others.length && multi(ctx) && ctx.replicaOwner) return note(ctx, '✗ This board holds the room\'s replication (its peers and storage): it stays open while others are. Close them first, or Quit room.', true);
+  const liveSummary = (ctx.state?.transcript ?? []).findLast((m) => m.speaker === 'Summary' && m.outcome);
+  const closingBrainstorm = ctx.state.brainstorm && ctx.board ? {
+    dir: ctx.board.dir,
+    ref: folderOf(ctx),
+    title: ctx.board.title,
+    kind: 'brainstorm',
+    summary: liveSummary
+      ? { text: liveSummary.text, outcome: liveSummary.outcome, by: liveSummary.by }
+      : checkpointSummary(readCheckpoint(ctx, keyOf(ctx))),
+  } : null;
   if (!others.length || !multi(ctx)) {
     const was = ctx.board, brain = kind === 'brainstorm', wb = kind === 'workbench', res = kind === 'research', an = kind === 'analysis';
     if (ctx.logPath || kind !== 'sprint') endSession(ctx, brain ? 'closing the brainstorm' : wb ? 'closing the workbench' : res ? 'closing the research board' : an ? 'closing the analysis board' : 'closing the sprint');
@@ -1569,10 +1590,18 @@ async function closeBoard(ctx) {
     }
     invalidateTrails(ctx);
     switchTo(ctx, null);
+    if (closingBrainstorm) {
+      try { onBoardClosed(ctx, closingBrainstorm); }
+      catch (err) { note(ctx, `✗ Closed ${closingBrainstorm.title}, but could not send the result back (${err.message || err}).`, true); }
+    }
     return note(ctx, was ? `Closed ${was.name}; its checkpoint is kept. To go back, Resume it in ${brain ? 'Brainstorms' : 'Explorer'}.` : wb ? 'Closed the workbench.' : res ? 'Closed the research board.' : an ? 'Closed the analysis board.' : 'Closed the brainstorm.');
   }
   invalidateTrails(ctx);
   closeContext(ctx, others[0]);
+  if (closingBrainstorm) {
+    try { onBoardClosed(others[0], closingBrainstorm); }
+    catch (err) { note(others[0], `✗ Closed ${closingBrainstorm.title}, but could not send the result back (${err.message || err}).`, true); }
+  }
 }
 
 function cancelCreation(ctx) {
@@ -1749,7 +1778,7 @@ function inspectQueuedTarget(ctx, { kind, pendingBoardRef = null } = {}) {
   return { agents };
 }
 
-async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, scheduled = false, beforeLap = null, onFirstTurn = null, onBoardCreated, onBeforeSend, onAccepted, onRefused, sendToBoard }) {
+async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, scheduled = false, sendBack = false, beforeLap = null, onFirstTurn = null, onBoardCreated, onBeforeSend, onAccepted, onRefused, sendToBoard }) {
   let targetCtx = null;
   let createdBeside = false;
   if (pendingBoardRef) {
@@ -1809,6 +1838,17 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, sched
     onBoardCreated?.(createdRef);
   }
   const boardRefValue = folderOf(targetCtx);
+  const fromRef = typeof queuedBoard.from === 'string' ? queuedBoard.from.trim() : '';
+  if (!scheduled && sendBack && fromRef && targetCtx.board?.dir) {
+    registerReturn(ctx, {
+      parentRef: fromRef,
+      childDir: targetCtx.board.dir,
+      childRef: boardRefValue,
+      childTitle: targetCtx.board.title || queuedBoard.title,
+    });
+  } else if (!scheduled && pendingBoardRef && !sendBack && boardRefValue) {
+    removeWaitingForChild(ctx, boardRefValue);
+  }
   onBeforeSend?.(boardRefValue);
   const sendResult = await sendToBoard(targetCtx, queuedBoard, {
     scheduled,
@@ -1858,6 +1898,7 @@ const laneActionsBoards = {
   writeMerged: (ctx, name, merges) => writeMerged(ctx, name, merges),
   recordMerged: (ctx, name, entry) => recordMerged(ctx, name, entry),
   clearMerged: (ctx, name) => clearMerged(ctx, name),
+  onBoardMerged: (ctx, name, info) => onBoardMerged(ctx, name, info),
 };
 
 // The header's view of Boards' room-wide state: each closing board's phase, and the rollbacks.
@@ -2021,14 +2062,42 @@ const {
   readSchedule, writeSchedule, broadcastSchedule, invalidateTrails,
 });
 
+const {
+  BOARD_RETURN_DELIVER, returnsFile: boardReturnsFile, readRecords: readBoardReturns,
+  registerReturn, removeWaitingForChild, cancelReturn: cancelBoardReturn,
+  onBoardMerged, onBoardClosed, onBoardDeleted,
+  deliverPendingReturns, deliverQueuedReturn, waitingForParent,
+} = createBoardReturns({
+  checkpointsStore,
+  resolveSourceBoard,
+  earliestTranscriptName,
+  readCheckpoint,
+  writeCheckpoint,
+  checkpointSummary,
+  closedBoards,
+  siblings,
+  keyOf,
+  ownerOf,
+  originLabel,
+  captureRound,
+  saveCheckpoint,
+  showsBoard: (c, owner) => ownerOf(c) === owner,
+  boardsWorkshop,
+  note,
+  log,
+  toScreen,
+  showHeader,
+  postWorkbenchMessage,
+});
+
 const { cancelClose, closeNamedBoard } = createBoardClose({
   checkpointsStore, closingOf: (ctx) => boardsRoomOf(ctx).closing,
   boardRef, isBoard, isWorkbenchDir, isResearchDir, isAnalysisDir, isDataAnalysisRoom,
   loadCheckpoint, briefing, firstLine, closeContext, goto, endSession, defaultsForNew, switchTo,
   boardsWorkshop, workerFacts, siblings, multi, ownerOf, parseSpec, load, note, log, toScreen,
   showHeader, plural, cleanupMergedOnClose, pushMergedOnClose, modelLabel, currentSettings, saveClosed,
-  invalidateTrails,
+  invalidateTrails, onBoardClosed,
 });
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, waitingForParent };
 }
