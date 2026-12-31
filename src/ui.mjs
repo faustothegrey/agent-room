@@ -2091,6 +2091,12 @@ const scheduler = schedulerModule.createScheduler({
     inspectQueuedBoard: (room, req) => inspectQueuedTarget(ctxForRoom(room), req),
     currentBoard: (room) => currentBoardFacts(ctxForRoom(room)),
     fromNamesCurrentBoard: (room, fromRef) => fromNamesBoard(ctxForRoom(room), fromRef),
+    resolveSource: (room, from) => {
+      const ref = typeof from === 'string' ? from.trim() : '';
+      if (!ref) return null;
+      const ctx = ctxForRoom(room);
+      return sourceBoardView(ctx, ref, resolveSourceBoard(ctx.cwd, ref), openList(ctx));
+    },
     runResearchBoard: (room, req) => runScheduledResearchBoard(ctxForRoom(room), req),
   },
   queue: {

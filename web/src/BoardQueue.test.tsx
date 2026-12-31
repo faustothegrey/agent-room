@@ -516,6 +516,7 @@ it('opens Schedule start… with full preview and default now date/time, saves t
       researchKind: { deep: true, theoretical: false },
       from: 'discussions/2026-12-12-alpha',
       body: 'Second exact prompt',
+      sendBack: false,
     },
   });
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Schedule start for Second research' })).toBeNull());
@@ -633,14 +634,15 @@ it('supports send-back checkbox in Add/Edit and Start dialog, notes scheduled st
   await user.click(within(waitingContainer).getByRole('button', { name: 'Cancel waiting for Child A' }));
   await waitFor(() => expect(cancelPosts).toEqual([{ id: 'r1' }]));
 
-  // Schedule dialog warns when send-back: true is set and keeps approved snapshot unchanged.
+  // Schedule dialog shows "Sends its result back to Alpha." + hint, and includes sendBack: true in approved snapshot.
   await user.click(await screen.findByLabelText('Queue actions for Return sprint'));
   await user.click(screen.getByRole('button', { name: 'Schedule start…' }));
   const schedDialog = screen.getByRole('dialog', { name: 'Schedule start for Return sprint' });
-  expect(schedDialog.textContent).toContain('scheduled start won\'t send the result back yet');
+  expect(schedDialog.textContent).toContain('Sends its result back to Alpha.');
+  expect(schedDialog.textContent).toContain('Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.');
   await user.click(within(schedDialog).getByRole('button', { name: 'Schedule start' }));
   await waitFor(() => expect(schedulePosts.length).toBe(1));
-  expect('sendBack' in (schedulePosts[0].approved as Record<string, unknown>)).toBe(false);
+  expect((schedulePosts[0].approved as Record<string, unknown>).sendBack).toBe(true);
 
   // Start dialog pre-ticks "Send result back to Alpha" and sends User's choice (unticking overrides).
   await user.click(screen.getByLabelText('Queue actions for Return sprint'));

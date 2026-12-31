@@ -280,139 +280,149 @@ export function createBoardReturns({
     }
   }
 
+  function hasUserPendingInput(ctx) {
+    if (typeof ctx?.input?.hasPendingExcluding === 'function') {
+      return ctx.input.hasPendingExcluding(BOARD_RETURN_ROUND);
+    }
+    return hasPendingInput(ctx);
+  }
+
   async function prepareMergedReturnRound(openParent) {
     const owner = ownerOf(openParent);
     try {
-      if (waitForCloseLock) await waitForCloseLock(openParent);
-    } catch {}
-    openParent.returnPrepPending = false;
-    if (openParent.stopped || !showsBoard(openParent, owner) || !isEligibleForReturnRound(openParent)) {
-      openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner);
-      return;
-    }
-
-    const filterFresh = () => {
-      const records = readRecords(openParent.cwd);
-      const byId = new Map(records.map((r) => [r.id, r]));
-      const transcript = openParent.state?.transcript ?? [];
-      return (openParent.pendingReturnRounds ?? []).filter((item) => {
-        if (item.owner !== owner || item.afterCatchUp) return false;
-        const rec = byId.get(item.recordId);
-        if (!rec || rec.roundStartedAt || rec.catchUpStartedAt) return false;
-        const after = transcript.slice(item.transcriptIndex + 1);
-        return !after.some((m) => !m?.returnId);
-      });
-    };
-
-    let eligible = filterFresh();
-    if (!eligible.length) {
-      openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
-      return;
-    }
-
-    let info = null;
-    if (isSprintBoard(openParent) && inspectReturnCatchUp && catchUpWithBranch) {
       try {
-        info = await inspectReturnCatchUp(openParent, openParent.board.name);
-      } catch (err) {
-        info = { needsCatchUp: true, canCatchUp: false, reason: err.message || String(err), branch: null, targetBranch: null };
+        if (waitForCloseLock) await waitForCloseLock(openParent);
+      } catch {}
+      if (openParent.stopped || !showsBoard(openParent, owner) || !isEligibleForReturnRound(openParent)) {
+        openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner);
+        return;
       }
-    }
 
-    if (openParent.stopped || !showsBoard(openParent, owner) || !isEligibleForReturnRound(openParent)) {
-      openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner);
-      return;
-    }
-    eligible = filterFresh();
-    if (!eligible.length) return;
+      const filterFresh = () => {
+        const records = readRecords(openParent.cwd);
+        const byId = new Map(records.map((r) => [r.id, r]));
+        const transcript = openParent.state?.transcript ?? [];
+        return (openParent.pendingReturnRounds ?? []).filter((item) => {
+          if (item.owner !== owner || item.afterCatchUp) return false;
+          const rec = byId.get(item.recordId);
+          if (!rec || rec.roundStartedAt || rec.catchUpStartedAt) return false;
+          const after = transcript.slice(item.transcriptIndex + 1);
+          return !after.some((m) => !m?.returnId);
+        });
+      };
 
-    if (!info?.needsCatchUp) {
-      enqueueRoundSentinel(openParent);
-      return;
-    }
+      let eligible = filterFresh();
+      if (!eligible.length) {
+        openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
+        return;
+      }
 
-    if (!info.canCatchUp) {
-      const reasonLine = info.targetBranch
-        ? `Automatic catch-up with \`${info.targetBranch}\` could not run: ${info.reason}`
-        : `Automatic catch-up could not run: ${info.reason}`;
-      for (const item of eligible) item.catchUpSkippedReason = reasonLine;
-      enqueueRoundSentinel(openParent);
-      return;
-    }
+      let info = null;
+      if (isSprintBoard(openParent) && inspectReturnCatchUp && catchUpWithBranch) {
+        try {
+          info = await inspectReturnCatchUp(openParent, openParent.board.name);
+        } catch (err) {
+          info = { needsCatchUp: true, canCatchUp: false, reason: err.message || String(err), branch: null, targetBranch: null };
+        }
+      }
 
-    // Catch-up is needed and possible: check quota for worker + enabled discussion agents first.
-    const providers = [...new Set([
-      openParent.worker?.provider,
-      ...enabledDiscussionAgents(openParent).map((a) => a.provider),
-    ].filter(Boolean))];
-    if (checkReturnQuota && providers.length) {
-      const quotaCheck = await checkReturnQuota(openParent, providers);
       if (openParent.stopped || !showsBoard(openParent, owner) || !isEligibleForReturnRound(openParent)) {
         openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner);
         return;
       }
       eligible = filterFresh();
       if (!eligible.length) return;
-      if (!quotaCheck.ok) {
-        openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
-        const msg = `Didn't catch up or start a round for the returned result: ${quotaCheck.reason}.`;
-        log(openParent, `_(${msg})_\n\n`);
-        note(openParent, msg, true);
+
+      if (!info?.needsCatchUp) {
+        enqueueRoundSentinel(openParent);
         return;
       }
-    }
 
-    const recordIds = markCatchUpStarted(openParent.cwd, eligible.map((item) => item.recordId));
-    openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
-    if (!recordIds.length) return;
+      if (!info.canCatchUp) {
+        const reasonLine = info.targetBranch
+          ? `Automatic catch-up with \`${info.targetBranch}\` could not run: ${info.reason}`
+          : `Automatic catch-up could not run: ${info.reason}`;
+        for (const item of eligible) item.catchUpSkippedReason = reasonLine;
+        enqueueRoundSentinel(openParent);
+        return;
+      }
 
-    const notice = `Catching up ${info.branch} with ${info.targetBranch} and rerunning tests because of the returned result…`;
-    log(openParent, `_(${notice})_\n\n`);
-    note(openParent, notice);
+      // Catch-up is needed and possible: check quota for worker + enabled discussion agents first.
+      const providers = [...new Set([
+        openParent.worker?.provider,
+        ...enabledDiscussionAgents(openParent).map((a) => a.provider),
+      ].filter(Boolean))];
+      if (checkReturnQuota && providers.length) {
+        const quotaCheck = await checkReturnQuota(openParent, providers);
+        if (openParent.stopped || !showsBoard(openParent, owner) || !isEligibleForReturnRound(openParent)) {
+          openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner);
+          return;
+        }
+        eligible = filterFresh();
+        if (!eligible.length) return;
+        if (!quotaCheck.ok) {
+          openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
+          const msg = `Didn't catch up or start a round for the returned result: ${quotaCheck.reason}.`;
+          log(openParent, `_(${msg})_\n\n`);
+          note(openParent, msg, true);
+          return;
+        }
+      }
 
-    const active = { owner, recordIds };
-    openParent.activeReturnCatchUp = active;
-    try {
-      await catchUpWithBranch(openParent, openParent.board.name, {
-        returnCatchUp: true,
-        onDone: (res) => {
-          if (openParent.activeReturnCatchUp === active) openParent.activeReturnCatchUp = null;
-          if (openParent.stopped || !showsBoard(openParent, owner)) return;
-          if (res?.stopped) {
-            const stopText = res.reply
-              ? `Catch-up after the returned result was stopped by the User.\n\n${res.reply}`
-              : 'Catch-up after the returned result was stopped by the User.';
-            postChatNoticeOrQueue(openParent, stopText);
-            return;
-          }
-          const reportText = res?.error
-            ? `Worker catch-up failed: ${res.error}`
-            : `Worker catch-up report:\n\n${res?.reply || '(no reply)'}`;
-          if (isEligibleForReturnRound(openParent) && openParent.say) {
-            (openParent.pendingReturnRounds ??= []).push({
-              recordIds: [...active.recordIds],
-              owner,
-              afterCatchUp: true,
-              catchUpReport: reportText,
-            });
-            enqueueRoundSentinel(openParent);
-          } else {
-            postChatNoticeOrQueue(openParent, reportText);
-          }
-        },
-      });
-    } catch (err) {
-      if (openParent.activeReturnCatchUp === active) openParent.activeReturnCatchUp = null;
-      const reasonLine = info.targetBranch
-        ? `Automatic catch-up with \`${info.targetBranch}\` could not run: ${err.message || err}`
-        : `Automatic catch-up could not run: ${err.message || err}`;
-      (openParent.pendingReturnRounds ??= []).push({
-        recordIds,
-        owner,
-        afterCatchUp: true,
-        catchUpSkippedReason: reasonLine,
-      });
-      enqueueRoundSentinel(openParent);
+      const recordIds = markCatchUpStarted(openParent.cwd, eligible.map((item) => item.recordId));
+      openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
+      if (!recordIds.length) return;
+
+      const notice = `Catching up ${info.branch} with ${info.targetBranch} and rerunning tests because of the returned result…`;
+      log(openParent, `_(${notice})_\n\n`);
+      note(openParent, notice);
+
+      const active = { owner, recordIds };
+      openParent.activeReturnCatchUp = active;
+      try {
+        await catchUpWithBranch(openParent, openParent.board.name, {
+          returnCatchUp: true,
+          onDone: (res) => {
+            if (openParent.activeReturnCatchUp === active) openParent.activeReturnCatchUp = null;
+            if (openParent.stopped || !showsBoard(openParent, owner)) return;
+            if (res?.stopped) {
+              const stopText = res.reply
+                ? `Catch-up after the returned result was stopped by the User.\n\n${res.reply}`
+                : 'Catch-up after the returned result was stopped by the User.';
+              postChatNoticeOrQueue(openParent, stopText);
+              return;
+            }
+            const reportText = res?.error
+              ? `Worker catch-up failed: ${res.error}`
+              : `Worker catch-up report:\n\n${res?.reply || '(no reply)'}`;
+            if (isEligibleForReturnRound(openParent) && openParent.say) {
+              (openParent.pendingReturnRounds ??= []).push({
+                recordIds: [...active.recordIds],
+                owner,
+                afterCatchUp: true,
+                catchUpReport: reportText,
+              });
+              enqueueRoundSentinel(openParent);
+            } else {
+              postChatNoticeOrQueue(openParent, reportText);
+            }
+          },
+        });
+      } catch (err) {
+        if (openParent.activeReturnCatchUp === active) openParent.activeReturnCatchUp = null;
+        const reasonLine = info.targetBranch
+          ? `Automatic catch-up with \`${info.targetBranch}\` could not run: ${err.message || err}`
+          : `Automatic catch-up could not run: ${err.message || err}`;
+        (openParent.pendingReturnRounds ??= []).push({
+          recordIds,
+          owner,
+          afterCatchUp: true,
+          catchUpSkippedReason: reasonLine,
+        });
+        enqueueRoundSentinel(openParent);
+      }
+    } finally {
+      openParent.returnPrepPending = false;
     }
   }
 
@@ -427,7 +437,7 @@ export function createBoardReturns({
     if (ctx.state?.workbench) return false;
     if (!ctx.state?.brainstorm && isClosing(ctx, ctx.board.name)) return false;
     if (ctx.busy) return false;
-    if (hasPendingInput(ctx)) return false;
+    if (hasUserPendingInput(ctx)) return false;
     if (ctx.autoDev?.status === 'running') return false;
     if (!enabledDiscussionAgents(ctx).length) return false;
     return true;
@@ -475,6 +485,25 @@ export function createBoardReturns({
 
   async function runBoardReturnRound(ctx) {
     ctx.returnRoundQueued = false;
+    if (ctx.returnPrepPending) {
+      // A merged result is being prepared for this board: preserve all pending results;
+      // preparation will re-queue BOARD_RETURN_ROUND once it finishes (or after catch-up).
+      return false;
+    }
+    if (ctx.activeReturnCatchUp && showsBoard(ctx, ctx.activeReturnCatchUp.owner)) {
+      const currentOwner = ownerOf(ctx);
+      const stillPending = [];
+      for (const item of (ctx.pendingReturnRounds ?? []).splice(0)) {
+        if (item.owner === currentOwner && !item.afterCatchUp && item.recordId) {
+          const added = markCatchUpStarted(ctx.cwd, [item.recordId]);
+          if (added.length) ctx.activeReturnCatchUp.recordIds.push(item.recordId);
+        } else {
+          stillPending.push(item);
+        }
+      }
+      ctx.pendingReturnRounds = stillPending;
+      return false;
+    }
     const queued = (ctx.pendingReturnRounds ?? []).splice(0);
     if (!queued.length || !runRound || !returnRoundPrompt) return false;
     const currentOwner = ownerOf(ctx);

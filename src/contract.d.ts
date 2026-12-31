@@ -191,12 +191,13 @@ export interface NoteSaved { id: string; title?: string; savedAt: string }
 export interface ScheduleRun { at?: string | null; status: 'ran' | 'skipped' | 'stopped' | 'failed' | string; reason?: string | null; board?: string; tested?: TestEvidence | null }
 export interface ScheduleTask { id: string; kind: 'research' | 'recurring'; title?: string | null; board?: string | null; date?: string; time: string; prompt: string; enabled: boolean; researchKind?: ResearchKind; running?: boolean; lastRun?: ScheduleRun | null }
 export type QueuedScheduleState = 'scheduled' | 'waiting' | 'running' | 'needs-reapproval' | 'needs-review' | 'done' | 'stopped' | 'failed';
-export interface ScheduledQueuedApproved { kind: BoardKind; researchKind: ResearchKind; from: string; body: string }
+export interface ScheduledQueuedApproved { kind: BoardKind; researchKind: ResearchKind; from: string; body: string; sendBack?: boolean }
 export interface ScheduledQueuedBoard {
   id: string;
   title: string;
   startAt: string;
   approved: ScheduledQueuedApproved;
+  source?: ContinuedFromInfo | null;
   state: QueuedScheduleState;
   reason: string | null;
   running: boolean;

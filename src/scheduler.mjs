@@ -31,7 +31,8 @@ function normalizeApproved(raw) {
     : { deep: false, theoretical: false };
   const from = String(raw?.from ?? '').trim();
   const body = String(raw?.body ?? '').trim();
-  return { kind, researchKind, from, body };
+  const sendBack = raw?.sendBack === true;
+  return { kind, researchKind, from, body, sendBack };
 }
 
 function approvedMatches(a, b) {
@@ -42,7 +43,8 @@ function approvedMatches(a, b) {
     && na.researchKind.deep === nb.researchKind.deep
     && na.researchKind.theoretical === nb.researchKind.theoretical
     && na.from === nb.from
-    && na.body === nb.body;
+    && na.body === nb.body
+    && na.sendBack === nb.sendBack;
 }
 
 function parseQueuedStartAt(body) {
@@ -184,13 +186,18 @@ export function createScheduler({
   const taskKind = (t) => ({ deep: t?.researchKind?.deep === true, theoretical: t?.researchKind?.theoretical === true });
   const queueRunningKey = (queueId) => `queue:${queueId}`;
 
-  function queuedView(queueId, entry, running) {
+  function queuedView(room, queueId, entry, running) {
     const isRunning = running.has(queueRunningKey(queueId));
+    const approved = normalizeApproved(entry.approved);
+    const source = approved.sendBack && approved.from && boards?.resolveSource
+      ? boards.resolveSource(room, approved.from)
+      : null;
     return {
       id: queueId,
       title: entry.title || queueId,
       startAt: entry.startAt,
-      approved: normalizeApproved(entry.approved),
+      approved,
+      ...(source ? { source } : {}),
       state: isRunning ? 'running' : entry.state,
       reason: isRunning ? null : (entry.reason ?? null),
       running: isRunning,
@@ -322,7 +329,8 @@ export function createScheduler({
       if (!!a.researchKind?.theoretical !== !!b.researchKind?.theoretical) return false;
     }
     return String(a.from ?? '').trim() === String(b.from ?? '').trim()
-      && String(a.body ?? '').trim() === String(b.body ?? '').trim();
+      && String(a.body ?? '').trim() === String(b.body ?? '').trim()
+      && !!a.sendBack === !!b.sendBack;
   }
 
   // The queued-board snapshot a summary keeps after one draft: `draftText` null (a pass or a failed
@@ -344,6 +352,7 @@ export function createScheduler({
         researchKind: { deep: !!cur.researchKind?.deep, theoretical: !!cur.researchKind?.theoretical },
         from: cur.from,
         body: cur.body,
+        sendBack: !!cur.sendBack,
       } : null,
     };
   }
@@ -404,7 +413,7 @@ export function createScheduler({
     const data = readSchedule(room);
     const running = runningFor(room);
     const queued = Object.entries(data.queued)
-      .map(([id, entry]) => queuedView(id, entry, running))
+      .map(([id, entry]) => queuedView(room, id, entry, running))
       .sort((a, b) => (Date.parse(a.startAt) || 0) - (Date.parse(b.startAt) || 0) || a.id.localeCompare(b.id));
     return {
       quotaFloor: data.quotaFloor,
@@ -428,7 +437,7 @@ export function createScheduler({
     const data = readSchedule(room);
     const entry = data.queued[queueId];
     if (!entry) return null;
-    const view = queuedView(queueId, entry, runningFor(room));
+    const view = queuedView(room, queueId, entry, runningFor(room));
     if (currentBoard && !view.running && (view.state === 'scheduled' || view.state === 'waiting') && !approvedMatches(view.approved, currentBoard)) {
       return { ...view, state: 'needs-reapproval', reason: 'Queued board changed since it was scheduled. Review and schedule again.' };
     }
@@ -920,6 +929,7 @@ export function createScheduler({
           };
           const launchResult = await queue.startQueuedBoard(room, queueId, freshAppt.approved.body, {
             scheduled: true,
+            sendBack: !!freshAppt.approved.sendBack,
             expectedApproved: freshAppt.approved,
             beforeLap,
             onFirstTurn({ boardName, boardTitle } = {}) {

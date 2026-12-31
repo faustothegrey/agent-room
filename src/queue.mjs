@@ -467,6 +467,7 @@ export function createQueue({
       ))
       || queuedBoard.from !== String(expectedApproved.from ?? '').trim()
       || queuedBoard.body !== String(expectedApproved.body ?? '').trim()
+      || !!queuedBoard.sendBack !== !!expectedApproved.sendBack
     );
     if (queuedBoard.body !== expectedBody || approvedMismatch) {
       const updated = queuedBoardView(room, queuedBoard, stateBefore, false);
@@ -520,12 +521,15 @@ export function createQueue({
     starting.add(id);
     onChange(room);
     const manualSendBack = scheduled ? undefined : (sendBack === true);
+    const effectiveSendBack = scheduled
+      ? (expectedApproved ? !!expectedApproved.sendBack : !!sendBack)
+      : (sendBack === true);
     try {
       const result = await boards.startQueuedBoard(room, {
         queuedBoard,
         pendingBoardRef: pending?.boardRef ?? null,
         scheduled,
-        sendBack: !scheduled && sendBack === true,
+        sendBack: effectiveSendBack,
         beforeLap,
         onFirstTurn,
         onBoardCreated(boardRef) {

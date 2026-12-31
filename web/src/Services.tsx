@@ -134,6 +134,20 @@ export function SchedulePanel({ open, reload, post, resolveBoard }: { open: bool
           </div>
           {item.delegated && <div className="settings-hint">Scheduled by agreement on {item.delegated.boardTitle || item.delegated.board}</div>}
           {item.approved.from && <div className="settings-hint">From: {item.approved.from}</div>}
+          {item.approved.sendBack && (
+            !item.approved.from?.trim() ? (
+              <div className="settings-hint">No source board is set, so no result will be sent back.</div>
+            ) : item.source?.status === 'available' ? (
+              <div className="settings-hint">
+                Sends its result back to {item.source.title}.
+                {item.source.kind !== 'workbench' && ' Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.'}
+              </div>
+            ) : item.delegated?.boardTitle ? (
+              <div className="settings-hint">Sends its result back to {item.delegated.boardTitle}.</div>
+            ) : (
+              <div className="settings-hint">Source board could not be resolved yet; sending the result back depends on resolving it at launch.</div>
+            )
+          )}
           <div className="sched-prompt">{item.approved.body}</div>
           <div className="sched-last-row">
             <div className={'sched-last' + (st.cls ? ' ' + st.cls : '')}>{st.text}</div>

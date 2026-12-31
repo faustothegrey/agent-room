@@ -297,6 +297,7 @@ export function BoardQueue({
             : { deep: false, theoretical: false },
           from: qb.from,
           body: qb.body,
+          sendBack: !!qb.sendBack,
         },
       });
       if (!response.ok) {
@@ -844,7 +845,16 @@ export function BoardQueue({
           </div>
           <p className="settings-hint">Starts at or after this time, once no other scheduled board is running, quota is above the floor, and Test prompts pass.</p>
           {scheduleTarget.queuedBoard.sendBack && (
-            <p className="discard-warn">This queued board asks to send its result back, but a scheduled start won&apos;t send the result back yet.</p>
+            !scheduleTarget.queuedBoard.from.trim() ? (
+              <p className="settings-hint">No source board is set, so no result will be sent back.</p>
+            ) : scheduleTarget.queuedBoard.source?.status === 'available' ? (
+              <p className="settings-hint">
+                Sends its result back to {scheduleTarget.queuedBoard.source.title}.
+                {scheduleTarget.queuedBoard.source.kind !== 'workbench' && ' Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.'}
+              </p>
+            ) : (
+              <p className="settings-hint">Source board could not be resolved yet; sending the result back depends on resolving it at launch.</p>
+            )
           )}
           <p>{scheduleTarget.queuedBoard.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
           <pre className="queue-confirm-text">{scheduleTarget.queuedBoard.body}</pre>

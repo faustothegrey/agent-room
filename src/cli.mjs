@@ -361,6 +361,7 @@ function lineQueue() {
   return {
     push(line) { lines.push(line); wake?.(); },
     get pending() { return lines.length; },
+    hasPendingExcluding(ignored) { return lines.some((l) => l !== ignored); },
     closed: false,
     async *[Symbol.asyncIterator]() {
       try {

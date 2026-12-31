@@ -9,6 +9,7 @@ import * as checkpointsStore from '../src/checkpoints.mjs';
 import { createBoards } from '../src/boards.mjs';
 import { createLaneActions, ensureWorktree, workerPlace } from '../src/lanes.mjs';
 import { createQueue, parseQueuedBoardMarkdown, serializeQueuedBoardMarkdown } from '../src/queue.mjs';
+import { createScheduler } from '../src/scheduler.mjs';
 
 async function waitFor(pred, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
@@ -225,7 +226,7 @@ function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost
   return { boards, makeCtx, notes, screenEvents, workerLog, contexts, queuedLines };
 }
 
-test('queue parses, serializes, adds and edits send-back: true, and scheduled start creates no return', async (t) => {
+test('queue parses, serializes, adds and edits send-back: true, and scheduled start follows approved send-back', async (t) => {
   const { root, stateDir } = makeGitRoom(t);
   const room = { root, queueStateFile: join(stateDir, 'queue.json') };
 
@@ -273,7 +274,7 @@ test('queue parses, serializes, adds and edits send-back: true, and scheduled st
   });
   assert.equal(q.listQueuedBoards(room)[0].sendBack, false);
 
-  // Scheduled start creates no return even if sendBack is true on the file or passed in.
+  // Scheduled start follows approved send-back: true (and rejects when send-back changed since approval).
   await q.saveQueue(room, {
     action: 'edit',
     id: added.id,
@@ -283,8 +284,18 @@ test('queue parses, serializes, adds and edits send-back: true, and scheduled st
     sendBack: true,
     body: 'Do the child task.',
   });
-  await q.startQueuedBoard(room, added.id, 'Do the child task.', { scheduled: true, sendBack: true });
-  assert.deepEqual(calls.at(-1), { scheduled: true, sendBack: false });
+  await assert.rejects(
+    () => q.startQueuedBoard(room, added.id, 'Do the child task.', {
+      scheduled: true,
+      expectedApproved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-31-parent', body: 'Do the child task.', sendBack: false },
+    }),
+    (err) => err?.payload?.changed === true,
+  );
+  await q.startQueuedBoard(room, added.id, 'Do the child task.', {
+    scheduled: true,
+    expectedApproved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-31-parent', body: 'Do the child task.', sendBack: true },
+  });
+  assert.deepEqual(calls.at(-1), { scheduled: true, sendBack: true });
 });
 
 test('Start box ticked vs unticked: User choice at Start wins, and concluded sprint delivers closing statement pointer', async (t) => {
@@ -1653,4 +1664,313 @@ test('Step 3: two results share catch-up, busy when catch-up ends, agents talked
   await hAfter.boards.resumeBoard(resumed, parentName);
   assert.equal(catchUpStarts, 5, 'Restart does not resend catch-up');
   assert.equal(rounds.length, 1, 'Restart does not start a round');
+});
+
+test('Step 4: scheduled and delegated starts with/without send-back, approval drift, old saved appointment, unresolved source, retry, and Restart between launch and result', async (t) => {
+  const { root, stateDir } = makeGitRoom(t);
+  const parentName = '2026-12-31-sched-parent';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+  const h = makeHarness(root);
+  const parentCtx = h.makeCtx({ dir: parentDir, name: parentName, title: 'Sched Parent' });
+  h.boards.captureRound(parentCtx);
+
+  const qRoom = { root, queueStateFile: join(stateDir, 'queue.json') };
+  const sRoom = { root, scheduleFile: join(stateDir, 'schedule.json') };
+  let failSend = false;
+
+  const q = createQueue({
+    boardKinds,
+    boards: {
+      roomType: () => 'app',
+      startQueuedBoard: (_r, req) => h.boards.startQueueBoard(parentCtx, {
+        ...req,
+        sendToBoard: async (_target, _qb, { onAccepted, onRefused }) => {
+          if (failSend) { onRefused?.(); throw new Error('transient send failure'); }
+          onAccepted?.();
+          return {};
+        },
+      }),
+    },
+  });
+
+  const sched = createScheduler({
+    boardKinds,
+    boards: {
+      listSchedulableBoards: () => [],
+      boardKindOfRef: () => 'sprint',
+      inspectResearchBoard: () => ({ exists: true, isResearch: true, busy: false, agents: [] }),
+      inspectQueuedBoard: () => ({ agents: [{ name: 'Claude', provider: 'claude', model: '' }] }),
+      currentBoard: () => ({ ref: `discussions/${parentName}`, title: 'Sched Parent' }),
+      fromNamesCurrentBoard: (_r, fromRef) => fromRef === `discussions/${parentName}`,
+      resolveSource: (_r, from) => {
+        const res = h.boards.resolveSourceBoard(root, from);
+        return res.status === 'found' ? { status: 'available', from, ref: res.ref, title: 'Sched Parent', kind: res.kind, url: null, peekRef: res.name } : { status: 'unavailable', from };
+      },
+      runResearchBoard: async () => ({ status: 'ran' }),
+    },
+    queue: {
+      inspectQueuedBoard: (_r, id) => q.inspectQueuedBoard(qRoom, id),
+      startQueuedBoard: (_r, id, body, opts) => q.startQueuedBoard(qRoom, id, body, opts),
+    },
+    providers: {
+      fetchQuota: async () => ({ claude: { fiveHour: 80, weekly: 80, measuredAt: new Date().toISOString() } }),
+      checkQuotaFloor: () => ({ ok: true }),
+      testPrompt: async () => ({ outcome: 'ok', reply: 'ok' }),
+    },
+    clock: () => new Date('2026-12-31T12:00:00Z'),
+  });
+
+  // 1. Scheduled start WITH send-back: true creates a return record; Restart between launch and result still delivers!
+  const q1 = await q.saveQueue(qRoom, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Sched Child True',
+    from: `discussions/${parentName}`,
+    sendBack: true,
+    body: 'Scheduled with return',
+  });
+  await sched.saveSchedule(sRoom, {
+    action: 'scheduleQueue',
+    queueId: q1.id,
+    title: 'Sched Child True',
+    startAt: '2026-12-31T11:00:00Z',
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${parentName}`, body: 'Scheduled with return', sendBack: true },
+  });
+  await sched.checkSchedule(sRoom);
+  const recs1 = h.boards.readBoardReturns(root);
+  assert.equal(recs1.length, 1);
+  const child1Name = recs1[0].child.name;
+
+  // Simulate Restart between launch and result: fresh harness closes child and delivers to resumed parent!
+  const hRestart = makeHarness(root);
+  const resumedParent = hRestart.makeCtx({});
+  await hRestart.boards.resumeBoard(resumedParent, parentName);
+  assert.equal(hRestart.boards.waitingForParent(resumedParent, []).length, 1);
+  await hRestart.boards.closeNamedBoard(resumedParent, child1Name);
+  assert.equal(resumedParent.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1);
+  assert.match(resumedParent.state.transcript[0].text, /2026-12-31-sched-child-true/);
+
+  // 2. Scheduled start WITHOUT send-back creates no return, and old saved appointment without sendBack counts as false.
+  const q2 = await q.saveQueue(qRoom, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Old Appt Child',
+    from: `discussions/${parentName}`,
+    sendBack: false,
+    body: 'Old appointment body',
+  });
+  const rawSched = JSON.parse(readFileSync(sRoom.scheduleFile, 'utf8'));
+  rawSched.queued[q2.id] = {
+    appointmentId: 'old-1',
+    startAt: '2026-12-31T11:00:00Z',
+    title: 'Old Appt Child',
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${parentName}`, body: 'Old appointment body' },
+    state: 'scheduled',
+  };
+  writeFileSync(sRoom.scheduleFile, JSON.stringify(rawSched, null, 2));
+  assert.equal(sched.getSchedule(sRoom).queued.find((x) => x.id === q2.id).approved.sendBack, false);
+  await sched.checkSchedule(sRoom);
+  assert.equal(h.boards.readBoardReturns(root).length, 1, 'old appointment with no sendBack creates no return');
+
+  // 3. Changing send-back after approval marks appointment needs-reapproval without launching.
+  const q3 = await q.saveQueue(qRoom, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Drift Child',
+    from: `discussions/${parentName}`,
+    sendBack: false,
+    body: 'Drift body',
+  });
+  await sched.saveSchedule(sRoom, {
+    action: 'scheduleQueue',
+    queueId: q3.id,
+    title: 'Drift Child',
+    startAt: '2026-12-31T11:00:00Z',
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${parentName}`, body: 'Drift body', sendBack: false },
+  });
+  await q.saveQueue(qRoom, {
+    action: 'edit',
+    id: q3.id,
+    kind: 'sprint',
+    title: 'Drift Child',
+    from: `discussions/${parentName}`,
+    sendBack: true,
+    body: 'Drift body',
+  });
+  await sched.checkSchedule(sRoom);
+  assert.equal(sched.getSchedule(sRoom).queued.find((x) => x.id === q3.id).state, 'needs-reapproval');
+
+  // 4. Delegated follow-up snapshot includes sendBack: drift between draft and agreement is ignored; matching launches with sendBack and grants no new permission.
+  const q4 = await q.saveQueue(qRoom, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Delegated Child',
+    from: `discussions/${parentName}`,
+    sendBack: true,
+    body: 'Delegated body',
+  });
+  sched.setFollowUpGrant(sRoom, `discussions/${parentName}`, true, 'grant-1');
+  const draftLine = `Schedule: discussions/queue/${q4.id} at now`;
+  const snap = sched.nextDraftSnapshot(sRoom, null, draftLine);
+  assert.equal(snap.approved.sendBack, true);
+
+  // Flip send-back between draft and agreement -> ignored as changed since draft!
+  await q.saveQueue(qRoom, { action: 'edit', id: q4.id, kind: 'sprint', title: 'Delegated Child', from: `discussions/${parentName}`, sendBack: false, body: 'Delegated body' });
+  const driftCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, grantId: 'grant-1', currentGrantId: 'grant-1' });
+  assert.equal(driftCheck.ignored, true);
+  assert.equal(driftCheck.reason, 'changed since draft');
+
+  // Restore send-back: true -> accepted, spends grant, launches with return, and no new permission is granted.
+  await q.saveQueue(qRoom, { action: 'edit', id: q4.id, kind: 'sprint', title: 'Delegated Child', from: `discussions/${parentName}`, sendBack: true, body: 'Delegated body' });
+  const okCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, grantId: 'grant-1', currentGrantId: 'grant-1', now: new Date('2026-12-31T11:00:00Z') });
+  assert.ok(okCheck.request);
+  assert.equal(okCheck.request.approved.sendBack, true);
+  sched.scheduleDelegatedQueue(sRoom, okCheck.request);
+  assert.equal(sched.getFollowUpGrant(sRoom, `discussions/${parentName}`), null, 'single-use grant spent');
+  await sched.checkSchedule(sRoom);
+  assert.equal(h.boards.readBoardReturns(root).length, 2);
+
+  // 5. Unresolved source launches without creating a return.
+  const q5 = await q.saveQueue(qRoom, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Unresolved Child',
+    from: 'discussions/2026-12-31-does-not-exist',
+    sendBack: true,
+    body: 'Unresolved body',
+  });
+  await sched.saveSchedule(sRoom, {
+    action: 'scheduleQueue',
+    queueId: q5.id,
+    title: 'Unresolved Child',
+    startAt: '2026-12-31T11:00:00Z',
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-31-does-not-exist', body: 'Unresolved body', sendBack: true },
+  });
+  await sched.checkSchedule(sRoom);
+  assert.equal(h.boards.readBoardReturns(root).length, 2, 'unresolved source creates no return');
+
+  // 6. Scheduled retry of a board first started by hand: approved value decides and never duplicates!
+  const q6 = await q.saveQueue(qRoom, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Manual Then Sched Retry',
+    from: `discussions/${parentName}`,
+    sendBack: false,
+    body: 'Retry body',
+  });
+  failSend = true;
+  await assert.rejects(() => q.saveQueue(qRoom, { action: 'start', id: q6.id, expectedBody: 'Retry body', sendBack: true }), /transient send failure/);
+  assert.equal(h.boards.readBoardReturns(root).length, 3, 'manual attempt created return record');
+
+  // Scheduled retry with approved sendBack: false drops the manual return record!
+  failSend = false;
+  await sched.saveSchedule(sRoom, {
+    action: 'scheduleQueue',
+    queueId: q6.id,
+    title: 'Manual Then Sched Retry',
+    startAt: '2026-12-31T11:00:00Z',
+    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${parentName}`, body: 'Retry body', sendBack: false },
+  });
+  await sched.checkSchedule(sRoom);
+  assert.equal(h.boards.readBoardReturns(root).length, 2, 'approved sendBack: false dropped manual return');
+});
+
+test('Step 4 (ordering gap): both orders of concluded + merged results share one catch-up and one round; User input still takes priority', async (t) => {
+  const { root } = makeGitRoom(t);
+  const parentName = '2026-12-31-order-parent';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+
+  let releaseInspect = null;
+  let pendingOnDone = null;
+  const rounds = [];
+  let catchUpCount = 0;
+
+  // Simulate a real lineQueue with hasPendingExcluding.
+  const inputLines = [];
+  const fakeInput = {
+    get pending() { return inputLines.length; },
+    hasPendingExcluding(ignored) { return inputLines.some((l) => l !== ignored); },
+  };
+
+  const h = makeHarness(root, {
+    inspectReturnCatchUp: () => new Promise((resolve) => {
+      releaseInspect = () => resolve({ needsCatchUp: true, canCatchUp: true, reason: null, branch: `worker/${parentName}`, targetBranch: 'main' });
+    }),
+    catchUpWithBranch: async (_c, _name, opts) => {
+      catchUpCount++;
+      pendingOnDone = opts.onDone;
+    },
+    runRoundFn: async (line, ctx, opts) => {
+      rounds.push({ line, speaker: opts.speaker });
+      ctx.state.transcript.push({ speaker: opts.speaker, text: line });
+      return { outcome: 'completed' };
+    },
+  });
+  const parentCtx = h.makeCtx({ dir: parentDir, name: parentName, title: 'Order Parent' });
+  parentCtx.input = fakeInput;
+  parentCtx.say = (line) => { inputLines.push(line); };
+  h.boards.captureRound(parentCtx);
+
+  async function addChild(name, title) {
+    const dir = makeBoardDir(root, `discussions/${name}`);
+    h.makeCtx({ dir, name, title });
+    await h.boards.startQueueBoard(parentCtx, {
+      queuedBoard: { kind: 'sprint', title, from: `discussions/${parentName}`, body: 'go' },
+      pendingBoardRef: `discussions/${name}`,
+      scheduled: false,
+      sendBack: true,
+      sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+    });
+  }
+
+  // Order A: concluded arrives FIRST (puts BOARD_RETURN_ROUND in inputLines), then merged arrives BEFORE marker runs!
+  await addChild('2026-12-31-ord-a1', 'Ord A1');
+  await addChild('2026-12-31-ord-a2', 'Ord A2');
+  await h.boards.closeNamedBoard(parentCtx, '2026-12-31-ord-a1');
+  assert.deepEqual(inputLines, [h.boards.BOARD_RETURN_ROUND]);
+
+  // Merged child arrives while BOARD_RETURN_ROUND is in inputLines -> MUST NOT be blocked by BOARD_RETURN_ROUND!
+  h.boards.laneActionsBoards.onBoardMerged(parentCtx, '2026-12-31-ord-a2', { commit: 'abc1234', targetBranch: 'main' });
+  await waitFor(() => !!releaseInspect);
+
+  // Now the already-queued BOARD_RETURN_ROUND marker runs while preparation is STILL in progress -> must hold and preserve both!
+  inputLines.shift();
+  assert.equal(await h.boards.runBoardReturnRound(parentCtx), false, 'held while merged result is preparing');
+  assert.equal(rounds.length, 0);
+
+  // Preparation finishes -> catch-up starts once for BOTH, then one shared round runs after catch-up!
+  const doInspectA = releaseInspect;
+  releaseInspect = null;
+  doInspectA();
+  await waitFor(() => catchUpCount === 1);
+  pendingOnDone({ error: null, stopped: false, reply: 'Order A catch-up\nTested: 111 with main 222: tests passed' });
+  assert.equal(inputLines.shift(), h.boards.BOARD_RETURN_ROUND);
+  assert.equal(await h.boards.runBoardReturnRound(parentCtx), true);
+  assert.equal(rounds.length, 1);
+  assert.match(rounds[0].line, /Order A catch-up/);
+
+  // Order B: merged arrives FIRST (enters preparation), then concluded arrives while preparing -> both share ONE catch-up and ONE round!
+  await addChild('2026-12-31-ord-b1', 'Ord B1');
+  await addChild('2026-12-31-ord-b2', 'Ord B2');
+  h.boards.laneActionsBoards.onBoardMerged(parentCtx, '2026-12-31-ord-b1', { commit: 'def5678', targetBranch: 'main' });
+  await waitFor(() => !!releaseInspect);
+  await h.boards.closeNamedBoard(parentCtx, '2026-12-31-ord-b2');
+  assert.equal(inputLines.length, 0, 'concluded child does not queue a separate round while prep is pending');
+  const doInspectB = releaseInspect;
+  releaseInspect = null;
+  doInspectB();
+  await waitFor(() => catchUpCount === 2);
+  pendingOnDone({ error: null, stopped: false, reply: 'Order B catch-up\nTested: 333 with main 444: tests passed' });
+  assert.equal(inputLines.shift(), h.boards.BOARD_RETURN_ROUND);
+  assert.equal(await h.boards.runBoardReturnRound(parentCtx), true);
+  assert.equal(rounds.length, 2);
+  assert.match(rounds[1].line, /Order B catch-up/);
+
+  // User input in inputLines STILL takes priority and blocks merged preparation!
+  await addChild('2026-12-31-ord-user', 'Ord User');
+  inputLines.push('User typed something');
+  h.boards.laneActionsBoards.onBoardMerged(parentCtx, '2026-12-31-ord-user', { commit: '9999999', targetBranch: 'main' });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(releaseInspect, null, 'User input blocks automatic catch-up preparation');
+  assert.equal(catchUpCount, 2);
 });

@@ -1848,14 +1848,14 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, sched
   }
   const boardRefValue = folderOf(targetCtx);
   const fromRef = typeof queuedBoard.from === 'string' ? queuedBoard.from.trim() : '';
-  if (!scheduled && sendBack && fromRef && targetCtx.board?.dir) {
+  if (sendBack && fromRef && targetCtx.board?.dir) {
     registerReturn(ctx, {
       parentRef: fromRef,
       childDir: targetCtx.board.dir,
       childRef: boardRefValue,
       childTitle: targetCtx.board.title || queuedBoard.title,
     });
-  } else if (!scheduled && pendingBoardRef && !sendBack && boardRefValue) {
+  } else if (pendingBoardRef && !sendBack && boardRefValue) {
     removeWaitingForChild(ctx, boardRefValue);
   }
   onBeforeSend?.(boardRefValue);
