@@ -2059,7 +2059,15 @@ test('Show changes toggle: off by default, omitted at 0 changes, toggles body.sh
     });
     try {
       const d = dom.window.document;
-      await new Promise((r) => setTimeout(r, 40));
+      const waitFor = async (check, label, { poll = false, timeout = 2000 } = {}) => {
+        const deadline = Date.now() + timeout;
+        while (!check()) {
+          if (Date.now() >= deadline) assert.fail(`Timed out waiting for ${label} after ${timeout}ms`);
+          if (poll) await pollFn();
+          if (check()) return;
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      };
 
       assert.equal(d.body.classList.contains('in-room'), true);
       assert.equal(d.body.classList.contains('show-changes'), false);
@@ -2083,8 +2091,10 @@ test('Show changes toggle: off by default, omitted at 0 changes, toggles body.sh
       // In-place update from an agent save: review bar innerHTML is replaced, state is restored.
       const v3 = v2 + '\n\nAdded paragraph.\n';
       writeFileSync(notesPath, v3);
-      await pollFn();
-      await new Promise((r) => setTimeout(r, 40));
+      await waitFor(() => {
+        const el = d.getElementById('toggle-changes');
+        return el !== null && el !== toggle1;
+      }, 'in-place update after first save', { poll: true });
       const toggle2 = d.getElementById('toggle-changes');
       assert.ok(toggle2);
       assert.notEqual(toggle2, toggle1);
@@ -2094,15 +2104,14 @@ test('Show changes toggle: off by default, omitted at 0 changes, toggles body.sh
 
       // Mark reviewed with no newer save -> 0 changes, toggle hidden, show-changes stays on.
       d.getElementById('mark-reviewed').click();
-      await new Promise((r) => setTimeout(r, 80));
+      await waitFor(() => d.getElementById('toggle-changes') === null, 'Mark reviewed update');
       assert.equal(d.getElementById('toggle-changes'), null);
       assert.equal(d.body.classList.contains('show-changes'), true);
       assert.match(d.querySelector('#review-bar .review-status').textContent, /0 changes since you reviewed/);
 
       // Another agent save lands -> toggle reappears with aria-pressed="true".
       writeFileSync(notesPath, v3 + '\nAnother edit.\n');
-      await pollFn();
-      await new Promise((r) => setTimeout(r, 40));
+      await waitFor(() => d.getElementById('toggle-changes') !== null, 'in-place update after second save', { poll: true });
       const toggle3 = d.getElementById('toggle-changes');
       assert.ok(toggle3);
       assert.equal(d.body.classList.contains('show-changes'), true);
