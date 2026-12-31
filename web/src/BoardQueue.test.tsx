@@ -648,7 +648,7 @@ it('supports send-back checkbox in Add/Edit and Start dialog, notes scheduled st
   const startDialog = screen.getByRole('dialog', { name: 'Start Return sprint' });
   const startCheck = within(startDialog).getByRole('checkbox', { name: 'Send result back to Alpha' }) as HTMLInputElement;
   expect(startCheck.checked).toBe(true);
-  expect(startDialog.textContent).toContain('Starts one round there if that board is open, idle and above the quota floor.');
+  expect(startDialog.textContent).toContain('Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.');
   await user.click(startCheck);
   expect(startCheck.checked).toBe(false);
   await user.click(within(startDialog).getByRole('button', { name: 'Start and send' }));

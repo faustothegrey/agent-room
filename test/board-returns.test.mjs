@@ -10,6 +10,14 @@ import { createBoards } from '../src/boards.mjs';
 import { createLaneActions, ensureWorktree, workerPlace } from '../src/lanes.mjs';
 import { createQueue, parseQueuedBoardMarkdown, serializeQueuedBoardMarkdown } from '../src/queue.mjs';
 
+async function waitFor(pred, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
 function makeGitRoom(t) {
   const root = mkdtempSync(join(tmpdir(), 'agent-room-returns-'));
   const stateDir = mkdtempSync(join(tmpdir(), 'agent-room-returns-state-'));
@@ -46,7 +54,7 @@ function makeBoardDir(root, relPath, { workbench = false, research = false, tran
   return dir;
 }
 
-function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost = false, failLogOn = null, multi = true, runRoundFn = null, checkReturnQuota = null, checkReturnLapQuota = null, hasPendingInput = null } = {}) {
+function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost = false, failLogOn = null, multi = true, runRoundFn = null, checkReturnQuota = null, checkReturnLapQuota = null, hasPendingInput = null, waitForCloseLock = null, inspectReturnCatchUp = null, catchUpWithBranch = null } = {}) {
   const notes = [];
   const screenEvents = [];
   const workerLog = [];
@@ -209,6 +217,9 @@ function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost
     ...(hasPendingInput ? { hasPendingInput } : {}),
     ...(checkReturnQuota ? { checkReturnQuota } : {}),
     ...(checkReturnLapQuota ? { checkReturnLapQuota } : {}),
+    ...(waitForCloseLock ? { waitForCloseLock } : {}),
+    ...(inspectReturnCatchUp ? { inspectReturnCatchUp } : {}),
+    ...(catchUpWithBranch ? { catchUpWithBranch } : {}),
   });
 
   return { boards, makeCtx, notes, screenEvents, workerLog, contexts, queuedLines };
@@ -1261,4 +1272,385 @@ test('Step 2: quota guard blocks start below floor and stops early between laps'
   assert.equal(await hLap.boards.runBoardReturnRound(p2), true);
   assert.equal(roundStarts, 1);
   assert.match(lap2Reason, /below 20% floor/);
+});
+
+test('Step 3 (real Git): merged child triggers catch-up on idle sprint with unmerged work (waiting for Merge and Merge and Close locks), passes worker reply/Tested/Failed/conflicts to round', async (t) => {
+  const { root, git } = makeGitRoom(t);
+  const parentName = '2026-12-31-parent-git';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+  const child1 = '2026-12-31-child-merge';
+  const child1Dir = makeBoardDir(root, `discussions/${child1}`);
+  const child2 = '2026-12-31-child-mc';
+  const child2Dir = makeBoardDir(root, `discussions/${child2}`);
+
+  let activeLock = null;
+  let lockWaiters = [];
+  const rounds = [];
+  const catchUpCalls = [];
+  let lanesRef = null;
+  let nextReply = null;
+
+  const h = makeHarness(root, {
+    waitForCloseLock: async () => {
+      while (activeLock) await new Promise((r) => lockWaiters.push(r));
+    },
+    inspectReturnCatchUp: (c, name) => lanesRef.inspectReturnCatchUp(c, name),
+    catchUpWithBranch: (c, name, opts) => lanesRef.catchUpWithBranch(c, name, opts),
+    runRoundFn: async (line, ctx, opts) => {
+      rounds.push({ line, speaker: opts.speaker, run: opts.run });
+      ctx.state.transcript.push({ speaker: opts.speaker, text: line });
+      return { outcome: 'completed' };
+    },
+  });
+
+  const parentCtx = h.makeCtx({ dir: parentDir, name: parentName, title: 'Parent Git' });
+  parentCtx.autoDev = { status: 'paused', cycle: 1, max: 5, reason: 'paused', waiting: false };
+  h.boards.captureRound(parentCtx);
+  const child1Ctx = h.makeCtx({ dir: child1Dir, name: child1, title: 'Child Merge' });
+  const child2Ctx = h.makeCtx({ dir: child2Dir, name: child2, title: 'Child MergeAndClose' });
+
+  lanesRef = createLaneActions({
+    boards: h.boards.laneActionsBoards,
+    workshop: {
+      lanePlace: (_h, lane) => workerPlace(root, lane ?? null),
+      roomRoot: () => root,
+      leftovers: async () => false,
+      boardTasks: () => [],
+      otherTasks: () => ({ running: [], queued: [] }),
+      isBoardClosing: () => false,
+      currentCloseLock: () => activeLock,
+      acquireCloseLock: (_h, label) => {
+        if (activeLock) return { ok: false, holder: activeLock };
+        activeLock = label;
+        return {
+          ok: true,
+          release() {
+            if (activeLock === label) {
+              activeLock = null;
+              for (const w of lockWaiters.splice(0)) w();
+            }
+          },
+        };
+      },
+      queueCatchUp: (_h, text, opts) => {
+        catchUpCalls.push({ text, opts });
+        const replyObj = nextReply;
+        Promise.resolve().then(() => opts.onDone?.(replyObj));
+        return undefined;
+      },
+      notify: (c, text, error) => h.notes.push({ ctx: c, text, error }),
+      workNote: (c, text, error) => h.notes.push({ ctx: c, text, error }),
+      clearWorkReady: () => {},
+      announceMergedIfFinished: () => {},
+      clearLaneHold: () => {},
+      setWorkerDirPath: () => {},
+      beginRefresh: () => ({ isCurrent: () => true, handles: () => [parentCtx] }),
+      broadcastWorkerInfo: () => {},
+      applyWorkerInfoUpdates: () => {},
+    },
+  });
+
+  // Give parent its own unmerged commit on worker/<parentName>.
+  const parentPlace = await workerPlace(root, parentName);
+  await ensureWorktree(parentPlace);
+  writeFileSync(join(parentPlace.path, 'parent-work.txt'), 'parent\n');
+  git(parentPlace.path, 'add', 'parent-work.txt');
+  git(parentPlace.path, 'commit', '-q', '-m', `[${parentName}] parent work`);
+
+  // Child 1: Merge (keeps child open).
+  await h.boards.startQueueBoard(parentCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child Merge', from: `discussions/${parentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${child1}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  const c1Place = await workerPlace(root, child1);
+  await ensureWorktree(c1Place);
+  writeFileSync(join(c1Place.path, 'child1.txt'), 'c1\n');
+  git(c1Place.path, 'add', 'child1.txt');
+  git(c1Place.path, 'commit', '-q', '-m', `[${child1}] c1`);
+  const c1Head = git(c1Place.path, 'rev-parse', 'HEAD');
+  await lanesRef.recordTested(child1Ctx, c1Place, `Tested: ${c1Head} with main ${git(root, 'rev-parse', 'HEAD')}: tests passed`, child1, child1);
+
+  // Clean catch-up with passing tests.
+  nextReply = { error: null, stopped: false, reply: 'Merged main.\nTested: aaaa with main bbbb: tests passed' };
+  await lanesRef.mergeLane(child1Ctx, child1, null, { skipSnapshot: true });
+  await waitFor(() => (h.queuedLines.get(parentCtx)?.length ?? 0) >= 1);
+
+  assert.equal(catchUpCalls.length, 1);
+  assert.equal(catchUpCalls[0].opts.returnCatchUp, true, 'distinguished from auto-merge catch-up');
+  assert.ok(h.notes.some((n) => /Catching up .* because of the returned result/.test(n.text)));
+  assert.equal(parentCtx.autoDev.status, 'paused', 'paused auto dev stays paused');
+  assert.deepEqual(h.queuedLines.get(parentCtx), [h.boards.BOARD_RETURN_ROUND]);
+
+  await h.boards.runBoardReturnRound(parentCtx);
+  assert.equal(rounds.length, 1);
+  assert.match(rounds[0].line, /Tested: aaaa with main bbbb: tests passed/);
+
+  // Child 2: Merge and Close (with failing tests + Failed: lines).
+  await h.boards.startQueueBoard(parentCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child MergeAndClose', from: `discussions/${parentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${child2}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  const c2Place = await workerPlace(root, child2);
+  await ensureWorktree(c2Place);
+  writeFileSync(join(c2Place.path, 'child2.txt'), 'c2\n');
+  git(c2Place.path, 'add', 'child2.txt');
+  git(c2Place.path, 'commit', '-q', '-m', `[${child2}] c2`);
+  const c2Head = git(c2Place.path, 'rev-parse', 'HEAD');
+  await lanesRef.recordTested(child2Ctx, c2Place, `Tested: ${c2Head} with main ${git(root, 'rev-parse', 'HEAD')}: tests passed`, child2, child2);
+
+  nextReply = { error: null, stopped: false, reply: 'Conflict in foo.mjs.\nFailed: test/foo.test.mjs\nTested: cccc with main dddd: tests failed' };
+  await lanesRef.closeAndMerge(child2Ctx, child2, null, { skipSnapshot: true, push: false });
+  await waitFor(() => (h.queuedLines.get(parentCtx)?.length ?? 0) >= 2);
+
+  assert.equal(catchUpCalls.length, 2);
+  await h.boards.runBoardReturnRound(parentCtx);
+  assert.equal(rounds.length, 2);
+  assert.match(rounds[1].line, /Conflict in foo\.mjs/);
+  assert.match(rounds[1].line, /Failed: test\/foo\.test\.mjs/);
+  assert.match(rounds[1].line, /tests failed/);
+});
+
+test('Step 3 (real Git): no catch-up needed, catch-up not possible (dirty worktree), and concluded/closed-without-merging skip catch-up', async (t) => {
+  const { root, git } = makeGitRoom(t);
+  const parentName = '2026-12-31-parent-cases';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+  const childNoCatchUp = '2026-12-31-child-no-cu';
+  const childNoCatchUpDir = makeBoardDir(root, `discussions/${childNoCatchUp}`);
+  const childDirty = '2026-12-31-child-dirty';
+  const childDirtyDir = makeBoardDir(root, `discussions/${childDirty}`);
+  const childConcluded = '2026-12-31-child-concluded';
+  const childConcludedDir = makeBoardDir(root, `discussions/${childConcluded}`);
+
+  let activeLock = null;
+  let lockWaiters = [];
+  const rounds = [];
+  const catchUpCalls = [];
+  let lanesRef = null;
+
+  const h = makeHarness(root, {
+    waitForCloseLock: async () => { while (activeLock) await new Promise((r) => lockWaiters.push(r)); },
+    inspectReturnCatchUp: (c, name) => lanesRef.inspectReturnCatchUp(c, name),
+    catchUpWithBranch: (c, name, opts) => lanesRef.catchUpWithBranch(c, name, opts),
+    runRoundFn: async (line, ctx, opts) => {
+      rounds.push({ line, speaker: opts.speaker });
+      ctx.state.transcript.push({ speaker: opts.speaker, text: line });
+      return { outcome: 'completed' };
+    },
+  });
+  const parentCtx = h.makeCtx({ dir: parentDir, name: parentName, title: 'Parent Cases' });
+  h.boards.captureRound(parentCtx);
+  const cNoCtx = h.makeCtx({ dir: childNoCatchUpDir, name: childNoCatchUp, title: 'Child No CU' });
+  const cDirtyCtx = h.makeCtx({ dir: childDirtyDir, name: childDirty, title: 'Child Dirty' });
+  h.makeCtx({ dir: childConcludedDir, name: childConcluded, title: 'Child Concluded' });
+
+  lanesRef = createLaneActions({
+    boards: h.boards.laneActionsBoards,
+    workshop: {
+      lanePlace: (_h, lane) => workerPlace(root, lane ?? null),
+      roomRoot: () => root,
+      leftovers: async () => false,
+      boardTasks: () => [],
+      otherTasks: () => ({ running: [], queued: [] }),
+      isBoardClosing: () => false,
+      currentCloseLock: () => activeLock,
+      acquireCloseLock: (_h, label) => {
+        if (activeLock) return { ok: false, holder: activeLock };
+        activeLock = label;
+        return { ok: true, release() { if (activeLock === label) { activeLock = null; for (const w of lockWaiters.splice(0)) w(); } } };
+      },
+      queueCatchUp: (_h, text, opts) => { catchUpCalls.push({ text, opts }); return undefined; },
+      notify: (c, text, error) => h.notes.push({ ctx: c, text, error }),
+      workNote: (c, text, error) => h.notes.push({ ctx: c, text, error }),
+      clearWorkReady: () => {},
+      announceMergedIfFinished: () => {},
+      clearLaneHold: () => {},
+      setWorkerDirPath: () => {},
+      beginRefresh: () => ({ isCurrent: () => true, handles: () => [parentCtx] }),
+      broadcastWorkerInfo: () => {},
+      applyWorkerInfoUpdates: () => {},
+    },
+  });
+
+  // 1. Parent has NO unmerged work -> merged child skips catch-up and starts Step 2 round directly.
+  await h.boards.startQueueBoard(parentCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child No CU', from: `discussions/${parentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${childNoCatchUp}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  const p1 = await workerPlace(root, childNoCatchUp);
+  await ensureWorktree(p1);
+  writeFileSync(join(p1.path, 'a.txt'), 'a\n');
+  git(p1.path, 'add', 'a.txt');
+  git(p1.path, 'commit', '-q', '-m', `[${childNoCatchUp}] a`);
+  await lanesRef.recordTested(cNoCtx, p1, `Tested: ${git(p1.path, 'rev-parse', 'HEAD')} with main ${git(root, 'rev-parse', 'HEAD')}: tests passed`, childNoCatchUp, childNoCatchUp);
+  await lanesRef.mergeLane(cNoCtx, childNoCatchUp, null, { skipSnapshot: true });
+  await waitFor(() => (h.queuedLines.get(parentCtx)?.length ?? 0) >= 1);
+  assert.equal(catchUpCalls.length, 0);
+  await h.boards.runBoardReturnRound(parentCtx);
+  assert.equal(rounds.length, 1);
+  assert.doesNotMatch(rounds[0].line, /could not run/);
+
+  // 2. Give parent unmerged work AND uncommitted edits (dirty worktree) -> catch-up needed but NOT possible!
+  const parentPlace = await workerPlace(root, parentName);
+  await ensureWorktree(parentPlace);
+  writeFileSync(join(parentPlace.path, 'p.txt'), 'p\n');
+  git(parentPlace.path, 'add', 'p.txt');
+  git(parentPlace.path, 'commit', '-q', '-m', `[${parentName}] p`);
+  writeFileSync(join(parentPlace.path, 'dirty.txt'), 'uncommitted\n');
+
+  await h.boards.startQueueBoard(parentCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child Dirty', from: `discussions/${parentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${childDirty}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  const p2 = await workerPlace(root, childDirty);
+  await ensureWorktree(p2);
+  writeFileSync(join(p2.path, 'b.txt'), 'b\n');
+  git(p2.path, 'add', 'b.txt');
+  git(p2.path, 'commit', '-q', '-m', `[${childDirty}] b`);
+  await lanesRef.recordTested(cDirtyCtx, p2, `Tested: ${git(p2.path, 'rev-parse', 'HEAD')} with main ${git(root, 'rev-parse', 'HEAD')}: tests passed`, childDirty, childDirty);
+  await lanesRef.mergeLane(cDirtyCtx, childDirty, null, { skipSnapshot: true });
+  await waitFor(() => (h.queuedLines.get(parentCtx)?.length ?? 0) >= 2);
+  assert.equal(catchUpCalls.length, 0);
+  await h.boards.runBoardReturnRound(parentCtx);
+  assert.equal(rounds.length, 2);
+  assert.match(rounds[1].line, /Automatic catch-up with `main` could not run: .*uncommitted edits/);
+
+  // 3. Concluded child (not merged) never triggers catch-up even though parent has unmerged work.
+  await h.boards.startQueueBoard(parentCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child Concluded', from: `discussions/${parentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${childConcluded}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await h.boards.closeNamedBoard(parentCtx, childConcluded);
+  assert.equal(catchUpCalls.length, 0);
+  await h.boards.runBoardReturnRound(parentCtx);
+  assert.equal(rounds.length, 3);
+  assert.doesNotMatch(rounds[2].line, /Automatic catch-up/);
+});
+
+test('Step 3: two results share catch-up, busy when catch-up ends, agents talked meanwhile, User stopped, Restart during catch-up, and quota guards', async (t) => {
+  const { root } = makeGitRoom(t);
+  const parentName = '2026-12-31-parent-s3';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+
+  let quotaOk = true;
+  let quotaCalls = [];
+  let pendingOnDone = null;
+  let rounds = [];
+  let catchUpStarts = 0;
+
+  const h = makeHarness(root, {
+    checkReturnQuota: async (_c, providers) => {
+      quotaCalls.push(providers);
+      return quotaOk ? { ok: true } : { ok: false, reason: 'quota below 20% floor' };
+    },
+    inspectReturnCatchUp: async () => ({ needsCatchUp: true, canCatchUp: true, reason: null, branch: `worker/${parentName}`, targetBranch: 'main' }),
+    catchUpWithBranch: async (_c, _name, opts) => {
+      catchUpStarts++;
+      pendingOnDone = opts.onDone;
+    },
+    runRoundFn: async (line, ctx, opts) => {
+      rounds.push({ line, speaker: opts.speaker });
+      ctx.state.transcript.push({ speaker: opts.speaker, text: line });
+      return { outcome: 'completed' };
+    },
+  });
+  const parentCtx = h.makeCtx({ dir: parentDir, name: parentName, title: 'Parent S3' });
+  h.boards.captureRound(parentCtx);
+
+  async function mergeChild(name, title) {
+    const dir = makeBoardDir(root, `discussions/${name}`);
+    h.makeCtx({ dir, name, title });
+    await h.boards.startQueueBoard(parentCtx, {
+      queuedBoard: { kind: 'sprint', title, from: `discussions/${parentName}`, body: 'go' },
+      pendingBoardRef: `discussions/${name}`,
+      scheduled: false,
+      sendBack: true,
+      sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+    });
+    h.boards.laneActionsBoards.onBoardMerged(parentCtx, name, { commit: '1234567', targetBranch: 'main' });
+  }
+
+  // 1. Quota below floor before catch-up -> starts neither catch-up nor round (checks worker + agents).
+  quotaOk = false;
+  await mergeChild('2026-12-31-q-pre', 'Q Pre');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(catchUpStarts, 0);
+  assert.equal(rounds.length, 0);
+  assert.ok(quotaCalls.at(-1).includes('claude') && quotaCalls.at(-1).includes('codex'));
+  assert.ok(h.notes.some((n) => n.error && /Didn't catch up or start a round/.test(n.text)));
+
+  // 2. Two results arriving together share ONE catch-up and ONE round; if agents talked meanwhile and parent is idle again, round STILL starts!
+  quotaOk = true;
+  await mergeChild('2026-12-31-two-a', 'Two A');
+  await mergeChild('2026-12-31-two-b', 'Two B');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(catchUpStarts, 1, 'two results share one catch-up');
+  // Simulate agents talking while catch-up is in flight, then parent is idle again.
+  parentCtx.state.transcript.push({ speaker: 'User', text: 'Side question' });
+  parentCtx.state.transcript.push({ speaker: 'Claude', text: 'Side answer' });
+  pendingOnDone({ error: null, stopped: false, reply: 'Catch-up OK\nTested: 111 with main 222: tests passed' });
+  await h.boards.runBoardReturnRound(parentCtx);
+  assert.equal(rounds.length, 1, 'round still starts because catch-up report is new');
+  assert.match(rounds[0].line, /Catch-up OK/);
+
+  // 3. Parent busy when catch-up ends -> report queued to chat without starting a round!
+  await mergeChild('2026-12-31-busy-end', 'Busy End');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(catchUpStarts, 2);
+  parentCtx.busy = true;
+  pendingOnDone({ error: null, stopped: false, reply: 'Busy catch-up report' });
+  assert.equal(h.queuedLines.get(parentCtx).at(-1), h.boards.BOARD_RETURN_DELIVER);
+  parentCtx.busy = false;
+  h.boards.deliverQueuedReturn(parentCtx);
+  assert.equal(rounds.length, 1, 'no round started when parent was busy');
+  assert.ok(parentCtx.state.transcript.some((m) => /Busy catch-up report/.test(m.text)));
+
+  // 4. Task stopped by the User -> shows stopped message and starts NO round.
+  await mergeChild('2026-12-31-stopped', 'Stopped Child');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(catchUpStarts, 3);
+  pendingOnDone({ error: 'stopped', stopped: true, reply: 'Left worktree clean.' });
+  assert.equal(rounds.length, 1);
+  assert.ok(parentCtx.state.transcript.some((m) => /stopped by the User/.test(m.text)));
+
+  // 5. Quota below floor before the round (after catch-up succeeded) -> shows report in chat, starts NO round, says why.
+  await mergeChild('2026-12-31-q-round', 'Q Round');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(catchUpStarts, 4);
+  quotaOk = false;
+  pendingOnDone({ error: null, stopped: false, reply: 'Quota-blocked round report' });
+  assert.equal(await h.boards.runBoardReturnRound(parentCtx), false);
+  assert.equal(rounds.length, 1);
+  assert.ok(parentCtx.state.transcript.some((m) => /Quota-blocked round report/.test(m.text)));
+  assert.ok(h.notes.some((n) => n.error && /Didn't start a round/.test(n.text)));
+
+  // 6. Restart during catch-up -> catchUpStartedAt is already persisted, Resume neither resends catch-up nor starts a round.
+  quotaOk = true;
+  await mergeChild('2026-12-31-restart-cu', 'Restart CU');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(catchUpStarts, 5);
+  const rec = h.boards.readBoardReturns(root).find((r) => r.child.name === '2026-12-31-restart-cu');
+  assert.ok(rec.catchUpStartedAt, 'catchUpStartedAt saved before catch-up started');
+  const hAfter = makeHarness(root, {
+    catchUpWithBranch: async () => { catchUpStarts++; },
+    runRoundFn: async () => { rounds.push({ line: 'unexpected' }); },
+  });
+  const resumed = hAfter.makeCtx({});
+  await hAfter.boards.resumeBoard(resumed, parentName);
+  assert.equal(catchUpStarts, 5, 'Restart does not resend catch-up');
+  assert.equal(rounds.length, 1, 'Restart does not start a round');
 });

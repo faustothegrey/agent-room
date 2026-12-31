@@ -50,6 +50,7 @@ export function createBoards({
   broadcastSchedule, persistFollowUpGrant = null, pageOf, modelLabel, currentSettings, saveClosed,
   formatTrail = null, postWorkbenchMessage = null,
   hasPendingInput = null, checkReturnQuota = null, checkReturnLapQuota = null,
+  waitForCloseLock = null, inspectReturnCatchUp = null, catchUpWithBranch = null,
 }) {
 // This folder's Boards state (see newBoardsRoom): the context's own, a sibling's, or a new one.
 function boardsRoomOf(ctx) {
@@ -2104,6 +2105,9 @@ const {
   checkReturnQuota,
   checkReturnLapQuota,
   returnRoundPrompt: defaultInstructions.BOARD_RETURN_ROUND_PROMPT,
+  waitForCloseLock,
+  inspectReturnCatchUp,
+  catchUpWithBranch,
 });
 
 const { cancelClose, closeNamedBoard } = createBoardClose({

@@ -768,7 +768,7 @@ export function BoardQueue({
               <span>Send result back to {startTarget.queuedBoard.source.title}</span>
             </label>
             {startTarget.queuedBoard.source.kind !== 'workbench' && (
-              <p className="settings-hint">Starts one round there if that board is open, idle and above the quota floor.</p>
+              <p className="settings-hint">Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.</p>
             )}
           </>
         )}

@@ -251,7 +251,7 @@ async function pumpLane(shop, lane) {
       } else if (workerOutcome === 'failed') {
         if (combinedFailurePause) {
           emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused', taskBoard);
-        } else if (t.catchUp && boards.showsBoard(t.origin, t.owner) && t.origin.autoDev?.status === 'running' && t.origin.autoDev?.autoMerge) {
+        } else if (t.catchUp && !t.returnCatchUp && boards.showsBoard(t.origin, t.owner) && t.origin.autoDev?.status === 'running' && t.origin.autoDev?.autoMerge) {
           t.origin.autoDev.autoMerge.announcedFailurePause = true;
           emitCheckpoint?.(t.origin, 'worker-failed-auto-dev-paused', taskBoard);
         } else {
@@ -864,7 +864,7 @@ async function retryWork(ctx, id, settings = null) {
     if (settings) await saveSettings(ctx, { ...settings, scope: 'work' });
     if (ctx.retryFailure !== failure || ctx.stopped) throw new Error('This failure is no longer available for retry.');
     if (failure.run && ctx.autoDev === failure.run) failure.run.waiting = true;
-    const err = queueWork(ctx, failure.text, failure.run, failure.rollback, failure, { catchUp: !!failure.catchUp, strict: true });
+    const err = queueWork(ctx, failure.text, failure.run, failure.rollback, failure, { catchUp: !!failure.catchUp, returnCatchUp: !!failure.returnCatchUp, strict: true });
     if (typeof err === 'string') throw new Error(err);
   } catch (err) {
     if (failure.run && ctx.autoDev === failure.run) failure.run.waiting = false;
@@ -913,7 +913,7 @@ async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onD
   }
 }
 // `rollback`: a rollback request's token from Boards (`{ name, id }`), never its record.
-function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, onDone = null, strict = false } = {}) {
+function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, returnCatchUp = false, onDone = null, strict = false } = {}) {
   const f = boards.boardFacts(ctx);
   if (!f.hasWorker) {
     if (f.kind === 'brainstorm') {
@@ -953,11 +953,11 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   shop.sent = (shop.sent ?? 0) + 1; // the order sent, across lanes: one worker session's tasks keep it
   const task = {
     origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry,
-    catchUp: !!catchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent,
+    catchUp: !!catchUp, returnCatchUp: !!returnCatchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent,
     worker: ctx.worker, owner: f.owner, label: f.label,
     board: { name: f.folder ?? f.name ?? null, title: f.title ?? null, lang: f.lang ?? 'en' },
   };
-  if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped, tested: task.tested ?? null }));
+  if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped, tested: task.tested ?? null, reply: task.reply ?? null }));
   const tasks = laneState(shop, workName).tasks;
   if (retry) { const i = tasks.findIndex((t) => t.sent > retry.sent); tasks.splice(i < 0 ? tasks.length : i, 0, task); }
   else tasks.push(task);
@@ -1185,6 +1185,10 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const r = { task: text, at: startedRecord?.at ?? new Date(t0).toISOString(), before, lane: t.lane ?? null };
       entry.text = await boards.leftBehind(ctx, label, r, { stopped: true, preparing: !t.turnStarted, place: lane?.path ? lane : null });
     }
+    if (t) {
+      t.reply = entry.text;
+      if (stopped) t.stopped = true;
+    }
     if (entry.error) {
       if (t) t.error = entry.text;
       const meta = [`${Math.round((Date.now() - t0) / 1000)}s`].filter(Boolean).join(' · ');
@@ -1192,7 +1196,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       out(ctx, red(`\n✗ ${worker.name} (worker) failed: ${entry.text}\n`));
       if (!stopped && !ctx.stopped && record && isCurrentOwner()) {
         const id = randomBytes(6).toString('hex');
-        ctx.retryFailure = { id, available: true, text: t.retry?.text ?? text, error: entry.text, after: lane?.path ? await git(lane.path, 'rev-parse', 'HEAD').catch(() => null) : null, sent: t.retry?.sent ?? t.sent, cycle, run, rollback, catchUp: !!t?.catchUp };
+        ctx.retryFailure = { id, available: true, text: t.retry?.text ?? text, error: entry.text, after: lane?.path ? await git(lane.path, 'rev-parse', 'HEAD').catch(() => null) : null, sent: t.retry?.sent ?? t.sent, cycle, run, rollback, catchUp: !!t?.catchUp, returnCatchUp: !!t?.returnCatchUp };
         entry.retryId = id;
       }
       show(entry, meta);
@@ -1331,6 +1335,12 @@ const laneActionsWorkshop = {
   },
   leftovers: (ctx, place) => leftovers(ctx, place),
   currentCloseLock: (ctx) => shopOf(ctx).merging ?? null,
+  async waitForCloseLock(ctx) {
+    const shop = shopOf(ctx);
+    while (shop.merging) {
+      await new Promise((resolve) => (shop.closeLockWaiters ??= []).push(resolve));
+    }
+  },
   acquireCloseLock(ctx, label) {
     const shop = shopOf(ctx);
     if (shop.merging) return { ok: false, holder: shop.merging };
@@ -1338,7 +1348,11 @@ const laneActionsWorkshop = {
     return {
       ok: true,
       release() {
-        if (shop.merging === label) shop.merging = null;
+        if (shop.merging === label) {
+          shop.merging = null;
+          const waiters = shop.closeLockWaiters?.splice(0) ?? [];
+          for (const wake of waiters) wake();
+        }
       },
     };
   },
