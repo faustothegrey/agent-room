@@ -516,6 +516,7 @@ it('opens Schedule start… with full preview and default now date/time, saves t
       researchKind: { deep: true, theoretical: false },
       from: 'discussions/2026-12-12-alpha',
       body: 'Second exact prompt',
+      sendBack: false,
     },
   });
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Schedule start for Second research' })).toBeNull());
@@ -580,4 +581,137 @@ it('shows Allow one scheduled follow-up in Actions ▾ and header indicator on d
     expect(within(wbActions).queryByRole('checkbox', { name: /Allow one scheduled follow-up/i })).toBeNull();
   }
   expect(document.getElementById('disc-followup')).toBeNull();
+});
+
+it('supports send-back checkbox in Add/Edit and Start dialog, notes scheduled starts do not send back, and shows/cancels waiting returns in header', async () => {
+  const cancelPosts: Record<string, unknown>[] = [];
+  const schedulePosts: Record<string, unknown>[] = [];
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'ret.md',
+      kind: 'sprint',
+      title: 'Return sprint',
+      from: 'discussions/2026-12-12-alpha',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-12-alpha',
+        ref: 'discussions/2026-12-12-alpha',
+        title: 'Alpha',
+        kind: 'sprint',
+        url: '/r/alpha/__room',
+        peekRef: '2026-12-12-alpha',
+      },
+      sendBack: true,
+      body: 'Do child work',
+    }),
+  ];
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '__cancelreturn' && init?.method === 'POST') {
+      cancelPosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+      return { ok: true, status: 204, json: async () => ({}), text: async () => '' } as Response;
+    }
+    if (url === '__schedule' && init?.method === 'POST') {
+      schedulePosts.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({ tasks: [], queued: [] }), text: async () => '' } as Response;
+    }
+    return baseFetch(url, init);
+  });
+
+  setup({
+    waitingReturns: [
+      { id: 'r1', childRef: 'discussions/2026-12-31-child-a', childTitle: 'Child A', childKind: 'sprint', url: '/r/child-a/__room', peekRef: '2026-12-31-child-a' },
+      { id: 'r2', childRef: 'discussions/2026-12-31-child-b', childTitle: 'Child B', childKind: 'research', url: null, peekRef: '2026-12-31-child-b' },
+    ],
+  });
+  const user = userEvent.setup();
+
+  // Header shows both waiting children and Cancel posts __cancelreturn.
+  const waitingContainer = document.getElementById('disc-waiting-returns')!;
+  expect(waitingContainer).toBeTruthy();
+  expect(within(waitingContainer).getByRole('link', { name: 'Waiting for Child A' }).getAttribute('href')).toBe('/r/child-a/__room');
+  expect(within(waitingContainer).getByRole('button', { name: 'Waiting for Child B' })).toBeTruthy();
+  await user.click(within(waitingContainer).getByRole('button', { name: 'Cancel waiting for Child A' }));
+  await waitFor(() => expect(cancelPosts).toEqual([{ id: 'r1' }]));
+
+  // Schedule dialog shows "Sends its result back to Alpha." + hint, and includes sendBack: true in approved snapshot.
+  await user.click(await screen.findByLabelText('Queue actions for Return sprint'));
+  await user.click(screen.getByRole('button', { name: 'Schedule start…' }));
+  const schedDialog = screen.getByRole('dialog', { name: 'Schedule start for Return sprint' });
+  expect(schedDialog.textContent).toContain('Sends its result back to Alpha.');
+  expect(schedDialog.textContent).toContain('Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.');
+  await user.click(within(schedDialog).getByRole('button', { name: 'Schedule start' }));
+  await waitFor(() => expect(schedulePosts.length).toBe(1));
+  expect((schedulePosts[0].approved as Record<string, unknown>).sendBack).toBe(true);
+
+  // Start dialog pre-ticks "Send result back to Alpha" and sends User's choice (unticking overrides).
+  await user.click(screen.getByLabelText('Queue actions for Return sprint'));
+  await user.click(screen.getByRole('button', { name: 'Start' }));
+  const startDialog = screen.getByRole('dialog', { name: 'Start Return sprint' });
+  const startCheck = within(startDialog).getByRole('checkbox', { name: 'Send result back to Alpha' }) as HTMLInputElement;
+  expect(startCheck.checked).toBe(true);
+  expect(startDialog.textContent).toContain('Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.');
+  await user.click(startCheck);
+  expect(startCheck.checked).toBe(false);
+  await user.click(within(startDialog).getByRole('button', { name: 'Start and send' }));
+  await waitFor(() => expect(queuePosts.some((p) => p.action === 'start' && p.sendBack === false)).toBe(true));
+
+  // When the parent is a workbench, the "Starts one round..." hint is hidden.
+  cleanup();
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'wb-parent.md',
+      kind: 'sprint',
+      title: 'Child of WB',
+      from: 'discussions/2026-12-12-wb',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-12-wb',
+        ref: 'discussions/2026-12-12-wb',
+        title: 'WB Parent',
+        kind: 'workbench',
+        url: '/r/wb/__room',
+        peekRef: '2026-12-12-wb',
+      },
+      sendBack: true,
+      body: 'Work for WB',
+    }),
+  ];
+  setup();
+  await user.click(await screen.findByLabelText('Queue actions for Child of WB'));
+  await user.click(screen.getByRole('button', { name: 'Start' }));
+  const wbStartDialog = screen.getByRole('dialog', { name: 'Start Child of WB' });
+  expect(within(wbStartDialog).getByRole('checkbox', { name: 'Send result back to WB Parent' })).toBeTruthy();
+  expect(wbStartDialog.textContent).not.toContain('Starts one round there');
+
+  // Retry Start pre-fills from pendingSendBack (overriding the queue file's sendBack).
+  cleanup();
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'retry-ticked.md',
+      kind: 'sprint',
+      title: 'Retry ticked',
+      from: 'discussions/2026-12-12-alpha',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-12-alpha',
+        ref: 'discussions/2026-12-12-alpha',
+        title: 'Alpha',
+        kind: 'sprint',
+        url: '/r/alpha/__room',
+        peekRef: '2026-12-12-alpha',
+      },
+      sendBack: false,
+      pendingBoard: 'discussions/2026-12-31-retry-ticked',
+      pendingStatus: 'created',
+      pendingSendBack: true,
+      body: 'Retry body',
+    }),
+  ];
+  setup();
+  await user.click(await screen.findByLabelText('Queue actions for Retry ticked'));
+  await user.click(screen.getByRole('button', { name: 'Start (retry)' }));
+  const retryDialog = screen.getByRole('dialog', { name: 'Start Retry ticked' });
+  const retryCheck = within(retryDialog).getByRole('checkbox', { name: 'Send result back to Alpha' }) as HTMLInputElement;
+  expect(retryCheck.checked).toBe(true);
 });

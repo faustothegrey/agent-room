@@ -18,7 +18,7 @@ flowchart LR
 
 ## Source files
 
-- `src/queue.mjs` — Markdown parsing, queue order and pending-launch state persistence, directory watching and confirmed board launch.
+- `src/queue.mjs` — Markdown parsing (including optional `send-back: true`), queue order and pending-launch state persistence, directory watching and confirmed board launch.
 
 ## What remains hard to draw
 

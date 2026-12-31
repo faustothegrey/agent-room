@@ -760,3 +760,54 @@ it('clicking a Scheduler tests-failed chip from another board opens a closed spr
     Element.prototype.scrollIntoView = origScrollIntoView;
   }
 });
+
+it('shows send-back status on Schedule appointment cards for resolved, missing, and unresolved sources', async () => {
+  const schedReply = {
+    quotaFloor: 20,
+    tasks: [],
+    queued: [
+      {
+        id: 'resolved.md',
+        title: 'Resolved parent',
+        startAt: '2026-12-31T10:00:00Z',
+        approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-31-alpha', body: 'Do work', sendBack: true },
+        source: { status: 'available', from: 'discussions/2026-12-31-alpha', ref: 'discussions/2026-12-31-alpha', title: 'Alpha', kind: 'sprint', url: null, peekRef: '2026-12-31-alpha' },
+        state: 'scheduled',
+        reason: null,
+        running: false,
+        lastRun: null,
+      },
+      {
+        id: 'missing.md',
+        title: 'Missing from',
+        startAt: '2026-12-31T11:00:00Z',
+        approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: '', body: 'Do work', sendBack: true },
+        state: 'scheduled',
+        reason: null,
+        running: false,
+        lastRun: null,
+      },
+      {
+        id: 'unresolved.md',
+        title: 'Unresolved from',
+        startAt: '2026-12-31T12:00:00Z',
+        approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: 'discussions/2026-12-31-gone', body: 'Do work', sendBack: true },
+        source: { status: 'unavailable', from: 'discussions/2026-12-31-gone' },
+        state: 'scheduled',
+        reason: null,
+        running: false,
+        lastRun: null,
+      },
+    ],
+  };
+  answer = (url) => (url === '__schedule' ? ok(schedReply) : ok([]));
+  const user = userEvent.setup();
+  render(<App version="one" refresh={() => {}} />);
+  reset();
+  await user.click(screen.getByRole('button', { name: '⏰ Schedule' }));
+  expect(await within(panel()).findByText('Scheduled queued boards (3)')).toBeTruthy();
+  const cards = [...panel().querySelectorAll('.sched-queued-card')] as HTMLElement[];
+  expect(cards[0].textContent).toContain('Sends its result back to Alpha. Starts one round there if that board is open, idle and above the quota floor. If it has unmerged work, its worker first catches up and reruns the tests.');
+  expect(cards[1].textContent).toContain('No source board is set, so no result will be sent back.');
+  expect(cards[2].textContent).toContain('sending the result back depends on resolving it at launch.');
+});

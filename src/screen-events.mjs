@@ -171,6 +171,7 @@ function roomView(room) {
     analysis: room.analysis,
     continuedFrom: room.continuedFrom ?? null,
     trail: room.trail ?? null,
+    waitingReturns: room.waitingReturns ?? [],
     workbenches: room.workbenches,
     researches: room.researches,
     analyses: room.analyses,

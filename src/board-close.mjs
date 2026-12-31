@@ -40,6 +40,8 @@ export function createBoardClose({
   currentSettings,
   saveClosed,
   invalidateTrails = null,
+  onBoardClosed = null,
+  onCloseAborted = null,
 }) {
   const closedBoards = (ctx) => checkpointsStore.closedBoards(ctx.cwd);
   const setClosed = (ctx, name, closed, snapshot = null) => checkpointsStore.setClosed(ctx.cwd, name, closed, snapshot);
@@ -73,14 +75,14 @@ export function createBoardClose({
     return shadow;
   }
 
-  async function pendingWorkLine(ctx, name) {
-    const pending = await workerFacts.pendingWork(ctx, name);
-    if (!pending || (!pending.ahead && !pending.dirty)) return null;
+  async function pendingWorkLine(ctx, name, pending = null) {
+    const info = pending ?? await workerFacts.pendingWork(ctx, name);
+    if (!info || (!info.ahead && !info.dirty)) return null;
     const where = ctx.node || hostname();
-    return `Worker work pending on ${where}: \`${pending.branch}\`, ${plural(pending.ahead, 'commit')} not in main, uncommitted edits: ${pending.dirty ? 'yes' : 'no'}, worktree \`${pending.path}\`.`;
+    return `Worker work pending on ${where}: \`${info.branch}\`, ${plural(info.ahead, 'commit')} not in main, uncommitted edits: ${info.dirty ? 'yes' : 'no'}, worktree \`${info.path}\`.`;
   }
 
-  async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, skipPush = false } = {}) {
+  async function closeNamedBoard(ctx, name, { extraLine = null, rethrow = false, skipPush = false, discarded = false } = {}) {
     const d = boardRef(join(ctx.cwd, 'discussions'), name);
     if (!d) { const msg = `No board "${name}".`; note(ctx, `✗ ${msg}`, true); if (rethrow) throw new Error(msg); return false; }
     const closing = closingOf(ctx);
@@ -96,6 +98,7 @@ export function createBoardClose({
     const c = { waiting: true, cancelled: false, wake: null };
     closing.set(d.name, c);
     showHeader(ctx);
+    let closedOk = false;
     try {
       checkBlocked();
       let finished = !boardsWorkshop.hasOwnerTask(ctx, d.name);
@@ -134,7 +137,15 @@ export function createBoardClose({
         note(ctx, `✗ ${msg}`, true);
         return msg;
       });
-      const pendingLine = (workbench || extraLine || cleanupLine) ? null : await pendingWorkLine(target, d.name).catch(() => null);
+      const pendingWorkInfo = (discarded || extraLine || cleanupLine)
+        ? null
+        : await workerFacts.pendingWork(target, d.name).catch(() => null);
+      const hasPendingWork = !!(pendingWorkInfo && (pendingWorkInfo.ahead || pendingWorkInfo.dirty));
+      const pendingLine = (workbench || !hasPendingWork) ? null : await pendingWorkLine(target, d.name, pendingWorkInfo).catch(() => null);
+      const closedDir = target.board.dir;
+      const closedTitle = target.board.title;
+      const closedKind = workbench ? 'workbench' : isResearchDir(closedDir) ? 'research' : isAnalysisDir(closedDir) ? 'analysis' : 'sprint';
+      const closedRef = d.section ? `discussions/${d.section}/${d.name}` : `discussions/${d.name}`;
       const pushRes = (skipPush || !pushMergedOnClose) ? null : await pushMergedOnClose(target, d.name).catch((err) => {
         const msg = `Room branch still needs pushing: ${err.message}.`;
         note(ctx, `✗ ${msg}`, true);
@@ -212,6 +223,14 @@ export function createBoardClose({
       note(ctx, workbench ? `Closed workbench ${d.name}.${(extraLine ?? cleanupLine) ? ` ${extraLine ?? cleanupLine}` : ''}` : `Closed ${d.name}. Closing statement written by ${writer}.`);
       if (snapshot) saveClosed(ctx, target, snapshot);
       invalidateTrails?.(ctx);
+      if (onBoardClosed) {
+        try {
+          onBoardClosed(ctx, { dir: closedDir, ref: closedRef, title: closedTitle, kind: closedKind, discarded, hasPendingWork });
+        } catch (err) {
+          note(ctx, `✗ Closed ${d.name}, but could not send the result back (${err.message || err}).`, true);
+        }
+      }
+      closedOk = true;
       return true;
     } catch (err) {
       note(ctx, `✗ Could not close ${d.name}: ${err.message}`, true);
@@ -219,6 +238,9 @@ export function createBoardClose({
       return false;
     } finally {
       closing.delete(d.name);
+      if (!closedOk && opened && !opened.stopped && isBoard(opened, d.name)) {
+        try { onCloseAborted?.(opened); } catch {}
+      }
       showHeader(ctx);
     }
   }

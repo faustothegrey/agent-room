@@ -1035,7 +1035,7 @@ async function closeAndDiscard(ctx, name, snapshot) {
       ? `Worker work discarded: ${plural(preview.commits.length, 'commit')} kept at \`${savedRef}\`.`
       : 'Worker work discarded: nothing committed.';
     try {
-      await boards.closeBoard(ctx, d.name, { extraLine: discardLine, rethrow: true });
+      await boards.closeBoard(ctx, d.name, { extraLine: discardLine, rethrow: true, discarded: true });
     } catch (err) {
       failReport('close sprint', err, ['sprint not closed']);
     }
@@ -1204,7 +1204,7 @@ async function closeMergePreview(ctx, name) {
   return { ok: true, preview: info.preview };
 }
 
-async function catchUpWithBranch(ctx, name, { onDone = null } = {}) {
+async function catchUpWithBranch(ctx, name, { onDone = null, returnCatchUp = false } = {}) {
   const d = boards.resolveSprint(ctx, name);
   if (!d) throw new Error(`No sprint "${name}".`);
   const opened = boards.openBoardHandle(ctx, d.name);
@@ -1219,7 +1219,7 @@ async function catchUpWithBranch(ctx, name, { onDone = null } = {}) {
   }
   const target = state.targetBranch;
   const text = `Catch up with ${target}: merge ${target} into ${place.branch} with a normal merge (git merge ${target}). Label any merge commit "[${d.name}] catch up with ${target}". If it clashes, only if every conflict is purely additive (both sides only added independent lines or blocks with no overlapping edits or deletions), resolve it by keeping both additions, stage and commit the merge with the same label, and note what you resolved; for any other conflict, do not force it: leave the state intact and report the conflict. After a successful merge, run the project's tests (npm test, if it has them), report their real output, and end your reply with the line "Tested: <full commit ID of ${place.branch}> with ${target} <full commit ID of ${target}>: tests passed" (or "tests failed"). If tests failed, list each failing test (with its file or suite name when known) or suite-level error on its own line starting \`Failed: \`, just before the Tested: line; keep any explanation in the reply above. Run those verification tests with AGENT_ROOM_TEST_READONLY=1 (for example AGENT_ROOM_TEST_READONLY=1 npm test) so test runners that honor it leave tracked files untouched; if the test run still edits tracked files, do not commit or discard them — report them. Never merge into ${target} or push.`;
-  const err = workshop.queueCatchUp(opened, text, { ...(onDone ? { onDone } : {}), strict: true });
+  const err = workshop.queueCatchUp(opened, text, { ...(onDone ? { onDone } : {}), ...(returnCatchUp ? { returnCatchUp: true } : {}), strict: true });
   if (typeof err === 'string') throw new Error(err);
   return { ok: true, targetBranch: target };
 }
@@ -1313,6 +1313,12 @@ async function runMergeIntoRoom(ctx, name, snapshot, { actionLabel, _beforeMerge
         ...(recordError && { recordError }),
         ...(pushRes && { pushed: pushRes.ok, pushTarget: pushRes.target, pushError: pushRes.reason }),
       };
+    }
+
+    try {
+      await boards.onBoardMerged?.(ctx, d.name, { commit: mergeCommit, commitFull: mergeCommitFull, targetBranch });
+    } catch (err) {
+      workshop.notify(ctx, `✗ Merged ${d.name} into ${targetBranch} as ${mergeCommit}, but could not send the result back (${err.message || err}).`, true);
     }
 
     return await afterMerge({ d, place, state, targetBranch, mergeCommit, mergeCommitFull, restart, recordError, wasFinished });
@@ -1664,6 +1670,29 @@ const workerFacts = {
   },
 };
 
-return { discardPreview, closeAndDiscard, mergeReadiness, mergeLanePreview, closeMergePreview, catchUpWithBranch,
+async function inspectReturnCatchUp(ctx, name) {
+  const d = boards.resolveSprint(ctx, name);
+  if (!d) return { needsCatchUp: false, canCatchUp: false, reason: null, branch: null, targetBranch: null };
+  const opened = boards.openBoardHandle(ctx, d.name);
+  if (!opened) return { needsCatchUp: false, canCatchUp: false, reason: null, branch: null, targetBranch: null };
+  const place = await placeFor(opened, d.name);
+  if (place.disabled) return { needsCatchUp: false, canCatchUp: false, reason: null, branch: null, targetBranch: null };
+  const state = await mergeReadiness(opened, place);
+  if (!state.show || !(state.behind > 0)) {
+    return { needsCatchUp: false, canCatchUp: false, reason: null, branch: place.branch, targetBranch: state.targetBranch ?? null };
+  }
+  if (state.catchUp) {
+    return { needsCatchUp: true, canCatchUp: true, reason: null, branch: place.branch, targetBranch: state.targetBranch };
+  }
+  return {
+    needsCatchUp: true,
+    canCatchUp: false,
+    reason: state.disabledReason || `Cannot catch up ${d.name} right now.`,
+    branch: place.branch,
+    targetBranch: state.targetBranch ?? null,
+  };
+}
+
+return { discardPreview, closeAndDiscard, mergeReadiness, mergeLanePreview, closeMergePreview, catchUpWithBranch, inspectReturnCatchUp,
   mergeLane, closeAndMerge, refreshWorker, laneOf, cleanupMergedOnClose, pushMergedOnClose, worktreeFingerprint, recordTested, workerFacts };
 }

@@ -198,6 +198,8 @@ Inspect the current worktree and Git state first, including uncommitted edits an
 
 // ── Title generation (Claude CLI default, first message) ──────────────────────────────────
 
+export const BOARD_RETURN_ROUND_PROMPT = 'The result above comes from a board this one was waiting for. Say what it means for this board\'s work and what should happen next.';
+
 export function titlePrompt(message) {
   return fill(TITLE_PROMPT, { message });
 }
@@ -226,6 +228,7 @@ export const instructionSets = [
       { id: 'summary-draft', intent: 'Asks one agent to draft the summary.', when: 'during /summary (the drafter)', content: SUMMARY_DRAFT },
       { id: 'summary-review', intent: 'Asks each other agent to accept (PASS) or revise the current summary.', when: 'during /summary (the reviewers)', content: SUMMARY_REVIEW },
       { id: 'summary-schedule-follow-up', intent: 'Tells discussion agents they may add a Schedule: line when the User has allowed one scheduled follow-up for the board.', when: 'during /summary when Allow one scheduled follow-up is on', content: SUMMARY_SCHEDULE_FOLLOW_UP },
+      { id: 'board-return-round', intent: 'Opens one automatic discussion round when a waited-on child board returns a result to an open, idle parent.', when: 'once, when a child result arrives at an open, idle parent', content: BOARD_RETURN_ROUND_PROMPT },
     ],
   },
   {
