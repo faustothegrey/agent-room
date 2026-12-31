@@ -225,6 +225,7 @@ export interface QueuedBoard {
   body: string;
   pendingBoard: string | null;
   pendingStatus: QueuePendingStatus | null;
+  pendingSendBack?: boolean | null;
   starting: boolean;
   schedule?: ScheduledQueuedBoard | null;
 }

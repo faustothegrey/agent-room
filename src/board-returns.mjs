@@ -22,6 +22,8 @@ export function createBoardReturns({
   writeCheckpoint,
   checkpointSummary,
   closedBoards,
+  isClosing = () => false,
+  saveable = () => false,
   siblings,
   keyOf,
   ownerOf,
@@ -211,7 +213,26 @@ export function createBoardReturns({
     return true;
   }
 
+  function notifyClosedParent(ctx, record, parentResolved) {
+    if (record.notifiedClosedAt) return;
+    const parentTitle = boardTitleFor(ctx, parentResolved, record.parent.title);
+    const notice = `Result from ${record.result.childTitle} arrived for closed board ${parentTitle}. Resume ${parentTitle} to see it.`;
+    const openContexts = siblings(ctx).filter((c) => !c.stopped);
+    if (openContexts.length) {
+      for (const c of openContexts) note(c, notice);
+    } else {
+      note(ctx, notice);
+    }
+    const records = readRecords(ctx.cwd);
+    const stored = records.find((r) => r.id === record.id);
+    if (stored && stored.status === 'pending-delivery') {
+      stored.notifiedClosedAt = new Date().toISOString();
+      writeRecords(ctx.cwd, records);
+    }
+  }
+
   function deliverToOpenParent(openParent, record) {
+    if (openParent.shownReturns?.has(record.id)) return false;
     const text = formatReturnMessage(record.result);
     const message = { speaker: 'agent-room', text };
 
@@ -222,17 +243,24 @@ export function createBoardReturns({
         ? postWorkbenchMessage(openParent, { message, origin: label, owner })
         : null;
       log(openParent, `**${message.speaker}**\n\n${message.text}\n\n`);
-      if (openParent.lastRound && openParent.logPath && openParent.agentSpecs && openParent.workerSpec) {
+      (openParent.shownReturns ??= new Set()).add(record.id);
+      let savedInCheckpoint = false;
+      if (openParent.lastRound && saveable(openParent)) {
         saveCheckpoint(openParent, { rethrow: true });
+        savedInCheckpoint = !openParent.checkpointError;
       } else if (view && openParent.board) {
         const cpKey = keyOf(openParent);
         const cp = readCheckpoint(openParent, cpKey);
         if (cp && !cp.invalid) {
           const kept = Array.isArray(cp.worker) ? cp.worker : [];
           writeCheckpoint(openParent, cpKey, { ...cp, worker: [...kept, view] });
+          savedInCheckpoint = true;
         }
       }
-      markDelivered(openParent.cwd, record.id);
+      if (savedInCheckpoint) {
+        markDelivered(openParent.cwd, record.id);
+        openParent.shownReturns.delete(record.id);
+      }
       showHeader(openParent);
       return true;
     }
@@ -250,9 +278,16 @@ export function createBoardReturns({
     openParent.state.transcript.push(message);
     log(openParent, `**${message.speaker}**\n\n${message.text}\n\n`);
     toScreen(openParent, { type: 'message', message: openParent.docs.messageView(message) });
-    captureRound(openParent);
-    markDelivered(openParent.cwd, record.id);
-    showHeader(openParent);
+    (openParent.shownReturns ??= new Set()).add(record.id);
+    if (saveable(openParent)) {
+      captureRound(openParent);
+      if (!openParent.checkpointError) {
+        markDelivered(openParent.cwd, record.id);
+        openParent.shownReturns.delete(record.id);
+      }
+    } else {
+      showHeader(openParent);
+    }
     return true;
   }
 
@@ -263,15 +298,40 @@ export function createBoardReturns({
     const records = readRecords(ctx.cwd);
     const rec = records.find((r) => r.id === item.recordId);
     if (!rec || rec.status !== 'pending-delivery' || !rec.result) return false;
+    if (!ctx.state?.brainstorm && ctx.board && isClosing(ctx, ctx.board.name)) {
+      const parentResolved = resolveRef(ctx.cwd, rec.parent);
+      if (parentResolved.status === 'found') notifyClosedParent(ctx, rec, parentResolved);
+      return false;
+    }
+    if (ctx.shownReturns?.has(rec.id)) return false;
     const text = formatReturnMessage(rec.result);
     const message = { speaker: 'agent-room', text };
     ctx.state.transcript.push(message);
     log(ctx, `**${message.speaker}**\n\n${message.text}\n\n`);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(message) });
-    captureRound(ctx);
-    markDelivered(ctx.cwd, rec.id);
-    showHeader(ctx);
+    (ctx.shownReturns ??= new Set()).add(rec.id);
+    if (saveable(ctx)) {
+      captureRound(ctx);
+      if (!ctx.checkpointError) {
+        markDelivered(ctx.cwd, rec.id);
+        ctx.shownReturns.delete(rec.id);
+      }
+    } else {
+      showHeader(ctx);
+    }
     return true;
+  }
+
+  // Called after saveCheckpoint writes a checkpoint containing ctx's current chat/worker log:
+  // marks any return messages shown in memory on this board as delivered on disk.
+  function onCheckpointSaved(ctx) {
+    if (!ctx?.shownReturns?.size) return 0;
+    let marked = 0;
+    for (const id of [...ctx.shownReturns]) {
+      if (markDelivered(ctx.cwd, id)) marked++;
+      ctx.shownReturns.delete(id);
+    }
+    return marked;
   }
 
   function attemptDelivery(ctx, record) {
@@ -284,6 +344,11 @@ export function createBoardReturns({
       showHeader(ctx);
       return false;
     }
+    const parentIsClosing = parentResolved.rootDir === 'discussions' && isClosing(ctx, parentResolved.name);
+    if (parentIsClosing) {
+      notifyClosedParent(ctx, record, parentResolved);
+      return false;
+    }
     const parentReal = realOr(parentResolved.dir);
     const openParent = siblings(ctx).find((c) => !c.stopped && c.board?.dir && realOr(c.board.dir) === parentReal);
     if (openParent) {
@@ -291,28 +356,16 @@ export function createBoardReturns({
     }
 
     const isClosed = parentResolved.rootDir === 'discussions' && closedBoards(ctx).includes(parentResolved.name);
-    if (isClosed && !record.notifiedClosedAt) {
-      const parentTitle = boardTitleFor(ctx, parentResolved, record.parent.title);
-      const notice = `Result from ${record.result.childTitle} arrived for closed board ${parentTitle}. Resume ${parentTitle} to see it.`;
-      const openContexts = siblings(ctx).filter((c) => !c.stopped);
-      if (openContexts.length) {
-        for (const c of openContexts) note(c, notice);
-      } else {
-        note(ctx, notice);
-      }
-      const records = readRecords(ctx.cwd);
-      const stored = records.find((r) => r.id === record.id);
-      if (stored && stored.status === 'pending-delivery') {
-        stored.notifiedClosedAt = new Date().toISOString();
-        writeRecords(ctx.cwd, records);
-      }
+    if (isClosed) {
+      notifyClosedParent(ctx, record, parentResolved);
     }
     return false;
   }
 
-  // Delivers any pending results targeting `ctx`'s currently open board (called on Continue / Resume).
+  // Delivers any pending results targeting `ctx`'s currently open board (called on Continue / Resume / Start fresh / aborted Close).
   function deliverPendingReturns(ctx) {
     if (!ctx.board?.dir) return 0;
+    if (!ctx.state?.brainstorm && isClosing(ctx, ctx.board.name)) return 0;
     const targetReal = realOr(ctx.board.dir);
     const records = readRecords(ctx.cwd);
     let delivered = 0;
@@ -520,6 +573,7 @@ export function createBoardReturns({
     onBoardDeleted,
     deliverPendingReturns,
     deliverQueuedReturn,
+    onCheckpointSaved,
     waitingForParent,
     formatReturnMessage,
   };

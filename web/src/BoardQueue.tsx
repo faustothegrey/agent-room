@@ -576,7 +576,13 @@ export function BoardQueue({
                   <button
                     type="button"
                     disabled={queuedBoard.starting}
-                    onClick={() => { setRowMenu(null); setStartTarget({ queuedBoard, sendBack: !!queuedBoard.sendBack, error: null }); }}
+                    onClick={() => {
+                      setRowMenu(null);
+                      const initialSendBack = typeof queuedBoard.pendingSendBack === 'boolean'
+                        ? queuedBoard.pendingSendBack
+                        : !!queuedBoard.sendBack;
+                      setStartTarget({ queuedBoard, sendBack: initialSendBack, error: null });
+                    }}
                   >
                     {queuedBoard.pendingBoard ? 'Start (retry)' : 'Start'}
                   </button>

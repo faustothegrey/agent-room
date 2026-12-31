@@ -652,4 +652,35 @@ it('supports send-back checkbox in Add/Edit and Start dialog, notes scheduled st
   expect(startCheck.checked).toBe(false);
   await user.click(within(startDialog).getByRole('button', { name: 'Start and send' }));
   await waitFor(() => expect(queuePosts.some((p) => p.action === 'start' && p.sendBack === false)).toBe(true));
+
+  // Retry Start pre-fills from pendingSendBack (overriding the queue file's sendBack).
+  cleanup();
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'retry-ticked.md',
+      kind: 'sprint',
+      title: 'Retry ticked',
+      from: 'discussions/2026-12-12-alpha',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-12-alpha',
+        ref: 'discussions/2026-12-12-alpha',
+        title: 'Alpha',
+        kind: 'sprint',
+        url: '/r/alpha/__room',
+        peekRef: '2026-12-12-alpha',
+      },
+      sendBack: false,
+      pendingBoard: 'discussions/2026-12-31-retry-ticked',
+      pendingStatus: 'created',
+      pendingSendBack: true,
+      body: 'Retry body',
+    }),
+  ];
+  setup();
+  await user.click(await screen.findByLabelText('Queue actions for Retry ticked'));
+  await user.click(screen.getByRole('button', { name: 'Start (retry)' }));
+  const retryDialog = screen.getByRole('dialog', { name: 'Start Retry ticked' });
+  const retryCheck = within(retryDialog).getByRole('checkbox', { name: 'Send result back to Alpha' }) as HTMLInputElement;
+  expect(retryCheck.checked).toBe(true);
 });

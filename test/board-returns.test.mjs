@@ -760,3 +760,268 @@ test('return record survives archiving/moving and converting a brainstorm child'
   assert.match(parentCtx.state.transcript[0].text, /concluded/);
   assert.match(parentCtx.state.transcript[0].text, /closing-statement\.md/);
 });
+
+test('Case 1: resumed closed parent, session-less brainstorm, and newly opened workbench keep result pending until checkpoint saves; first message delivers to agents and saves once', async (t) => {
+  const { root } = makeGitRoom(t);
+  const closedParentName = '2026-12-31-closed-p';
+  makeBoardDir(root, `discussions/${closedParentName}`);
+  checkpointsStore.setClosed(root, closedParentName, true);
+  const childName = '2026-12-31-child-c1';
+  const childDir = makeBoardDir(root, `discussions/${childName}`);
+
+  const h1 = makeHarness(root);
+  const childCtx = h1.makeCtx({ dir: childDir, name: childName, title: 'Child C1' });
+  await h1.boards.startQueueBoard(childCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child C1', from: `discussions/${closedParentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${childName}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await h1.boards.closeNamedBoard(childCtx, childName);
+  assert.equal(h1.boards.readBoardReturns(root)[0].status, 'pending-delivery');
+
+  // Resume closed parent (no logPath yet): result shown once in memory, still pending-delivery on disk.
+  const resumed1 = h1.makeCtx({});
+  await h1.boards.resumeBoard(resumed1, closedParentName);
+  assert.equal(resumed1.logPath, null);
+  assert.equal(resumed1.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1);
+  assert.equal(h1.boards.deliverPendingReturns(resumed1), 0, 'not shown a second time in the same open board');
+  assert.equal(h1.boards.readBoardReturns(root)[0].status, 'pending-delivery', 'stays pending until checkpoint saved');
+
+  // Restart BEFORE first message: fresh harness resumes the parent and shows the result again!
+  const h2 = makeHarness(root);
+  const resumed2 = h2.makeCtx({});
+  await h2.boards.resumeBoard(resumed2, closedParentName);
+  assert.equal(resumed2.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1);
+  assert.equal(h2.boards.readBoardReturns(root)[0].status, 'pending-delivery');
+
+  // First message after resume: opens transcript (flushing pendingLog once), agents see the return message, captureRound saves checkpoint and marks delivered!
+  const opened = await h2.boards.openBoard(resumed2, 'Let us review the child result.');
+  assert.equal(opened, true);
+  const unseenForClaude = resumed2.state.transcript.slice(resumed2.state.seen.get('Claude') ?? 0);
+  assert.equal(unseenForClaude.length, 1);
+  assert.equal(unseenForClaude[0].speaker, 'agent-room');
+  assert.match(unseenForClaude[0].text, /Child C1/);
+  resumed2.state.transcript.push({ speaker: 'User', text: 'Let us review the child result.' });
+  resumed2.state.seen.set('Claude', resumed2.state.transcript.length);
+  resumed2.sessions.set('Claude', { id: 'c-new', started: true });
+  resumed2.sessions.set('Codex', { threadId: 'x-new' });
+  resumed2.sessions.set('worker:Worker', { id: 'w-new', started: true });
+  h2.boards.captureRound(resumed2);
+
+  // Transcript file has the result exactly once, and record is now delivered.
+  const transcriptText = readFileSync(resumed2.logPath, 'utf8');
+  assert.equal((transcriptText.match(/Child C1/g) ?? []).length, 1);
+  assert.equal(h2.boards.readBoardReturns(root)[0].status, 'delivered');
+
+  // Restart AFTER first message: restored checkpoint has the result exactly once, not duplicated.
+  const h3 = makeHarness(root);
+  const resumed3 = h3.makeCtx({});
+  await h3.boards.resumeBoard(resumed3, closedParentName);
+  assert.equal(resumed3.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1);
+
+  // Session-less brainstorm resume: stays pending across Restart until checkpoint saves.
+  const bsParentName = '2026-12-31-bs-parent';
+  makeBoardDir(root, `brainstorms/${bsParentName}`);
+  const childBsName = '2026-12-31-child-for-bs';
+  const childBsDir = makeBoardDir(root, `discussions/${childBsName}`);
+  const hBs = makeHarness(root);
+  const childBsCtx = hBs.makeCtx({ dir: childBsDir, name: childBsName, title: 'Child For BS' });
+  await hBs.boards.startQueueBoard(childBsCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child For BS', from: `brainstorms/${bsParentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${childBsName}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await hBs.boards.closeNamedBoard(childBsCtx, childBsName);
+  const bsResumed = hBs.makeCtx({});
+  await hBs.boards.resumeBoard(bsResumed, `brainstorms/${bsParentName}`);
+  assert.equal(bsResumed.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1);
+  assert.equal(hBs.boards.readBoardReturns(root).find((r) => r.child.name === childBsName).status, 'pending-delivery');
+
+  // Newly opened workbench without a checkpoint yet: stays pending until checkpoint saves, survives Restart.
+  const wbParentName = '2026-12-31-new-wb';
+  const wbParentDir = makeBoardDir(root, `discussions/${wbParentName}`, { workbench: true, transcript: false });
+  const childWbName = '2026-12-31-child-for-newwb';
+  const childWbDir = makeBoardDir(root, `discussions/${childWbName}`);
+  const hWb = makeHarness(root);
+  const wbCtx = hWb.makeCtx({ dir: wbParentDir, name: wbParentName, title: 'New WB', workbench: true });
+  hWb.makeCtx({ dir: childWbDir, name: childWbName, title: 'Child For New WB' });
+  await hWb.boards.startQueueBoard(wbCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Child For New WB', from: `discussions/${wbParentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${childWbName}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await hWb.boards.closeNamedBoard(wbCtx, childWbName);
+  assert.equal(hWb.workerLog.filter((m) => /Child For New WB/.test(m.text)).length, 1);
+  assert.equal(hWb.boards.readBoardReturns(root).find((r) => r.child.name === childWbName).status, 'pending-delivery');
+
+  // Restart before workbench checkpoint exists -> Resume shows it again.
+  const hWbAfter = makeHarness(root);
+  const wbResumed = hWbAfter.makeCtx({});
+  await hWbAfter.boards.resumeBoard(wbResumed, wbParentName);
+  assert.equal(hWbAfter.workerLog.filter((m) => /Child For New WB/.test(m.text)).length, 1);
+});
+
+test('Case 2: Start fresh on paused/closed sprint and brainstorm delivers pending result and keeps it pending until checkpoint saves', async (t) => {
+  const { root } = makeGitRoom(t);
+  const sprintParent = '2026-12-31-fresh-sprint';
+  makeBoardDir(root, `discussions/${sprintParent}`);
+  const child1 = '2026-12-31-child-fresh-1';
+  const child1Dir = makeBoardDir(root, `discussions/${child1}`);
+
+  const bsParent = '2026-12-31-fresh-bs';
+  makeBoardDir(root, `brainstorms/${bsParent}`);
+  const child2 = '2026-12-31-child-fresh-2';
+  const child2Dir = makeBoardDir(root, `discussions/${child2}`);
+
+  const h = makeHarness(root);
+  const c1 = h.makeCtx({ dir: child1Dir, name: child1, title: 'Child Fresh 1' });
+  const c2 = h.makeCtx({ dir: child2Dir, name: child2, title: 'Child Fresh 2' });
+  await h.boards.startQueueBoard(c1, {
+    queuedBoard: { kind: 'sprint', title: 'Child Fresh 1', from: `discussions/${sprintParent}`, body: 'go' },
+    pendingBoardRef: `discussions/${child1}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await h.boards.startQueueBoard(c2, {
+    queuedBoard: { kind: 'sprint', title: 'Child Fresh 2', from: `brainstorms/${bsParent}`, body: 'go' },
+    pendingBoardRef: `discussions/${child2}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await h.boards.closeNamedBoard(c1, child1);
+  await h.boards.closeNamedBoard(c2, child2);
+
+  // Start fresh on paused sprint parent delivers result and keeps it pending until checkpoint saves.
+  const freshSprintCtx = h.makeCtx({});
+  await h.boards.startFresh(freshSprintCtx, sprintParent);
+  assert.equal(freshSprintCtx.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1);
+  assert.match(freshSprintCtx.state.transcript[0].text, /Child Fresh 1/);
+  assert.equal(h.boards.readBoardReturns(root).find((r) => r.child.name === child1).status, 'pending-delivery');
+
+  // Start fresh on brainstorm parent delivers result and keeps it pending until checkpoint saves.
+  const freshBsCtx = h.makeCtx({});
+  await h.boards.startFresh(freshBsCtx, `brainstorms/${bsParent}`);
+  assert.equal(freshBsCtx.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1);
+  assert.match(freshBsCtx.state.transcript[0].text, /Child Fresh 2/);
+  assert.equal(h.boards.readBoardReturns(root).find((r) => r.child.name === child2).status, 'pending-delivery');
+});
+
+test('Case 3: result arriving while parent is closing is held as closed, and delivered if Close is cancelled or fails', async (t) => {
+  const { root } = makeGitRoom(t);
+  const parentName = '2026-12-31-closing-parent';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+  const child1 = '2026-12-31-child-while-closing';
+  const child1Dir = makeBoardDir(root, `discussions/${child1}`);
+  const child2 = '2026-12-31-child-while-busy-closing';
+  const child2Dir = makeBoardDir(root, `discussions/${child2}`);
+
+  let failParentClose = false;
+  let releaseClosingStatement = null;
+  const h = makeHarness(root);
+  const parentCtx = h.makeCtx({ dir: parentDir, name: parentName, title: 'Closing Parent' });
+  h.boards.captureRound(parentCtx);
+  parentCtx.closingStatement = () => new Promise((resolve, reject) => {
+    releaseClosingStatement = () => (failParentClose ? reject(new Error('closing failed')) : resolve('# Closed\n'));
+  });
+  h.makeCtx({ dir: child1Dir, name: child1, title: 'Child While Closing' });
+  h.makeCtx({ dir: child2Dir, name: child2, title: 'Child Busy Closing' });
+
+  for (const [name, title] of [[child1, 'Child While Closing'], [child2, 'Child Busy Closing']]) {
+    await h.boards.startQueueBoard(parentCtx, {
+      queuedBoard: { kind: 'sprint', title, from: `discussions/${parentName}`, body: 'go' },
+      pendingBoardRef: `discussions/${name}`,
+      scheduled: false,
+      sendBack: true,
+      sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+    });
+  }
+
+  // Queue child2 behind a busy turn first, then start closing parent before the queued sentinel runs.
+  parentCtx.busy = true;
+  await h.boards.closeNamedBoard(parentCtx, child2);
+  assert.deepEqual(h.queuedLines.get(parentCtx), [h.boards.BOARD_RETURN_DELIVER]);
+  parentCtx.busy = false;
+
+  // Start closing parent (pauses inside closingStatement).
+  failParentClose = true;
+  const closePromise = h.boards.closeNamedBoard(parentCtx, parentName);
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Immediate delivery for child1 while parent is closing -> held as pending-delivery + room notice!
+  await h.boards.closeNamedBoard(parentCtx, child1);
+  assert.equal(parentCtx.state.transcript.length, 0, 'must not append to closing parent');
+  assert.ok(h.notes.some((n) => /Result from Child While Closing arrived for closed board/.test(n.text)));
+
+  // Busy-queued delivery for child2 while parent is closing -> also held as pending-delivery!
+  assert.equal(h.boards.deliverQueuedReturn(parentCtx), false);
+  assert.equal(parentCtx.state.transcript.length, 0, 'queued return must not append to closing parent');
+
+  // Now fail the parent's Close -> both held results are delivered to the still-open parent!
+  releaseClosingStatement();
+  const closedOk = await closePromise;
+  assert.equal(closedOk, false);
+  assert.equal(parentCtx.state.transcript.filter((m) => m.speaker === 'agent-room').length, 2);
+  assert.equal(h.boards.readBoardReturns(root).filter((r) => r.status === 'pending-delivery').length, 0);
+});
+
+test('Case 4: failed start after board creation remembers the User sendBack choice (ticked or unticked) across reload', async (t) => {
+  const { root, stateDir } = makeGitRoom(t);
+  const room = { root, queueStateFile: join(stateDir, 'queue.json') };
+
+  const makeQ = (shouldFail) => createQueue({
+    boardKinds,
+    boards: {
+      roomType: () => 'app',
+      async startQueuedBoard(_r, { pendingBoardRef, onBoardCreated, onRefused }) {
+        const ref = pendingBoardRef || 'discussions/2026-12-31-retry-child';
+        if (!pendingBoardRef) onBoardCreated(ref);
+        if (shouldFail) {
+          onRefused(ref);
+          throw new Error('send failed');
+        }
+        return { boardRef: ref, url: '/r/test/retry' };
+      },
+    },
+  });
+
+  // File has send-back: false, User ticks sendBack: true -> fails -> reload remembers pendingSendBack: true.
+  const q1 = makeQ(true);
+  const added1 = await q1.saveQueue(room, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Retry ticked',
+    from: 'discussions/2026-12-31-parent',
+    sendBack: false,
+    body: 'Body 1',
+  });
+  await assert.rejects(() => q1.saveQueue(room, { action: 'start', id: added1.id, expectedBody: 'Body 1', sendBack: true }), /send failed/);
+
+  const qReloaded = makeQ(true);
+  const view1 = qReloaded.listQueuedBoards(room).find((b) => b.id === added1.id);
+  assert.equal(view1.sendBack, false);
+  assert.equal(view1.pendingSendBack, true);
+
+  // File has send-back: true, User unticks sendBack: false -> fails -> reload remembers pendingSendBack: false.
+  const added2 = await qReloaded.saveQueue(room, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Retry unticked',
+    from: 'discussions/2026-12-31-parent',
+    sendBack: true,
+    body: 'Body 2',
+  });
+  await assert.rejects(() => qReloaded.saveQueue(room, { action: 'start', id: added2.id, expectedBody: 'Body 2', sendBack: false }), /send failed/);
+
+  const qReloaded2 = makeQ(false);
+  const view2 = qReloaded2.listQueuedBoards(room).find((b) => b.id === added2.id);
+  assert.equal(view2.sendBack, true);
+  assert.equal(view2.pendingSendBack, false);
+});

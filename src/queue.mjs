@@ -193,6 +193,7 @@ export function createQueue({
               kind: typeof entry.kind === 'string' ? entry.kind : 'sprint',
               at: typeof entry.at === 'string' ? entry.at : '',
               status,
+              ...(typeof entry.sendBack === 'boolean' ? { sendBack: entry.sendBack } : {}),
             };
           }
         }
@@ -403,6 +404,7 @@ export function createQueue({
       body: queuedBoard.body,
       pendingBoard: state.pending[queuedBoard.id]?.boardRef ?? null,
       pendingStatus: state.pending[queuedBoard.id]?.status ?? null,
+      pendingSendBack: typeof state.pending[queuedBoard.id]?.sendBack === 'boolean' ? state.pending[queuedBoard.id].sendBack : null,
       starting,
     };
     const sched = schedule?.getFor ? schedule.getFor(room, view) : null;
@@ -423,10 +425,18 @@ export function createQueue({
     }
   }
 
-  function setPendingStatus(room, id, boardRef, kind, status) {
+  function setPendingStatus(room, id, boardRef, kind, status, sendBack) {
     if (!boardRef) return;
     const current = readState(room);
-    current.pending[id] = { boardRef, kind, at: new Date().toISOString(), status };
+    const prevSendBack = typeof current.pending[id]?.sendBack === 'boolean' ? current.pending[id].sendBack : undefined;
+    const resolvedSendBack = typeof sendBack === 'boolean' ? sendBack : prevSendBack;
+    current.pending[id] = {
+      boardRef,
+      kind,
+      at: new Date().toISOString(),
+      status,
+      ...(typeof resolvedSendBack === 'boolean' ? { sendBack: resolvedSendBack } : {}),
+    };
     writeState(room, current);
     onChange(room);
   }
@@ -509,6 +519,7 @@ export function createQueue({
 
     starting.add(id);
     onChange(room);
+    const manualSendBack = scheduled ? undefined : (sendBack === true);
     try {
       const result = await boards.startQueuedBoard(room, {
         queuedBoard,
@@ -518,16 +529,16 @@ export function createQueue({
         beforeLap,
         onFirstTurn,
         onBoardCreated(boardRef) {
-          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created', manualSendBack);
         },
         onBeforeSend(boardRef) {
-          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'sending');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'sending', manualSendBack);
         },
         onAccepted(boardRef) {
-          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'accepted');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'accepted', manualSendBack);
         },
         onRefused(boardRef) {
-          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created');
+          setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created', manualSendBack);
         },
       });
       // Delete the queued board file only once the board accepted the text.

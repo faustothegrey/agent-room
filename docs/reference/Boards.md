@@ -111,9 +111,9 @@ Your first message asks Claude for a short title (using no tools or saved sessio
 - Delivery adds one `agent-room` message to the parent's conversation and transcript naming the child's title, path, outcome, and pointer to its closing statement (or for a brainstorm, its latest summary and transcripts). It does not start a round or pause auto dev:
   - If a turn is running in the parent, the message is queued so no agent's `seen` position skips it.
   - If the parent is a workbench, the result appears in its **Worker** tab.
-  - If the parent is paused, the result waits and is delivered on Continue or Resume.
-  - If the parent is closed, it is not reopened: a room notice announces the result immediately, and Resume delivers it.
-  - Delivered records are marked on disk so a Restart never delivers the same result twice.
+  - If the parent is paused, the result waits and is delivered on Continue, Resume, or Start fresh.
+  - If the parent is closed or currently closing, it is not reopened: a room notice announces the result immediately, and Resume or Start fresh delivers it. If a Close in progress is cancelled or fails, the result is delivered to the still-open parent.
+  - A return record is marked delivered only once the message is saved in the parent's checkpoint (so resuming a closed or session-less board, starting fresh, or delivering to a newly opened workbench without a checkpoint yet shows the message once in the open board and keeps it pending until the next checkpoint save, so a Restart before that save does not lose it and a Restart after never delivers it twice).
 
 ### Switching and opening rooms
 

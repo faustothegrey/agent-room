@@ -41,6 +41,7 @@ export function createBoardClose({
   saveClosed,
   invalidateTrails = null,
   onBoardClosed = null,
+  onCloseAborted = null,
 }) {
   const closedBoards = (ctx) => checkpointsStore.closedBoards(ctx.cwd);
   const setClosed = (ctx, name, closed, snapshot = null) => checkpointsStore.setClosed(ctx.cwd, name, closed, snapshot);
@@ -97,6 +98,7 @@ export function createBoardClose({
     const c = { waiting: true, cancelled: false, wake: null };
     closing.set(d.name, c);
     showHeader(ctx);
+    let closedOk = false;
     try {
       checkBlocked();
       let finished = !boardsWorkshop.hasOwnerTask(ctx, d.name);
@@ -228,6 +230,7 @@ export function createBoardClose({
           note(ctx, `✗ Closed ${d.name}, but could not send the result back (${err.message || err}).`, true);
         }
       }
+      closedOk = true;
       return true;
     } catch (err) {
       note(ctx, `✗ Could not close ${d.name}: ${err.message}`, true);
@@ -235,6 +238,9 @@ export function createBoardClose({
       return false;
     } finally {
       closing.delete(d.name);
+      if (!closedOk && opened && !opened.stopped && isBoard(opened, d.name)) {
+        try { onCloseAborted?.(opened); } catch {}
+      }
       showHeader(ctx);
     }
   }

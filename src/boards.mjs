@@ -707,6 +707,7 @@ function saveCheckpoint(ctx, { rethrow = false } = {}) {
       work: workOf(ctx, d.name),
     });
     ctx.checkpointError = null;
+    onCheckpointSaved(ctx);
   } catch (err) {
     if (rethrow) throw err;
     if (ctx.checkpointError !== err.message) note(ctx, `✗ Couldn't save this ${ctx.state.brainstorm ? 'brainstorm' : 'sprint'}'s checkpoint: ${err.message}. ${ctx.state.brainstorm ? 'Resume' : 'Continue'} would continue from an earlier one.`, true);
@@ -1171,6 +1172,7 @@ async function startFresh(ctx, ref) {
   showHeader(ctx);
   ctx.freshSummary = summary;
   note(ctx, `Started ${name} afresh: your next message starts a new session there, from its ${isRes ? 'quest notes' : isAn ? 'notes and transcripts' : 'handoff and notes'}${summary ? `, with its latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : ''}. Its saved sessions and chat were discarded.`);
+  deliverPendingReturns(ctx);
   } finally { release(); }
 }
 
@@ -1202,6 +1204,7 @@ async function freshBrainstorm(ctx, ref) {
   writeCheckpoint(ctx, key, saved);
   enterBrainstorm(ctx, name, saved);
   note(ctx, `Started the brainstorm ${name} afresh: your next message starts a new session there, ${summary ? `with its latest summary${summary.outcome === 'agreed' ? '' : ' (not agreed)'}` : 'pointing the agents to its transcripts'}. Its saved sessions and chat were discarded.`);
+  deliverPendingReturns(ctx);
 }
 
 // /delete brainstorms/<name> (Delete): its folder (transcripts, drawings) and checkpoint are removed
@@ -1341,6 +1344,7 @@ function endSession(ctx, why, onReset = null) {
   ctx.logPath = null;
   ctx.pendingLog = '';
   ctx.agentsStarted = false;
+  ctx.shownReturns = null;
 }
 
 // Makes `next` (or no discussion) the one in use. The one it replaces is remembered for the header's
@@ -1349,7 +1353,10 @@ function switchTo(ctx, next) {
   const was = ctx.board;
   ctx.closedBriefing = false;
   ctx.screen.peek = null; // a peek ends when a discussion becomes the one in use
-  if (was && was.dir !== next?.dir) ctx.previous = { name: was.name, title: was.title };
+  if (was && was.dir !== next?.dir) {
+    ctx.previous = { name: was.name, title: was.title };
+    ctx.shownReturns = null;
+  }
   if (next && ctx.previous?.name === next.name) ctx.previous = null; // went back to it
   ctx.board = next;
   ctx.screen.working = boardsWorkshop.runningWorkerName(ctx, ownerOf(ctx));
@@ -2066,7 +2073,7 @@ const {
   BOARD_RETURN_DELIVER, returnsFile: boardReturnsFile, readRecords: readBoardReturns,
   registerReturn, removeWaitingForChild, cancelReturn: cancelBoardReturn,
   onBoardMerged, onBoardClosed, onBoardDeleted,
-  deliverPendingReturns, deliverQueuedReturn, waitingForParent,
+  deliverPendingReturns, deliverQueuedReturn, onCheckpointSaved, waitingForParent,
 } = createBoardReturns({
   checkpointsStore,
   resolveSourceBoard,
@@ -2075,6 +2082,8 @@ const {
   writeCheckpoint,
   checkpointSummary,
   closedBoards,
+  isClosing,
+  saveable,
   siblings,
   keyOf,
   ownerOf,
@@ -2096,7 +2105,7 @@ const { cancelClose, closeNamedBoard } = createBoardClose({
   loadCheckpoint, briefing, firstLine, closeContext, goto, endSession, defaultsForNew, switchTo,
   boardsWorkshop, workerFacts, siblings, multi, ownerOf, parseSpec, load, note, log, toScreen,
   showHeader, plural, cleanupMergedOnClose, pushMergedOnClose, modelLabel, currentSettings, saveClosed,
-  invalidateTrails, onBoardClosed,
+  invalidateTrails, onBoardClosed, onCloseAborted: (c) => deliverPendingReturns(c),
 });
 
 return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, waitingForParent };
