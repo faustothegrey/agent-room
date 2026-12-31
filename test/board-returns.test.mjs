@@ -1974,3 +1974,110 @@ test('Step 4 (ordering gap): both orders of concluded + merged results share one
   assert.equal(releaseInspect, null, 'User input blocks automatic catch-up preparation');
   assert.equal(catchUpCount, 2);
 });
+
+test('Step 4 fix: waitingReturns passes through roomView() into reset and room SSE events, and clears after Cancel and delivery', async (t) => {
+  const { root, stateDir } = makeGitRoom(t);
+  const ui = await import('../src/ui.mjs');
+  const parentName = '2026-12-31-live-parent';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+
+  const events = [];
+  const client = {
+    write(chunk) {
+      const m = /^data:\s*(.+)\n\n$/.exec(chunk);
+      if (m) events.push(JSON.parse(m[1]));
+    },
+  };
+
+  const makeUiCtx = (dir, name, title) => {
+    const state = { transcript: [], seen: new Map([['A', 0]]) };
+    return {
+      cwd: root,
+      queueStateFile: join(stateDir, 'queue.json'),
+      agentSpecs: 'claude:A',
+      workerSpec: 'claude:W',
+      board: dir ? { name, dir, title, continued: false } : null,
+      logPath: dir ? join(dir, 'transcripts', 'session-2026-12-31-1000.md') : null,
+      state,
+      sessions: new Map([['A', { id: 'a1', started: true }], ['worker:W', { id: 'w1', started: true }]]),
+      totals: {},
+      closingStatement: async () => '# Closing statement\n\nDone.',
+      say() {},
+      out: () => {},
+      print: () => {},
+      screen: { clients: new Set(), transcript: state.transcript, worker: [] },
+    };
+  };
+
+  const hubRooms = new Map();
+  const parentCtx = makeUiCtx(parentDir, parentName, 'Live Parent');
+  Object.assign(parentCtx, await ui.load(parentCtx, ''));
+  parentCtx.hub = {
+    rooms: hubRooms,
+    async addRoom(_cwd, opts) {
+      const next = makeUiCtx(null, null, null);
+      Object.assign(next, await ui.load(next, ''));
+      next.hub = parentCtx.hub;
+      next.say = (line) => {
+        if (next.queueAcceptWaiter?.text === line) {
+          const w = next.queueAcceptWaiter;
+          next.queueAcceptWaiter = null;
+          w.onAccepted?.();
+          w.resolve();
+        }
+      };
+      next.screen.say = (line) => next.say(line);
+      hubRooms.set(`${root}#${opts?.context ?? hubRooms.size}`, next);
+      return { ctx: next };
+    },
+  };
+  hubRooms.set(root, parentCtx);
+  parentCtx.screen.clients.add(client);
+
+  // 1. Create a real waiting return via Queue Start (sendBack: true).
+  const added1 = await ui.saveQueue(parentCtx, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Child Cancel UI',
+    from: `discussions/${parentName}`,
+    sendBack: true,
+    body: 'Start child 1',
+  });
+  await ui.saveQueue(parentCtx, { action: 'start', id: added1.id, expectedBody: 'Start child 1', sendBack: true });
+
+  const reset1 = parentCtx.docs.resetEvent(parentCtx.screen);
+  assert.equal(reset1.room.waitingReturns.length, 1);
+  assert.equal(reset1.room.waitingReturns[0].childTitle, 'Child Cancel UI');
+
+  const lastRoomEvent1 = events.findLast((e) => e.type === 'room');
+  assert.ok(lastRoomEvent1, 'room update event was sent');
+  assert.equal(lastRoomEvent1.room.waitingReturns.length, 1);
+  assert.equal(lastRoomEvent1.room.waitingReturns[0].childTitle, 'Child Cancel UI');
+
+  // 2. Cancel removes it from both room update and reset event.
+  assert.equal(ui.cancelBoardReturn(parentCtx, reset1.room.waitingReturns[0].id), true);
+  assert.deepEqual(parentCtx.docs.resetEvent(parentCtx.screen).room.waitingReturns, []);
+  const lastRoomAfterCancel = events.findLast((e) => e.type === 'room');
+  assert.deepEqual(lastRoomAfterCancel.room.waitingReturns, []);
+
+  // 3. Start a second child, verify it appears, then close it so delivery clears waitingReturns.
+  const added2 = await ui.saveQueue(parentCtx, {
+    action: 'add',
+    kind: 'sprint',
+    title: 'Child Deliver UI',
+    from: `discussions/${parentName}`,
+    sendBack: true,
+    body: 'Start child 2',
+  });
+  const started2 = await ui.saveQueue(parentCtx, { action: 'start', id: added2.id, expectedBody: 'Start child 2', sendBack: true });
+  const child2Name = started2.boardRef.replace(/^discussions\//, '');
+  assert.equal(parentCtx.docs.resetEvent(parentCtx.screen).room.waitingReturns.length, 1);
+  assert.equal(events.findLast((e) => e.type === 'room').room.waitingReturns.length, 1);
+
+  const child2Ctx = [...hubRooms.values()].find((c) => c.board?.name === child2Name);
+  assert.ok(child2Ctx);
+  child2Ctx.closingStatement = async () => '# Closing statement\n\nDone.';
+  await ui.handleLine('/close', child2Ctx);
+  assert.deepEqual(parentCtx.docs.resetEvent(parentCtx.screen).room.waitingReturns, []);
+  assert.deepEqual(events.findLast((e) => e.type === 'room').room.waitingReturns, []);
+});
