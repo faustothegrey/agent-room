@@ -352,7 +352,7 @@ export function createScheduler({
         researchKind: { deep: !!cur.researchKind?.deep, theoretical: !!cur.researchKind?.theoretical },
         from: cur.from,
         body: cur.body,
-        sendBack: !!cur.sendBack,
+        ...(cur.sendBack ? { sendBack: true } : {}),
       } : null,
     };
   }
