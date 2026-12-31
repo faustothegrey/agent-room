@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSy
 import { dirname, join } from 'node:path';
 
 export const BOARD_RETURN_DELIVER = '\0board-return';
+export const BOARD_RETURN_ROUND = '\0board-return-round';
 
 function realOr(p) {
   if (!p) return null;
@@ -37,6 +38,12 @@ export function createBoardReturns({
   toScreen,
   showHeader,
   postWorkbenchMessage,
+  openBoard = null,
+  runRound = null,
+  hasPendingInput = (c) => (c?.input?.pending ?? 0) > 0,
+  checkReturnQuota = null,
+  checkReturnLapQuota = null,
+  returnRoundPrompt = '',
 }) {
   function returnsFile(root) {
     return join(checkpointsStore.checkpointDirectory(root), 'returns.json');
@@ -213,6 +220,125 @@ export function createBoardReturns({
     return true;
   }
 
+  function markRoundStarted(root, recordIds) {
+    const idSet = new Set(recordIds);
+    const records = readRecords(root);
+    const started = [];
+    const now = new Date().toISOString();
+    for (const rec of records) {
+      if (!idSet.has(rec.id) || rec.roundStartedAt) continue;
+      rec.roundStartedAt = now;
+      started.push(rec.id);
+    }
+    if (started.length) writeRecords(root, records);
+    return started;
+  }
+
+  function enabledDiscussionAgents(ctx) {
+    if (!ctx || ctx.state?.workbench) return [];
+    const disabled = ctx.state?.disabledAgents ?? [];
+    return (ctx.room?.agents ?? []).filter((a) => !disabled.includes(a.name));
+  }
+
+  function isEligibleForReturnRound(ctx) {
+    if (!ctx || ctx.stopped || !ctx.board) return false;
+    if (ctx.state?.workbench) return false;
+    if (!ctx.state?.brainstorm && isClosing(ctx, ctx.board.name)) return false;
+    if (ctx.busy) return false;
+    if (hasPendingInput(ctx)) return false;
+    if (ctx.autoDev?.status === 'running') return false;
+    if (!enabledDiscussionAgents(ctx).length) return false;
+    return true;
+  }
+
+  function alreadyInParent(ctx, recordId) {
+    if (!ctx || !recordId) return false;
+    if (ctx.shownReturns?.has(recordId)) return true;
+    if ((ctx.state?.transcript ?? []).some((m) => m?.returnId === recordId)) return true;
+    if (ctx.state?.workbench) {
+      if (boardsWorkshop?.workerLog?.(ctx, { origin: originLabel(ctx) })?.some((m) => m?.returnId === recordId)) return true;
+      if (ctx.board) {
+        const cp = readCheckpoint(ctx, keyOf(ctx));
+        if (Array.isArray(cp?.worker) && cp.worker.some((m) => m?.returnId === recordId)) return true;
+      }
+    }
+    return false;
+  }
+
+  function queueReturnRound(openParent, recordId, transcriptIndex) {
+    if (!runRound || !returnRoundPrompt || !openParent.say) return false;
+    if (!isEligibleForReturnRound(openParent)) return false;
+    const queue = (openParent.pendingReturnRounds ??= []);
+    if (!queue.some((item) => item.recordId === recordId)) {
+      queue.push({ recordId, transcriptIndex, owner: ownerOf(openParent) });
+    }
+    if (!openParent.returnRoundQueued) {
+      openParent.returnRoundQueued = true;
+      openParent.say(BOARD_RETURN_ROUND);
+    }
+    return true;
+  }
+
+  async function runBoardReturnRound(ctx) {
+    ctx.returnRoundQueued = false;
+    const queued = (ctx.pendingReturnRounds ?? []).splice(0);
+    if (!queued.length || !runRound || !returnRoundPrompt) return false;
+    const currentOwner = ownerOf(ctx);
+    const forHere = queued.filter((item) => showsBoard(ctx, item.owner) && item.owner === currentOwner);
+    if (!forHere.length) return false;
+    if (!isEligibleForReturnRound(ctx)) return false;
+
+    const filterEligible = () => {
+      const records = readRecords(ctx.cwd);
+      const byId = new Map(records.map((r) => [r.id, r]));
+      const transcript = ctx.state?.transcript ?? [];
+      return forHere.filter((item) => {
+        const rec = byId.get(item.recordId);
+        if (!rec || rec.roundStartedAt) return false;
+        // Skip if agents or User already had a turn/message since this result arrived.
+        const after = transcript.slice(item.transcriptIndex + 1);
+        if (after.some((m) => !m?.returnId)) return false;
+        return true;
+      });
+    };
+
+    let eligible = filterEligible();
+    if (!eligible.length) return false;
+
+    const activeProviders = [...new Set(enabledDiscussionAgents(ctx).map((a) => a.provider).filter(Boolean))];
+    if (checkReturnQuota && activeProviders.length) {
+      const quotaCheck = await checkReturnQuota(ctx, activeProviders);
+      if (ctx.stopped || !showsBoard(ctx, currentOwner) || !isEligibleForReturnRound(ctx)) return false;
+      eligible = filterEligible();
+      if (!eligible.length) return false;
+      if (!quotaCheck.ok) {
+        const msg = `Didn't start a round for the returned result: ${quotaCheck.reason}.`;
+        log(ctx, `_(${msg})_\n\n`);
+        note(ctx, msg, true);
+        return false;
+      }
+    }
+
+    const startedIds = markRoundStarted(ctx.cwd, eligible.map((item) => item.recordId));
+    if (!startedIds.length) return false;
+
+    if (!ctx.logPath && openBoard) {
+      const opened = await openBoard(ctx, returnRoundPrompt);
+      if (!opened) return false;
+    }
+
+    const beforeLap = checkReturnLapQuota
+      ? async (lap) => {
+          const providers = [...new Set(enabledDiscussionAgents(ctx).map((a) => a.provider).filter(Boolean))];
+          if (!providers.length) return null;
+          return checkReturnLapQuota(ctx, providers, lap);
+        }
+      : null;
+
+    await runRound(returnRoundPrompt, ctx, { speaker: 'agent-room', run: null, beforeLap });
+    return true;
+  }
+
   function notifyClosedParent(ctx, record, parentResolved) {
     if (record.notifiedClosedAt) return;
     const parentTitle = boardTitleFor(ctx, parentResolved, record.parent.title);
@@ -231,10 +357,13 @@ export function createBoardReturns({
     }
   }
 
-  function deliverToOpenParent(openParent, record) {
-    if (openParent.shownReturns?.has(record.id)) return false;
+  function deliverToOpenParent(openParent, record, { allowRound = false } = {}) {
+    if (alreadyInParent(openParent, record.id)) {
+      if (!openParent.shownReturns?.has(record.id)) markDelivered(openParent.cwd, record.id);
+      return false;
+    }
     const text = formatReturnMessage(record.result);
-    const message = { speaker: 'agent-room', text };
+    const message = { speaker: 'agent-room', text, returnId: record.id };
 
     if (openParent.state?.workbench) {
       const label = originLabel(openParent);
@@ -275,8 +404,9 @@ export function createBoardReturns({
       return false;
     }
 
-    openParent.state.transcript.push(message);
     log(openParent, `**${message.speaker}**\n\n${message.text}\n\n`);
+    openParent.state.transcript.push(message);
+    const transcriptIndex = openParent.state.transcript.length - 1;
     toScreen(openParent, { type: 'message', message: openParent.docs.messageView(message) });
     (openParent.shownReturns ??= new Set()).add(record.id);
     if (saveable(openParent)) {
@@ -287,6 +417,9 @@ export function createBoardReturns({
       }
     } else {
       showHeader(openParent);
+    }
+    if (allowRound && !record.roundStartedAt) {
+      queueReturnRound(openParent, record.id, transcriptIndex);
     }
     return true;
   }
@@ -303,11 +436,14 @@ export function createBoardReturns({
       if (parentResolved.status === 'found') notifyClosedParent(ctx, rec, parentResolved);
       return false;
     }
-    if (ctx.shownReturns?.has(rec.id)) return false;
+    if (alreadyInParent(ctx, rec.id)) {
+      if (!ctx.shownReturns?.has(rec.id)) markDelivered(ctx.cwd, rec.id);
+      return false;
+    }
     const text = formatReturnMessage(rec.result);
-    const message = { speaker: 'agent-room', text };
-    ctx.state.transcript.push(message);
+    const message = { speaker: 'agent-room', text, returnId: rec.id };
     log(ctx, `**${message.speaker}**\n\n${message.text}\n\n`);
+    ctx.state.transcript.push(message);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(message) });
     (ctx.shownReturns ??= new Set()).add(rec.id);
     if (saveable(ctx)) {
@@ -352,7 +488,7 @@ export function createBoardReturns({
     const parentReal = realOr(parentResolved.dir);
     const openParent = siblings(ctx).find((c) => !c.stopped && c.board?.dir && realOr(c.board.dir) === parentReal);
     if (openParent) {
-      return deliverToOpenParent(openParent, record);
+      return deliverToOpenParent(openParent, record, { allowRound: true });
     }
 
     const isClosed = parentResolved.rootDir === 'discussions' && closedBoards(ctx).includes(parentResolved.name);
@@ -563,6 +699,7 @@ export function createBoardReturns({
 
   return {
     BOARD_RETURN_DELIVER,
+    BOARD_RETURN_ROUND,
     returnsFile,
     readRecords,
     registerReturn,
@@ -573,6 +710,7 @@ export function createBoardReturns({
     onBoardDeleted,
     deliverPendingReturns,
     deliverQueuedReturn,
+    runBoardReturnRound,
     onCheckpointSaved,
     waitingForParent,
     formatReturnMessage,

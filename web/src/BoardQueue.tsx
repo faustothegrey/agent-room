@@ -757,15 +757,20 @@ export function BoardQueue({
         <p>{startTarget.queuedBoard.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
         <pre className="queue-confirm-text">{startTarget.queuedBoard.body}</pre>
         {startTarget.queuedBoard.source?.status === 'available' && (
-          <label className="queue-check">
-            <input
-              type="checkbox"
-              checked={startTarget.sendBack}
-              disabled={startBusy}
-              onChange={(e) => setStartTarget((cur) => (cur ? { ...cur, sendBack: e.target.checked } : null))}
-            />
-            <span>Send result back to {startTarget.queuedBoard.source.title}</span>
-          </label>
+          <>
+            <label className="queue-check">
+              <input
+                type="checkbox"
+                checked={startTarget.sendBack}
+                disabled={startBusy}
+                onChange={(e) => setStartTarget((cur) => (cur ? { ...cur, sendBack: e.target.checked } : null))}
+              />
+              <span>Send result back to {startTarget.queuedBoard.source.title}</span>
+            </label>
+            {startTarget.queuedBoard.source.kind !== 'workbench' && (
+              <p className="settings-hint">Starts one round there if that board is open, idle and above the quota floor.</p>
+            )}
+          </>
         )}
         {startTarget.error && !startTarget.changed && !startTarget.ambiguous && <p role="alert" className="queue-error">{startTarget.error}</p>}
         <div className="queue-dialog-actions">

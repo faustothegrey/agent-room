@@ -648,10 +648,39 @@ it('supports send-back checkbox in Add/Edit and Start dialog, notes scheduled st
   const startDialog = screen.getByRole('dialog', { name: 'Start Return sprint' });
   const startCheck = within(startDialog).getByRole('checkbox', { name: 'Send result back to Alpha' }) as HTMLInputElement;
   expect(startCheck.checked).toBe(true);
+  expect(startDialog.textContent).toContain('Starts one round there if that board is open, idle and above the quota floor.');
   await user.click(startCheck);
   expect(startCheck.checked).toBe(false);
   await user.click(within(startDialog).getByRole('button', { name: 'Start and send' }));
   await waitFor(() => expect(queuePosts.some((p) => p.action === 'start' && p.sendBack === false)).toBe(true));
+
+  // When the parent is a workbench, the "Starts one round..." hint is hidden.
+  cleanup();
+  queuedBoards = [
+    makeQueuedBoard({
+      id: 'wb-parent.md',
+      kind: 'sprint',
+      title: 'Child of WB',
+      from: 'discussions/2026-12-12-wb',
+      source: {
+        status: 'available',
+        from: 'discussions/2026-12-12-wb',
+        ref: 'discussions/2026-12-12-wb',
+        title: 'WB Parent',
+        kind: 'workbench',
+        url: '/r/wb/__room',
+        peekRef: '2026-12-12-wb',
+      },
+      sendBack: true,
+      body: 'Work for WB',
+    }),
+  ];
+  setup();
+  await user.click(await screen.findByLabelText('Queue actions for Child of WB'));
+  await user.click(screen.getByRole('button', { name: 'Start' }));
+  const wbStartDialog = screen.getByRole('dialog', { name: 'Start Child of WB' });
+  expect(within(wbStartDialog).getByRole('checkbox', { name: 'Send result back to WB Parent' })).toBeTruthy();
+  expect(wbStartDialog.textContent).not.toContain('Starts one round there');
 
   // Retry Start pre-fills from pendingSendBack (overriding the queue file's sendBack).
   cleanup();

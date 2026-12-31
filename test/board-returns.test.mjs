@@ -46,7 +46,7 @@ function makeBoardDir(root, relPath, { workbench = false, research = false, tran
   return dir;
 }
 
-function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost = false, failLogOn = null, multi = true } = {}) {
+function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost = false, failLogOn = null, multi = true, runRoundFn = null, checkReturnQuota = null, checkReturnLapQuota = null, hasPendingInput = null } = {}) {
   const notes = [];
   const screenEvents = [];
   const workerLog = [];
@@ -179,7 +179,7 @@ function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost
     },
     toScreen: (c, ev) => { screenEvents.push({ ctx: c, ev }); },
     showHeader: () => {},
-    runRound: async () => ({ outcome: 'completed' }),
+    runRound: runRoundFn ?? (async () => ({ outcome: 'completed' })),
     refreshWorker: async () => {},
     laneOf: (c) => (c.board && !c.state?.brainstorm ? c.board.name : null),
     boardsWorkshop,
@@ -201,11 +201,14 @@ function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost
     saveClosed: () => {},
     postWorkbenchMessage: (c, { message, origin, owner }) => {
       if (failWorkbenchPost) throw new Error('Simulated workbench post failure');
-      const view = { ...c.docs.messageView(message), origin, owner };
+      const view = { ...c.docs.messageView(message), origin, owner, ...(message.returnId && { returnId: message.returnId }) };
       workerLog.push(view);
       screenEvents.push({ ctx: c, ev: { type: 'work', message: view } });
       return view;
     },
+    ...(hasPendingInput ? { hasPendingInput } : {}),
+    ...(checkReturnQuota ? { checkReturnQuota } : {}),
+    ...(checkReturnLapQuota ? { checkReturnLapQuota } : {}),
   });
 
   return { boards, makeCtx, notes, screenEvents, workerLog, contexts, queuedLines };
@@ -1024,4 +1027,238 @@ test('Case 4: failed start after board creation remembers the User sendBack choi
   const view2 = qReloaded2.listQueuedBoards(room).find((b) => b.id === added2.id);
   assert.equal(view2.sendBack, true);
   assert.equal(view2.pendingSendBack, false);
+});
+
+test('Step 2: idle parent runs one round with agents receiving result once; two results share one round; auto dev paused stays paused', async (t) => {
+  const { root } = makeGitRoom(t);
+  const parentName = '2026-12-31-idle-parent';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+  const child1 = '2026-12-31-child-r1';
+  const child1Dir = makeBoardDir(root, `discussions/${child1}`);
+  const child2 = '2026-12-31-child-r2';
+  const child2Dir = makeBoardDir(root, `discussions/${child2}`);
+
+  const rounds = [];
+  const h = makeHarness(root, {
+    runRoundFn: async (line, ctx, opts) => {
+      const seenBefore = ctx.state.seen.get('Claude') ?? 0;
+      const unseen = ctx.state.transcript.slice(seenBefore);
+      rounds.push({ line, speaker: opts.speaker, run: opts.run, unseen, hasBeforeLap: typeof opts.beforeLap === 'function' });
+      ctx.state.transcript.push({ speaker: opts.speaker, text: line });
+      ctx.state.transcript.push({ speaker: 'Claude', text: 'Noted.' });
+      ctx.state.seen.set('Claude', ctx.state.transcript.length);
+      return { outcome: 'completed' };
+    },
+  });
+  const parentCtx = h.makeCtx({ dir: parentDir, name: parentName, title: 'Idle Parent' });
+  parentCtx.autoDev = { status: 'paused', cycle: 1, max: 5, reason: 'paused by user', waiting: false };
+  h.boards.captureRound(parentCtx);
+  h.makeCtx({ dir: child1Dir, name: child1, title: 'Child R1' });
+  h.makeCtx({ dir: child2Dir, name: child2, title: 'Child R2' });
+
+  for (const [name, title] of [[child1, 'Child R1'], [child2, 'Child R2']]) {
+    await h.boards.startQueueBoard(parentCtx, {
+      queuedBoard: { kind: 'sprint', title, from: `discussions/${parentName}`, body: 'go' },
+      pendingBoardRef: `discussions/${name}`,
+      scheduled: false,
+      sendBack: true,
+      sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+    });
+  }
+
+  // Both children finish before the queued round starts -> only ONE sentinel queued, both share ONE round!
+  await h.boards.closeNamedBoard(parentCtx, child1);
+  await h.boards.closeNamedBoard(parentCtx, child2);
+  assert.deepEqual(h.queuedLines.get(parentCtx), [h.boards.BOARD_RETURN_ROUND]);
+
+  const ran = await h.boards.runBoardReturnRound(parentCtx);
+  assert.equal(ran, true);
+  assert.equal(rounds.length, 1);
+  assert.equal(rounds[0].speaker, 'agent-room');
+  assert.equal(rounds[0].run, null);
+  assert.match(rounds[0].line, /The result above comes from a board this one was waiting for/);
+  assert.equal(rounds[0].unseen.length, 2, 'agents see both returned results once');
+  assert.equal(parentCtx.autoDev.status, 'paused', 'paused auto dev stays paused');
+
+  // Records are marked roundStartedAt on disk -> running again does nothing.
+  const recs = h.boards.readBoardReturns(root);
+  assert.equal(recs.every((r) => !!r.roundStartedAt), true);
+  assert.equal(await h.boards.runBoardReturnRound(parentCtx), false);
+});
+
+test('Step 2: busy, input waiting, auto dev running, workbench, no enabled agents, closing, and User message before queued round start no round', async (t) => {
+  const { root } = makeGitRoom(t);
+  let roundCount = 0;
+  let pendingInput = false;
+  const h = makeHarness(root, {
+    hasPendingInput: () => pendingInput,
+    runRoundFn: async () => { roundCount++; return { outcome: 'completed' }; },
+  });
+
+  // Helper to create parent + child, register return, close child.
+  async function runCase(parentName, childName, setupParent) {
+    const pDir = makeBoardDir(root, `discussions/${parentName}`);
+    const cDir = makeBoardDir(root, `discussions/${childName}`);
+    const pCtx = h.makeCtx({ dir: pDir, name: parentName, title: parentName });
+    h.boards.captureRound(pCtx);
+    h.makeCtx({ dir: cDir, name: childName, title: childName });
+    await h.boards.startQueueBoard(pCtx, {
+      queuedBoard: { kind: 'sprint', title: childName, from: `discussions/${parentName}`, body: 'go' },
+      pendingBoardRef: `discussions/${childName}`,
+      scheduled: false,
+      sendBack: true,
+      sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+    });
+    setupParent(pCtx);
+    await h.boards.closeNamedBoard(pCtx, childName);
+    return pCtx;
+  }
+
+  // 1. Input waiting -> no round queued.
+  pendingInput = true;
+  const pInput = await runCase('2026-12-31-p-input', '2026-12-31-c-input', () => {});
+  assert.equal(h.queuedLines.get(pInput), undefined);
+  pendingInput = false;
+
+  // 2. Auto dev running -> no round queued.
+  const pAuto = await runCase('2026-12-31-p-auto', '2026-12-31-c-auto', (p) => {
+    p.autoDev = { status: 'running', cycle: 1, max: 5, reason: null, waiting: false };
+  });
+  assert.equal(h.queuedLines.get(pAuto), undefined);
+
+  // 3. No enabled agents -> no round queued.
+  const pDisabled = await runCase('2026-12-31-p-disabled', '2026-12-31-c-disabled', (p) => {
+    p.state.disabledAgents = ['Claude', 'Codex'];
+  });
+  assert.equal(h.queuedLines.get(pDisabled), undefined);
+
+  // 4. Busy parent -> only BOARD_RETURN_DELIVER queued, never BOARD_RETURN_ROUND.
+  const pBusy = await runCase('2026-12-31-p-busy', '2026-12-31-c-busy', (p) => { p.busy = true; });
+  assert.deepEqual(h.queuedLines.get(pBusy), [h.boards.BOARD_RETURN_DELIVER]);
+  pBusy.busy = false;
+  h.boards.deliverQueuedReturn(pBusy);
+  assert.equal(roundCount, 0);
+
+  // 5. User message arrives before queued round runs -> queued round is skipped!
+  const pUser = await runCase('2026-12-31-p-user', '2026-12-31-c-user', () => {});
+  assert.deepEqual(h.queuedLines.get(pUser), [h.boards.BOARD_RETURN_ROUND]);
+  pUser.state.transcript.push({ speaker: 'User', text: 'I am already handling it.' });
+  assert.equal(await h.boards.runBoardReturnRound(pUser), false);
+  assert.equal(roundCount, 0);
+
+  // 6. Workbench parent -> never queues a round.
+  const wbDir = makeBoardDir(root, 'discussions/2026-12-31-p-wb', { workbench: true, transcript: false });
+  const cWbDir = makeBoardDir(root, 'discussions/2026-12-31-c-wb');
+  const wbCtx = h.makeCtx({ dir: wbDir, name: '2026-12-31-p-wb', title: 'WB', workbench: true });
+  h.makeCtx({ dir: cWbDir, name: '2026-12-31-c-wb', title: 'CW' });
+  await h.boards.startQueueBoard(wbCtx, {
+    queuedBoard: { kind: 'sprint', title: 'CW', from: 'discussions/2026-12-31-p-wb', body: 'go' },
+    pendingBoardRef: 'discussions/2026-12-31-c-wb',
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await h.boards.closeNamedBoard(wbCtx, '2026-12-31-c-wb');
+  assert.equal(h.queuedLines.get(wbCtx), undefined);
+  assert.equal(roundCount, 0);
+});
+
+test('Step 2: Continue/Restart start no round; checkpoint already containing returnId does not duplicate on Resume', async (t) => {
+  const { root } = makeGitRoom(t);
+  const parentName = '2026-12-31-crash-parent';
+  const parentDir = makeBoardDir(root, `discussions/${parentName}`);
+  const childName = '2026-12-31-crash-child';
+  const childDir = makeBoardDir(root, `discussions/${childName}`);
+
+  let roundCount = 0;
+  const h1 = makeHarness(root, { runRoundFn: async () => { roundCount++; return { outcome: 'completed' }; } });
+  const parentCtx = h1.makeCtx({ dir: parentDir, name: parentName, title: 'Crash Parent' });
+  h1.boards.captureRound(parentCtx);
+  h1.makeCtx({ dir: childDir, name: childName, title: 'Crash Child' });
+
+  await h1.boards.startQueueBoard(parentCtx, {
+    queuedBoard: { kind: 'sprint', title: 'Crash Child', from: `discussions/${parentName}`, body: 'go' },
+    pendingBoardRef: `discussions/${childName}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await h1.boards.closeNamedBoard(parentCtx, childName);
+  const rec = h1.boards.readBoardReturns(root)[0];
+  assert.equal(parentCtx.state.transcript[0].returnId, rec.id);
+
+  // Simulate crash window: checkpoint already has the message with returnId, but returns.json still says pending-delivery!
+  const file = h1.boards.boardReturnsFile(root);
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  raw.records[0].status = 'pending-delivery';
+  raw.records[0].deliveredAt = null;
+  writeFileSync(file, JSON.stringify(raw, null, 2));
+
+  // Fresh harness (Restart) resumes parent -> recognizes returnId in checkpoint, marks delivered, does NOT duplicate or start a round!
+  const h2 = makeHarness(root, { runRoundFn: async () => { roundCount++; return { outcome: 'completed' }; } });
+  const resumed = h2.makeCtx({});
+  await h2.boards.resumeBoard(resumed, parentName);
+  assert.equal(resumed.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1, 'never duplicated after crash window');
+  assert.equal(h2.boards.readBoardReturns(root)[0].status, 'delivered');
+  assert.equal(h2.queuedLines.get(resumed), undefined, 'Continue/Resume starts no round');
+  assert.equal(roundCount, 0);
+});
+
+test('Step 2: quota guard blocks start below floor and stops early between laps', async (t) => {
+  const { root } = makeGitRoom(t);
+  const p1Name = '2026-12-31-q-parent-1';
+  const p1Dir = makeBoardDir(root, `discussions/${p1Name}`);
+  const c1Name = '2026-12-31-q-child-1';
+  const c1Dir = makeBoardDir(root, `discussions/${c1Name}`);
+
+  let roundStarts = 0;
+  const hLow = makeHarness(root, {
+    checkReturnQuota: async () => ({ ok: false, reason: 'claude 5h quota is 12% (below 20% floor)' }),
+    runRoundFn: async () => { roundStarts++; return { outcome: 'completed' }; },
+  });
+  const p1 = hLow.makeCtx({ dir: p1Dir, name: p1Name, title: 'Quota Parent 1' });
+  hLow.boards.captureRound(p1);
+  hLow.makeCtx({ dir: c1Dir, name: c1Name, title: 'Quota Child 1' });
+  await hLow.boards.startQueueBoard(p1, {
+    queuedBoard: { kind: 'sprint', title: 'Quota Child 1', from: `discussions/${p1Name}`, body: 'go' },
+    pendingBoardRef: `discussions/${c1Name}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await hLow.boards.closeNamedBoard(p1, c1Name);
+  assert.equal(await hLow.boards.runBoardReturnRound(p1), false);
+  assert.equal(roundStarts, 0, 'no round starts when quota is below floor');
+  assert.equal(p1.state.transcript.filter((m) => m.speaker === 'agent-room').length, 1, 'result stays shown');
+  assert.ok(hLow.notes.some((n) => n.error && /below 20% floor/.test(n.text)), 'reason reported in parent');
+
+  // Between laps: quota passes before start, then fails on lap 2 via beforeLap.
+  const p2Name = '2026-12-31-q-parent-2';
+  const p2Dir = makeBoardDir(root, `discussions/${p2Name}`);
+  const c2Name = '2026-12-31-q-child-2';
+  const c2Dir = makeBoardDir(root, `discussions/${c2Name}`);
+  let lap2Reason = null;
+  const hLap = makeHarness(root, {
+    checkReturnQuota: async () => ({ ok: true }),
+    checkReturnLapQuota: async (_c, _providers, lap) => (lap >= 2 ? 'Stopped early: claude 5h quota is 15% (below 20% floor).' : null),
+    runRoundFn: async (_line, _ctx, opts) => {
+      roundStarts++;
+      lap2Reason = await opts.beforeLap(2);
+      return { stoppedReason: lap2Reason };
+    },
+  });
+  const p2 = hLap.makeCtx({ dir: p2Dir, name: p2Name, title: 'Quota Parent 2' });
+  hLap.boards.captureRound(p2);
+  hLap.makeCtx({ dir: c2Dir, name: c2Name, title: 'Quota Child 2' });
+  await hLap.boards.startQueueBoard(p2, {
+    queuedBoard: { kind: 'sprint', title: 'Quota Child 2', from: `discussions/${p2Name}`, body: 'go' },
+    pendingBoardRef: `discussions/${c2Name}`,
+    scheduled: false,
+    sendBack: true,
+    sendToBoard: async (_target, _qb, { onAccepted }) => { onAccepted?.(); return {}; },
+  });
+  await hLap.boards.closeNamedBoard(p2, c2Name);
+  assert.equal(await hLap.boards.runBoardReturnRound(p2), true);
+  assert.equal(roundStarts, 1);
+  assert.match(lap2Reason, /below 20% floor/);
 });

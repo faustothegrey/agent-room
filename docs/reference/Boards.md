@@ -108,12 +108,15 @@ Your first message asks Claude for a short title (using no tools or saved sessio
   - the child is closed with no unmerged worker commits left → **concluded**;
   - the child is closed with pending worker work (including on a workbench) or discarded → **closed without merging**.
   An explicit brainstorm Close covers both single-context and multi-context close paths; switching boards, cancelling Close, or a failed Close sends nothing. A failure to send never fails a merge or Close: it is reported and the record is kept for retry.
-- Delivery adds one `agent-room` message to the parent's conversation and transcript naming the child's title, path, outcome, and pointer to its closing statement (or for a brainstorm, its latest summary and transcripts). It does not start a round or pause auto dev:
+- Delivery adds one `agent-room` message to the parent's conversation and transcript naming the child's title, path, outcome, and pointer to its closing statement (or for a brainstorm, its latest summary and transcripts). It does not start, resume, or pause auto dev:
+  - When a result arrives while the parent is open, not closing, not a workbench, has enabled discussion agents, and is idle (no round or summary running, no input waiting, and auto dev not running — a paused run stays paused), agent-room queues one discussion round in the parent's input queue opened by a short `agent-room` prompt (`BOARD_RETURN_ROUND_PROMPT` in `src/instructions.mjs`). Multiple results arriving before the round starts share one round; if a round already happened meanwhile or conditions no longer hold when its turn comes, it is skipped.
+  - Before starting that round (with one refresh of stale readings) and before each later lap, agent-room checks the enabled discussion agents' providers against the room's quota floor; if below the floor or unreadable, it starts no round (or stops early), keeps the result shown, and reports why in the parent. Starting the round is recorded on disk before it begins so at most one round runs per result even across Reload or Restart, and normal round rules (auto-summary where enabled, "your turn" attention) apply.
+  - Results shown by Continue, Resume, Start fresh, Restart, or after a busy turn never start a round; workbenches never start one.
   - If a turn is running in the parent, the message is queued so no agent's `seen` position skips it.
   - If the parent is a workbench, the result appears in its **Worker** tab.
   - If the parent is paused, the result waits and is delivered on Continue, Resume, or Start fresh.
   - If the parent is closed or currently closing, it is not reopened: a room notice announces the result immediately, and Resume or Start fresh delivers it. If a Close in progress is cancelled or fails, the result is delivered to the still-open parent.
-  - A return record is marked delivered only once the message is saved in the parent's checkpoint (so resuming a closed or session-less board, starting fresh, or delivering to a newly opened workbench without a checkpoint yet shows the message once in the open board and keeps it pending until the next checkpoint save, so a Restart before that save does not lose it and a Restart after never delivers it twice).
+  - A return record is marked delivered only once the message is saved in the parent's checkpoint, and the saved message records the return ID so Resume/Continue recognizes it even after a crash between saving the checkpoint and updating `returns.json` (never duplicating it on Restart or Resume).
 
 ### Switching and opening rooms
 

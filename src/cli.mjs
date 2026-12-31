@@ -360,6 +360,7 @@ function lineQueue() {
   let wake = null;
   return {
     push(line) { lines.push(line); wake?.(); },
+    get pending() { return lines.length; },
     closed: false,
     async *[Symbol.asyncIterator]() {
       try {
