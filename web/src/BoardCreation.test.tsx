@@ -50,8 +50,9 @@ it('places creation buttons in their matching collapsible sections', async () =>
 
 it('requires a second click in a started single-session room and lets the warning expire', async () => {
   setup({ multi: false }); const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: 'New brainstorm' }));
-  const button = screen.getByRole('button', { name: 'New brainstorm' });
+  const boards = within(screen.getByLabelText('Boards'));
+  await user.click(boards.getByRole('button', { name: 'New brainstorm' }));
+  const button = boards.getByRole('button', { name: 'New brainstorm' });
   const details = button.closest('details')!;
   expect(says()).toEqual([]); expect(button.classList.contains('armed')).toBe(true);
   await user.click(within(details).getByText('Brainstorms (0)'));

@@ -12,7 +12,7 @@ import { providerHealth } from './RoomZones';
 import { Notes, NOTES_DRAFT_KEY, type NoteDraft, type NotesApi } from './Notes';
 import { Office, computePassedAgents } from './Office';
 import { createVoiceAnnouncer, isSpeechSupported, VOICE_ENABLED_KEY, type VoiceAnnouncer } from './voiceAnnouncements';
-import { BoardList, removeFromBoardOrder } from './BoardList';
+import { BoardList, boardCreationTooltip, removeFromBoardOrder } from './BoardList';
 import { boardRowStatus, boardRowStatusInput, type RowState } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
 import { AttachButton, AttachmentChips, AttachmentPicker, attachmentError, encodeAttachments } from './Attachments';
@@ -21,6 +21,13 @@ import type { BoardKind, BoardTrail, CancelReturnRequest, ContinuedFromInfo, Fin
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
 const SNAP_SIZE = 80;
+const BOARD_CREATION_ACTIONS: readonly [kind: BoardKind, command: string, label: string][] = [
+  ['sprint', '/new', 'New sprint'],
+  ['workbench', '/workbench', 'New workbench'],
+  ['analysis', '/analysis', 'New analysis'],
+  ['research', '/research', 'New research'],
+  ['brainstorm', '/brainstorm', 'New brainstorm'],
+];
 const AUTO_DEV_FINISHED_MS = 10_000;
 const HEADER_BOARD_STATES: ReadonlySet<RowState> = new Set(['finished', 'work ready', 'ready for auto dev', 'waiting for input']);
 const WORKER_TARGET_KEY = 'agent-room:worker-target';
@@ -1905,6 +1912,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const canClose = !!(canAct && policy?.current.canClose);
   const canCancel = !!(canAct && policy?.current.canCancel);
   const currentConversions = canAct ? (policy?.current.conversions ?? []) : [];
+  const showFollowUpPermission = canAct && room && (policy ? policy.current.hasAgents : !room.workbench);
+  const hasBoardActions = canSummary || showFollowUpPermission || (!!room?.active && currentConversions.length > 0) || canClose;
+  const creationActions = canAct ? BOARD_CREATION_ACTIONS.filter(([kind]) => canCreate(kind)) : [];
+  const hasCreationActions = creationActions.length > 0;
   const showTalkTab = peek ? !!policy?.kinds[peek.kind]?.hasAgents : !!policy?.current.hasAgents;
   const showWorkTab = peek ? !!policy?.kinds[peek.kind]?.hasWorkerTab : !!policy?.current.hasWorkerTab;
   // The status line under the title, for the selected tab (talkStatus on /__room): the closing
@@ -2329,11 +2340,11 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     <div ref={panel} id="main-panel" className={'next-layout' + (layout.stacked ? ' stacked' : '') + (layout.sideClosed ? ' closed side-closed' : '')} style={{ '--left': layout.left ? layout.left + 'px' : '55%', '--top': layout.top ? layout.top + 'px' : '55%' } as React.CSSProperties}>
     <div id="disc-header" className={peek ? 'peeking' : waitingForFirstMessage ? 'new-board' : undefined} aria-label="Current discussion">
     {phoneLayout && <button type="button" id="phone-menu-toggle" className="phone-menu-btn" aria-label={phoneMenuOpen ? 'Close menu' : 'Menu'} title={phoneMenuOpen ? 'Close menu' : 'Menu'} aria-expanded={phoneMenuOpen} aria-controls="control-bar" data-server-state={serverState ?? undefined} onClick={() => setPhoneMenuOpen((open) => !open)}><span aria-hidden="true">☰</span><i className="menu-server-dot" aria-hidden="true" /></button>}
-    {(canSummary || canAct || (phoneLayout && (!!continuedFrom || !!visibleTrail || waitingReturns.length > 0))) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
+    {(hasBoardActions || hasCreationActions || (phoneLayout && (!!continuedFrom || !!visibleTrail || waitingReturns.length > 0))) && <details ref={actionsMenu} id="actions-menu" className="menu actions-menu" onToggle={(event) => { if (event.currentTarget.open) { setRowMenu(null); refreshWorker(); } }}>
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
-        {canAct && room && (policy ? policy.current.hasAgents : !room.workbench) && (
+        {showFollowUpPermission && room && (
           <label
             className="menu-check"
             title="Allow this board's agents to schedule one queued follow-up (a workbench included) through an agreed summary. Spent as soon as an appointment is saved."
@@ -2349,9 +2360,6 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
             </span>
           </label>
         )}
-        {canAct && canCreate('workbench') && <button type="button" title="Open a workbench: a special kind of sprint with only the worker (no agents), for one small fix. Your first message names it and goes straight to the worker." onClick={() => runAction('workbench', '/workbench', !room?.multi && !!room?.started)}>{armedActions.workbench ? 'Click again: this session ends and the chat clears' : 'New workbench'}</button>}
-        {canAct && canCreate('analysis') && <button type="button" title="Open an analysis board: analyze source documents and maintain shared facts in knowledge/, with no worker, saved in discussions/ with a .analysis marker." onClick={() => runAction('analysis', '/analysis', !room?.multi && !!room?.started)}>{armedActions.analysis ? 'Click again: this session ends and the chat clears' : 'New analysis'}</button>}
-        {canAct && canCreate('research') && <button type="button" title="Open a research board: investigate one question with no worker, saved in discussions/ with a .research marker." onClick={() => runAction('research', '/research', !room?.multi && !!room?.started)}>{armedActions.research ? 'Click again: this session ends and the chat clears' : 'New research'}</button>}
         {room?.active && currentConversions.map((target) => target === 'analysis'
           ? <button key={target} type="button" title={room.research ? 'Keep the folder and start fresh analysis sessions; linked recurring tasks are turned off.' : 'Move it to discussions/ with a .analysis marker: the same agents start fresh sessions with the analyzing rulebook, briefed from its transcripts and latest summary.'} onClick={() => runAction('convert-analysis', '/convert ' + room.active + ' analysis', true)}>{armedActions['convert-analysis'] ? room.research ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/ as an analysis board' : 'Turn into an analysis board'}</button>
           : target === 'research'
@@ -2359,9 +2367,15 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           : <button key={target} type="button" title={room.research ? 'Keep the folder and start fresh sprint sessions; linked recurring tasks are turned off.' : 'Move this brainstorm to discussions/: its agents keep their sessions and are told the new folder.'} onClick={() => runAction('convert', '/convert ' + room.active, true)}>{armedActions.convert ? room.research ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/' : 'Turn into a sprint'}</button>)}
         {canClose && <button type="button" title={`Close this ${room?.brainstorm ? 'brainstorm' : room?.workbench ? 'workbench' : room?.research ? 'research board' : room?.analysis ? 'analysis board' : 'sprint'}: its agents stop; the other open boards stay. Its checkpoint is kept: Resume it from ${room?.brainstorm ? 'Brainstorms' : room?.research ? 'Research' : room?.analysis ? 'Analysis' : 'Sprints'}.`} onClick={() => runAction('close', '/close', !!room?.started)}>{armedActions.close ? `Click again: this ${room?.brainstorm ? 'brainstorm' : room?.workbench ? 'workbench' : room?.research ? 'research board' : room?.analysis ? 'analysis board' : 'sprint'} closes (its agents stop)` : closeLabel}</button>}
         {canClose && lane && !room?.closedBoards?.includes(lane) && mergeControls(lane)}
-        {phoneLayout && continuedFrom && <>{(canSummary || canAct) && <hr aria-hidden="true" />}{renderContinuedFrom(true)}</>}
-        {phoneLayout && visibleTrail && <>{(canSummary || canAct || !!continuedFrom) && <hr aria-hidden="true" />}{renderTrail(true)}</>}
-        {phoneLayout && waitingReturns.length > 0 && <>{(canSummary || canAct || !!continuedFrom || !!visibleTrail) && <hr aria-hidden="true" />}{renderWaitingReturns(true)}</>}
+        {hasBoardActions && hasCreationActions && <hr aria-hidden="true" />}
+        {room && creationActions.map(([kind, command, label]) => (
+          <button key={kind} type="button" title={boardCreationTooltip(kind, room)} onClick={() => runAction(kind, command, !room.multi && !!room.started)}>
+            {armedActions[kind] ? 'Click again: this session ends and the chat clears' : label}
+          </button>
+        ))}
+        {phoneLayout && continuedFrom && <>{(hasBoardActions || hasCreationActions) && <hr aria-hidden="true" />}{renderContinuedFrom(true)}</>}
+        {phoneLayout && visibleTrail && <>{(hasBoardActions || hasCreationActions || !!continuedFrom) && <hr aria-hidden="true" />}{renderTrail(true)}</>}
+        {phoneLayout && waitingReturns.length > 0 && <>{(hasBoardActions || hasCreationActions || !!continuedFrom || !!visibleTrail) && <hr aria-hidden="true" />}{renderWaitingReturns(true)}</>}
       </div>
     </details>}
     <div id="disc-info"><h1 id="disc" data-active={!peek && !remote && room?.active ? 'true' : 'false'}>{titleIcon && <><span title={titleIcon.label} aria-hidden="true">{titleIcon.icon}</span>{' '}</>}{title}</h1>

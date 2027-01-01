@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
 import { withBoardPolicy } from './test-policy';
@@ -16,6 +16,8 @@ const fetchMock = vi.fn();
 const reset = (extra: object = {}, event: object = {}) => Source.current.send({ type: 'reset', room: { ...room, ...extra }, messages: [], input: true, peek: null, doc: null, ...event });
 const setup = (extra: object = {}) => { render(<App version="one" refresh={() => {}} />); reset(extra); };
 const says = () => fetchMock.mock.calls.filter(([url]) => url === '__say').map(([, init]) => JSON.parse(init.body).text);
+const actions = () => document.getElementById('actions-menu')!;
+const menuRows = () => Array.from(actions().querySelector('.menu-items')!.children, (row) => row.matches('hr') ? 'divider' : row.textContent?.trim().replace(/\s+/g, ' '));
 beforeEach(() => { localStorage.clear(); fetchMock.mockReset(); fetchMock.mockImplementation(async (url: string) => ({ ok: true, text: async () => '', json: async () => url.includes('detail=1') ? { files: [], unviewable: [], branch: null } : [] })); vi.stubGlobal('fetch', fetchMock); vi.stubGlobal('EventSource', Source); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -38,6 +40,52 @@ it('requires two clicks to convert a brainstorm to a discussion or research', as
   await user.click(screen.getByLabelText('Discussion actions')); await user.click(screen.getByRole('button', { name: 'Turn into research' }));
   expect(says()).toHaveLength(1); await user.click(screen.getByRole('button', { name: 'Click again: it moves to discussions/ as a research board' }));
   await waitFor(() => expect(says()).toContain('/convert brainstorms/2026-11-01-idea research'));
+});
+
+it.each([['New sprint', '/new'], ['New brainstorm', '/brainstorm']])('sends %s from Actions immediately in a multi-board room', async (label, command) => {
+  setup();
+  const user = userEvent.setup();
+  await user.click(screen.getByLabelText('Discussion actions'));
+  await user.click(within(actions()).getByRole('button', { name: label }));
+  await waitFor(() => expect(says()).toEqual([command]));
+});
+
+it.each([['New sprint', '/new'], ['New brainstorm', '/brainstorm']])('confirms %s before ending a started single-session board', async (label, command) => {
+  setup({ multi: false });
+  const user = userEvent.setup();
+  await user.click(screen.getByLabelText('Discussion actions'));
+  await user.click(within(actions()).getByRole('button', { name: label }));
+  expect(says()).toEqual([]);
+  await user.click(within(actions()).getByRole('button', { name: 'Click again: this session ends and the chat clears' }));
+  await waitFor(() => expect(says()).toEqual([command]));
+});
+
+it('keeps current-board actions above a divider and creation actions in order', async () => {
+  setup({ active: 'brainstorms/2026-11-01-idea', brainstorm: true });
+  await userEvent.setup().click(screen.getByLabelText('Discussion actions'));
+  expect(menuRows()).toEqual([
+    'Summarize', expect.stringContaining('Allow one scheduled follow-up'),
+    'Turn into a sprint', 'Turn into research', 'Close brainstorm',
+    'divider', 'New sprint', 'New workbench', 'New research', 'New brainstorm',
+  ]);
+});
+
+it('separates the phone links from the groups that are present', () => {
+  vi.stubGlobal('innerWidth', 390);
+  const workbench = {
+    workbench: true,
+    multi: false,
+    continuedFrom: { status: 'unavailable', from: 'discussions/missing' },
+    trail: { earlier: [{ status: 'unavailable', from: 'discussions/earlier', verb: 'builds on', reason: null }], later: [] },
+    waitingReturns: [{ id: 'child', childTitle: 'Child board', childRef: 'discussions/child', childKind: 'research', url: null }],
+  };
+  setup(workbench);
+  const phoneRows = [expect.stringContaining('Source unavailable'), 'divider', expect.stringContaining('Trail: 1 earlier'), 'divider', expect.stringContaining('Waiting for Child board')];
+  expect(menuRows()).toEqual(['New sprint', 'New workbench', 'New research', 'New brainstorm', 'divider', ...phoneRows]);
+  reset(workbench, { input: false });
+  expect(menuRows()).toEqual(phoneRows);
+  reset({}, { input: false });
+  expect(menuRows()).toEqual(['Summarize']);
 });
 
 it('shows pending-work Close and confirms before sending the existing command', async () => {
@@ -63,12 +111,14 @@ it('shows the failure from a refused command without sending a second destructiv
   expect(await screen.findByText('Refused')).toBeTruthy(); expect(says()).toEqual(['/summary']);
 });
 
-it('in a data-analysis room, Actions hides New workbench, offers New analysis, and converts brainstorms/research to analysis boards', async () => {
+it('in a data-analysis room, Actions hides sprint and workbench creation, offers analysis and brainstorm creation, and converts brainstorms/research to analysis boards', async () => {
   setup({ roomType: 'data-analysis', active: 'brainstorms/2026-11-01-idea', brainstorm: true });
   const user = userEvent.setup();
   await user.click(screen.getByLabelText('Discussion actions'));
+  expect(within(actions()).queryByRole('button', { name: 'New sprint' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'New workbench' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Turn into a sprint' })).toBeNull();
+  expect(menuRows().slice(-4)).toEqual(['divider', 'New analysis', 'New research', 'New brainstorm']);
   await user.click(screen.getByText('New analysis', { selector: 'button' }));
   await waitFor(() => expect(says()).toContain('/analysis'));
   await user.click(screen.getByLabelText('Discussion actions'));
