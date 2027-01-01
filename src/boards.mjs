@@ -1587,7 +1587,7 @@ async function closeBoard(ctx) {
   const isDefaultEmpty = isDefaultEmptyBoard({ kind, roomType, started: !fresh(ctx) });
   if ((!others.length || !multi(ctx)) && isDefaultEmpty)
     return note(ctx, 'Nothing to close: no board is open here.');
-  if (others.length && multi(ctx) && ctx.replicaOwner) return note(ctx, '✗ This board holds the room\'s replication (its peers and storage): it stays open while others are. Close them first, or Quit room.', true);
+  if (others.length && multi(ctx) && ctx.replicaOwner) return note(ctx, `✗ ${REPLICA_OWNER_KEEP_OPEN}`, true);
   const liveSummary = (ctx.state?.transcript ?? []).findLast((m) => m.speaker === 'Summary' && m.outcome);
   const closingBrainstorm = ctx.state.brainstorm && ctx.board ? {
     dir: ctx.board.dir,
@@ -1621,11 +1621,24 @@ async function closeBoard(ctx) {
   }
 }
 
-function cancelCreation(ctx) {
-  if (!fresh(ctx)) return;
+const REPLICA_OWNER_KEEP_OPEN = 'This board holds the room\'s replication (its peers and storage): it stays open while others are. Close them first, or Quit room.';
+
+function cancelCreationRefusal(ctx) {
   const others = siblings(ctx).filter((c) => c !== ctx && !c.stopped);
-  if (others.length && ctx.replicaOwner) return note(ctx, '✗ This board holds the room\'s replication (its peers and storage): it stays open while others are. Close them first, or Quit room.', true);
-  if (others.length) return closeContext(ctx, others.includes(ctx.creationOrigin) ? ctx.creationOrigin : others[0]);
+  if (others.length && ctx.replicaOwner) return REPLICA_OWNER_KEEP_OPEN;
+  return null;
+}
+
+function cancelCreation(ctx) {
+  if (!fresh(ctx) || ctx.openingWorkbench || (ctx.input?.pending ?? 0) > 0) return;
+  const refusal = cancelCreationRefusal(ctx);
+  if (refusal) return note(ctx, `✗ ${refusal}`, true);
+  const others = siblings(ctx).filter((c) => c !== ctx && !c.stopped);
+  if (others.length) {
+    ctx.stopped = true;
+    showHeader(ctx);
+    return closeContext(ctx, others.includes(ctx.creationOrigin) ? ctx.creationOrigin : others[0]);
+  }
   if (canCancelSingle(boardKindFromState(ctx.state), readRoomType(ctx.cwd))) return closeBoard(ctx);
 }
 
@@ -2150,5 +2163,5 @@ const { cancelClose, closeNamedBoard } = createBoardClose({
   },
 });
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, boardStartIdentity, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, boardStartIdentity, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
 }

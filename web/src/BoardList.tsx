@@ -115,6 +115,7 @@ export interface BoardListProps {
   onArchiveBoard: (path: string, ref: string) => void;
   onCancelClose: (name: string) => void;
   onCreateBoard: (command: string) => void;
+  onRemoveUnstarted: (url: string) => void;
   queueSlot?: ReactNode;
   peersSlot?: ReactNode;
 }
@@ -149,6 +150,7 @@ export function BoardList({
   onArchiveBoard,
   onCancelClose,
   onCreateBoard,
+  onRemoveUnstarted,
   queueSlot,
   peersSlot,
 }: BoardListProps) {
@@ -297,7 +299,16 @@ export function BoardList({
   const openUnstarted = (section: 'sprints' | 'analysis' | 'research' | 'brainstorms') => unstartedOf(section).map((entry) => {
     const allowsWorkReady = entry.kind ? !!policy?.kinds[entry.kind]?.allowsWorkReady : false;
     const state = entry.ongoing || entry.working ? 'ongoing' : !entry.started ? 'not started' : entry.waitingForInput ? 'waiting for input' : entry.readyForAutoDev ? 'ready for auto dev' : entry.workReady && allowsWorkReady ? 'work ready' : entry.finished && allowsWorkReady ? 'finished' : 'idle';
-    return <div className="board-row row discussion-row" key={entry.url}><a href={entry.url}>{entry.workbench ? '🔧 ' : entry.research ? '🔬 ' : entry.analysis ? '📊 ' : ''}{entry.title}</a><div className="local-label" title={state === 'waiting for input' ? entry.waitingReason || undefined : undefined}>{state}{entry.working && section === 'sprints' ? ' · worker working' : ''}</div>{section === 'research' && <div className="local-label">Laps: 0 · Last: — · Next: —</div>}</div>;
+    const showRemove = canRowAct && !entry.started && !entry.working && !entry.workerBusy && !entry.ongoing;
+    const removeReason = entry.cancelDisabledReason || undefined;
+    return <div className="board-row row discussion-row" key={entry.url}>
+      <div className="discussion-block">
+        <a href={entry.url}>{entry.workbench ? '🔧 ' : entry.research ? '🔬 ' : entry.analysis ? '📊 ' : ''}{entry.title}</a>
+        <div className="local-label" title={state === 'waiting for input' ? entry.waitingReason || undefined : undefined}>{state}{entry.working && section === 'sprints' ? ' · worker working' : ''}</div>
+        {section === 'research' && <div className="local-label">Laps: 0 · Last: — · Next: —</div>}
+      </div>
+      {showRemove && <button type="button" className="row-remove" disabled={!!removeReason} title={removeReason ?? `Remove ${entry.title}`} aria-label={`Remove ${entry.title}`} onClick={() => onRemoveUnstarted(entry.url)}>✕</button>}
+    </div>;
   });
 
   const workerNow = room?.open?.find((entry) => entry.current)?.working ? ' · worker working' : '';

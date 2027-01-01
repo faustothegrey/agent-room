@@ -238,3 +238,61 @@ it('hides Cancel for an unstarted sprint in a data-analysis room when it is the 
   reset({ roomType: 'data-analysis', active: null, started: false, multi: true, brainstorm: true, open: [] });
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
 });
+
+it('shows a one-click Remove button on not-started rows for every board kind and targets that row without leaving the current board', async () => {
+  const open = [
+    { url: '/r/live/__room', current: true, title: 'Live', active: 'discussions/2026-11-01-live', kind: 'sprint', brainstorm: false, workbench: false, research: false, analysis: false, started: true, working: false, workerBusy: false, ongoing: false },
+    { url: '/r/new-sprint/__room', current: false, title: 'New sprint (not started)', active: null, kind: 'sprint', brainstorm: false, workbench: false, research: false, analysis: false, started: false, working: false, workerBusy: false, ongoing: false },
+    { url: '/r/new-wb/__room', current: false, title: 'New workbench (not started)', active: null, kind: 'workbench', brainstorm: false, workbench: true, research: false, analysis: false, started: false, working: false, workerBusy: false, ongoing: false },
+    { url: '/r/new-an/__room', current: false, title: 'New analysis board (not started)', active: null, kind: 'analysis', brainstorm: false, workbench: false, research: false, analysis: true, started: false, working: false, workerBusy: false, ongoing: false },
+    { url: '/r/new-res/__room', current: false, title: 'New research board (not started)', active: null, kind: 'research', brainstorm: false, workbench: false, research: true, analysis: false, started: false, working: false, workerBusy: false, ongoing: false },
+    { url: '/r/new-br/__room', current: false, title: 'New brainstorm (not started)', active: null, kind: 'brainstorm', brainstorm: true, workbench: false, research: false, analysis: false, started: false, working: false, workerBusy: false, ongoing: false },
+  ];
+  setup({ open });
+  const user = userEvent.setup();
+  const boards = within(screen.getByLabelText('Boards'));
+  for (const entry of open.slice(1)) {
+    const button = boards.getByRole('button', { name: `Remove ${entry.title}` });
+    expect(button.textContent).toBe('✕');
+    expect(button.getAttribute('title')).toBe(`Remove ${entry.title}`);
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    await user.click(button);
+    const expectedUrl = entry.url.replace(/__room$/, '__say');
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => url === expectedUrl);
+      expect(call).toBeTruthy();
+      expect(JSON.parse(call![1].body)).toEqual({ text: '/cancel' });
+    });
+  }
+  expect(says()).toEqual([]);
+  expect(navigate).not.toHaveBeenCalled();
+  expect(screen.getByRole('heading', { name: 'Live' })).toBeTruthy();
+});
+
+it('hides Remove on started or busy rows and read-only views, and disables it with tooltip for a replication owner', async () => {
+  const replicaReason = "This board holds the room's replication (its peers and storage): it stays open while others are. Close them first, or Quit room.";
+  const base = { current: false, active: null, kind: 'sprint', brainstorm: false, workbench: false, research: false, analysis: false, started: false, working: false, workerBusy: false, ongoing: false };
+  const open = [
+    { url: '/r/live/__room', current: true, title: 'Live', active: 'discussions/2026-11-01-live', kind: 'sprint', brainstorm: false, workbench: false, research: false, analysis: false, started: true, working: false, workerBusy: false, ongoing: false },
+    { ...base, url: '/r/started/__room', title: 'Started board', started: true },
+    { ...base, url: '/r/working/__room', title: 'Working board', working: true },
+    { ...base, url: '/r/wbusy/__room', title: 'Worker busy board', workerBusy: true },
+    { ...base, url: '/r/ongoing/__room', title: 'Ongoing board', ongoing: true },
+    { ...base, url: '/r/replica/__room', title: 'Replica board (not started)', cancelDisabledReason: replicaReason },
+  ];
+  setup({ open });
+  const boards = within(screen.getByLabelText('Boards'));
+  for (const title of ['Started board', 'Working board', 'Worker busy board', 'Ongoing board']) {
+    expect(boards.queryByRole('button', { name: `Remove ${title}` })).toBeNull();
+  }
+  const replicaBtn = boards.getByRole('button', { name: 'Remove Replica board (not started)' }) as HTMLButtonElement;
+  expect(replicaBtn.disabled).toBe(true);
+  expect(replicaBtn.getAttribute('title')).toBe(replicaReason);
+  const user = userEvent.setup();
+  await user.click(replicaBtn);
+  expect(fetchMock.mock.calls.some(([url]) => url === '/r/replica/__say')).toBe(false);
+
+  // Read-only (input: false) hides Remove altogether.
+  Source.current.send({ type: 'reset', room: { ...room, open }, messages: [], input: false, peek: null, doc: null });
+  expect(boards.queryByRole('button', { name: 'Remove Replica board (not started)' })).toBeNull();
+});

@@ -441,6 +441,15 @@ test('without a worker input (terminal mode), /__work is refused', async () => {
   s.close();
 });
 
+test('plain /__work returns 409 synchronously when screen.work returns a refusal reason', async () => {
+  const s = await serve(fixture(), { clients: new Set(), transcript: [], say: () => {}, work: () => 'This room is ending.' });
+  try {
+    const res = await postFrom(s, '/__work', { text: 'late work' });
+    assert.equal(res.status, 409);
+    assert.equal(await res.text(), 'This room is ending.');
+  } finally { s.close(); }
+});
+
 test('a new page gets the gauges; the former auto-summarize endpoint is gone', async () => {
   const gauges = [{ provider: 'claude', label: '5h', used: 20, resets: null }];
   const screen = { clients: new Set(), transcript: [], say: () => {}, quota: gauges };

@@ -576,7 +576,8 @@ function handleScreen(req, res, url, dir, screen) {
         if (files && !screen.room?.workbench) return send(409, 'text/plain', 'Worker attachments are only available on workbenches. Nothing was sent.');
         if (typeof body?.text !== 'string' || (!body.text.trim() && !files)) return send(400, 'text/plain; charset=utf-8', 'Nothing to send.');
         if (files) return sayWithFiles(body.text.trim(), files, false, undefined, screen.work);
-        screen.work(body.text.trim());
+        const warning = screen.work(body.text.trim());
+        if (typeof warning === 'string') return send(409, 'text/plain; charset=utf-8', warning);
         return send(204, 'text/plain', '');
       }
       if (!screen.say) return send(409, 'text/plain; charset=utf-8', 'This room is typed in the terminal; the page only watches.');
