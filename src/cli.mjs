@@ -158,8 +158,8 @@ async function addRoom(folder, { launch = false, agents, worker, reopen, context
       // a board beside this one doesn't wait for the round in progress. Reusing an empty, idle board
       // in place stays queued so a first message waits for its setup to finish.
       ctx.say = (line, confirmed = false, staged, fromQueue = false) => {
-        if (staged && (hub.ending || ctx.stopped || ctx.input.closed)) return 'This room is ending.';
         const command = line.trim();
+        if (command !== '/quit' && (hub.ending || ctx.stopped || ctx.input.closed)) return 'This room is ending.';
         if (command === '/restart' || command === '/shutdown') return endServer(command.slice(1), confirmed);
         if (command === '/quit') ctx.ui.quitRequested(ctx);
         if (command.startsWith('/')) { ctx.commands = (ctx.commands ?? 0) + 1; setTimeout(() => showBusy(ctx), BUSY_AFTER_MS).unref(); }

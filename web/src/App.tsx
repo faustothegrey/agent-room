@@ -1396,6 +1396,15 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     }
     catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); }
   };
+  const removeUnstartedBoard = async (url: string) => {
+    const sayUrl = new URL('__say', new URL(url, location.href)).pathname;
+    const state = busyState.current; state.posting++; updateBusy();
+    try {
+      const response = await fetch(sayUrl, { method: 'POST', headers: { 'content-type': 'application/json', 'x-view-client': client.current }, body: JSON.stringify({ text: '/cancel' }) });
+      if (!response.ok) addStatus((await response.text()).trim() || 'Could not remove board.', true);
+    } catch (error) { addStatus(error instanceof Error ? error.message : String(error), true); }
+    finally { state.posting--; updateBusy(); }
+  };
   const archiveBoard = async (path: string, ref: string) => {
     if (ended || pendingArchives.has(path)) return;
     setPendingArchives((previous) => new Set(previous).add(path));
@@ -2285,6 +2294,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         onArchiveBoard={(path, ref) => void archiveBoard(path, ref)}
         onCancelClose={(name) => void cancelClose(name)}
         onCreateBoard={(command) => { returnToPhoneChat(); createBoard(command); }}
+        onRemoveUnstarted={(url) => void removeUnstartedBoard(url)}
         queueSlot={<BoardQueue
           queuedBoards={queuedBoards}
           open={boardSections.has('queue')}

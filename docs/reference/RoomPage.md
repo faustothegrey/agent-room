@@ -91,6 +91,7 @@ The left **Boards** list panel is collapsible to a `«`/`»` strip and resizable
 - Section headers have creation icons: **+🏃** (sprint) and **+🔧** (workbench) in Sprints, **+📊** in Analysis, **+🔬** in Research, and **+💡** in Brainstorms. They stay visible when their sections are collapsed.
 - When a second click is required, the armed icon is highlighted and a warning appears under the header.
 - Before the first message, **Cancel** in the header closes the new board and returns to the board it was opened from (or another open board if that one has closed). In an empty room, Cancel on a new brainstorm, workbench, analysis board, or research board leaves the room empty.
+- Each `not started` row in **Boards** (for any board kind) also has a one-click **`✕`** button to remove that board without leaving the board on screen (hidden on started or busy rows and on read-only pages; disabled with the server's reason on hover when that board holds the room's replication while other boards are open). If a first message is already queued or being named for that board, the message wins and the board stays; once removed, later messages or worker instructions to it are refused.
 
 ### Sections
 

@@ -3667,15 +3667,108 @@ test('screen Cancel returns to its creation origin, including after a type switc
 });
 
 test('screen Cancel keeps the replication owner open while other boards are open', async () => {
+  const { reloaded } = await import('../src/ui.mjs');
   const { first, contexts, gotoOf } = await multiRoom();
   await handleLine('first', first);
   await handleLine('/new', first);
   const created = contexts()[1];
   created.replicaOwner = true;
+  await reloaded(created);
   await handleLine('/cancel', created);
   assert.deepEqual(created.queued, []);
   assert.equal(gotoOf(created), undefined);
   assert.match(created.notes.at(-1), /holds the room's replication/);
+  // openList exposes the same refusal reason for the replica owner, and omits it on non-owners.
+  const openView = first.screen.room.open;
+  const ownerEntry = openView.find((entry) => entry.url === `/r/${created.id}/__room`);
+  const otherEntry = openView.find((entry) => entry.url === `/r/${first.id}/__room`);
+  assert.match(ownerEntry.cancelDisabledReason, /holds the room's replication/);
+  assert.equal(otherEntry.cancelDisabledReason, undefined);
+});
+
+test('screen Cancel keeps a workbench while its title is still being chosen', async () => {
+  const { reloaded } = await import('../src/ui.mjs');
+  const { first, contexts, gotoOf } = await multiRoom();
+  await handleLine('first', first);
+  await handleLine('/workbench', first);
+  const wb = contexts()[1];
+  await reloaded(wb);
+  wb.worker.turn = async (p) => { wb.prompts.push(p); return 'done'; };
+  let resolveTitle;
+  wb.suggestTitle = () => new Promise((resolve) => { resolveTitle = resolve; });
+  const workDone = wb.screen.work('fix the bug');
+  // While suggestTitle is pending, fresh(wb) is still true but openingWorkbench is set.
+  assert.ok(wb.openingWorkbench);
+  assert.equal(wb.board, null);
+  await handleLine('/cancel', wb);
+  assert.equal(wb.stopped, undefined);
+  assert.deepEqual(wb.queued, []);
+  assert.equal(gotoOf(wb), undefined);
+  resolveTitle({ title: 'Fix the bug' });
+  await workDone;
+  await wb.workQueue;
+  assert.equal(wb.board?.title, 'Fix the bug');
+  assert.ok(wb.logPath);
+});
+
+test('screen Cancel keeps a board when a message is queued behind /cancel', async () => {
+  const { first, contexts, gotoOf } = await multiRoom();
+  await handleLine('first', first);
+  await handleLine('/new', first);
+  const created = contexts()[1];
+  created.input = { pending: 1, closed: false };
+  await handleLine('/cancel', created);
+  assert.equal(created.stopped, undefined);
+  assert.deepEqual(created.queued, []);
+  assert.equal(gotoOf(created), undefined);
+});
+
+test('screen Cancel marks the context stopped immediately and refuses late /__say and plain /__work with 409', async () => {
+  const { createServer } = await import('node:http');
+  const { reloaded } = await import('../src/ui.mjs');
+  const { first, contexts } = await multiRoom();
+  await handleLine('first', first);
+  await handleLine('/workbench', first);
+  const wb = contexts()[1];
+  await reloaded(wb);
+  // Wire wb.say with the same stopped-context rule as src/cli.mjs so /quit passes while everything else is refused.
+  wb.input = { pending: 0, closed: false };
+  wb.say = (line) => {
+    const command = line.trim();
+    if (command !== '/quit' && (wb.hub.ending || wb.stopped || wb.input.closed)) return 'This room is ending.';
+    wb.queued.push(line);
+  };
+  await handleLine('/cancel', wb);
+  assert.equal(wb.stopped, true);
+  assert.deepEqual(wb.queued, ['/quit']);
+  // Sibling's open list immediately drops the removed board.
+  assert.equal(first.screen.room.open.some((entry) => entry.url === `/r/${wb.id}/__room`), false);
+  // Serve wb.screen over HTTP to verify both /__say and plain /__work return 409 synchronously.
+  const server = createServer((req, res) => wb.docs.handle(req, res, wb.cwd, wb.screen));
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const sayRes = await fetch(`${base}/__say`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base },
+      body: JSON.stringify({ text: 'late message' }),
+    });
+    assert.equal(sayRes.status, 409);
+    assert.match(await sayRes.text(), /ending/i);
+
+    const workRes = await fetch(`${base}/__work`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base },
+      body: JSON.stringify({ text: 'late worker instruction' }),
+    });
+    assert.equal(workRes.status, 409);
+    assert.match(await workRes.text(), /ending/i);
+    assert.deepEqual(wb.queued, ['/quit']);
+    assert.deepEqual(wb.prompts, []);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
 });
 
 test('screen Cancel leaves an initially empty room empty for brainstorm and workbench', async () => {

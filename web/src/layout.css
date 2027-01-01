@@ -28,6 +28,9 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
 #board-list .entry.sprint::before { content: '🏃'; } #board-list .entry.brainstorm::before { content: '💡'; }
 .row-menu-items { min-width: 12rem; }
 .row-menu .row-menu-items { left: auto; right: 0; }
+#board-list .row-remove { flex: none; font-size: .78rem; line-height: 1.2; margin-left: .2rem; padding: .1rem .32rem; border: 0; border-radius: 4px; background: none; color: var(--dim); cursor: pointer; }
+#board-list .row-remove:hover:not(:disabled), #board-list .row-remove:focus-visible:not(:disabled) { color: CanvasText; background: #8882; }
+#board-list .row-remove:disabled { opacity: .45; cursor: default; }
 #board-list details:not(.menu) > summary { cursor: pointer; }
 /* Composer pieces that are direct children on /__next. */
 .composer .mention-offer { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-bottom: .35rem; font-size: .8rem; }
