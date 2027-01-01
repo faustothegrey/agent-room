@@ -329,7 +329,7 @@ export function BoardList({
     const current = policy?.current.kind === 'porch';
     const elsewhere = room?.open?.find((entry) => entry.kind === 'porch' && !entry.current);
     const status = boardRowStatus(boardRowStatusInput(room, workerInfo, { name: 'porch', path: 'porch', brainstorm: false }));
-    const content = <>🪑 Porch</>;
+    const content = <>🪑 The Porch</>;
     return <div className={'board-row row discussion-row porch-row' + (current ? ' in-use' : '')}><div className="discussion-block">
       {elsewhere ? <a className="entry porch" title={boardCreationTooltip('porch', room!)} href={elsewhere.url}>{content}</a>
         : <button type="button" className="entry porch" title={boardCreationTooltip('porch', room!)} aria-current={current ? 'true' : undefined} disabled={!canRowAct} onClick={onOpenPorch}>{content}</button>}

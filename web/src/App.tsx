@@ -70,7 +70,7 @@ const BOARD_ICONS = new Map<string, { icon: string; label: string }>([
   ['analysis', { icon: '📊', label: 'Analysis' }],
   ['research', { icon: '🔬', label: 'Research' }],
   ['brainstorm', { icon: '💡', label: 'Brainstorm' }],
-  ['porch', { icon: '🪑', label: 'Porch' }],
+  ['porch', { icon: '🪑', label: 'The Porch' }],
 ]);
 const layoutKey = (folder: string, board: string) => 'agent-room:board-layout:' + JSON.stringify([folder, board]);
 const boardName = (path: string | null | undefined) => path?.replace(/\/+$/, '').split('/').at(-1) || null;
@@ -1707,7 +1707,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       const rec = replica?.received.find((l) => l.board === d && l.node === node), mine = received?.board === d ? received : null;
       return displayTitle((mine?.name || rec?.local || rec?.name || d) ?? undefined, (mine?.title || rec?.title) ?? undefined) + ' · ' + rest.join('/');
     }
-    if (file.startsWith('porch/')) return 'Porch · ' + file.slice('porch/'.length);
+    if (file.startsWith('porch/')) return 'The Porch · ' + file.slice('porch/'.length);
     const p = file.split('/'), dated = (n: string | undefined) => /^\d{4}-\d{2}-\d{2}-/.test(n ?? '');
     if ((p[0] === 'discussions' || p[0] === 'brainstorms') && p.length >= 3 && dated(p[1])) return boardTitle(p[1], p[0] + '/' + p[1], p[0] === 'brainstorms') + ' · ' + p.slice(2).join('/');
     if ((p[0] === 'discussions' || p[0] === 'brainstorms') && p.length >= 4 && (p[1] === 'archive' || p[1] === 'deferred') && dated(p[2])) return boardTitle(p[2], p.slice(0, 3).join('/'), p[0] === 'brainstorms') + ' · ' + p.slice(3).join('/');

@@ -11,7 +11,7 @@ import { rulebookPath } from '../src/instructions.mjs';
 import { checkpoints, checkpointFile } from '../src/checkpoints.mjs';
 import { docFiles, servable } from '../src/docs-files.mjs';
 
-const MAP = '# Porch\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
+const MAP = '# The Porch\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
 
 function roomFolder(t, roomType = 'app') {
   const cwd = mkdtempSync(join(tmpdir(), 'porch-'));
@@ -68,7 +68,7 @@ for (const roomType of ['app', 'data-analysis']) {
     const { first } = await rig(cwd);
     await handleLine('/porch', first);
     assert.deepEqual(readdirSync(cwd), before);
-    assert.deepEqual([first.screen.room.board, first.screen.room.active, first.screen.room.boardPolicy.current.kind, first.screen.room.brainstorm], ['Porch', null, 'porch', false]);
+    assert.deepEqual([first.screen.room.board, first.screen.room.active, first.screen.room.boardPolicy.current.kind, first.screen.room.brainstorm], ['The Porch', null, 'porch', false]);
     assert.equal(first.rulebooks.active, ['citizenship', 'group-chat', 'porch'].map((n) => readFileSync(rulebookPath(n), 'utf8').trimEnd()).join('\n\n'));
 
     first.events.length = 0;
@@ -78,7 +78,7 @@ for (const roomType of ['app', 'data-analysis']) {
     assert.deepEqual(readdirSync(join(cwd, 'porch')).sort(), ['drawings', 'files', 'map.md', 'transcripts']);
     assert.equal(readFileSync(join(cwd, 'porch/map.md'), 'utf8'), MAP);
     assert.ok(!existsSync(join(cwd, 'discussions')) && !existsSync(join(cwd, 'brainstorms')));
-    assert.deepEqual([first.screen.room.board, first.screen.room.active], ['Porch', 'porch']);
+    assert.deepEqual([first.screen.room.board, first.screen.room.active], ['The Porch', 'porch']);
     assert.match(prompts[0], /You are on the room's Porch.*rulebooks\/porch\.md/);
     assert.match(prompts[0], /This is the Porch[\s\S]*\/porch\/map\.md/);
     assert.doesNotMatch(prompts[0], /brainstorm|continues the Porch/);
@@ -148,7 +148,7 @@ test('porch: its chat and agent sessions survive Restart while another board is 
   script(porch, (name, n) => (n === 1 ? 'A spark.' : 'PASS'));
   await handleLine('remember the sea', porch);
   const sessions = ['A', 'B'].map((n) => porch.sessions.get(n).id);
-  assert.deepEqual(checkpoints(cwd).filter((c) => c.name.includes('porch')).map((c) => [c.name, c.title]), [['porch', 'Porch']]);
+  assert.deepEqual(checkpoints(cwd).filter((c) => c.name.includes('porch')).map((c) => [c.name, c.title]), [['porch', 'The Porch']]);
 
   // Restart: the new process gets one flag per open board; the Porch's reference is `porch`.
   const args = restartArgs(one.contexts(), {}, 5566);
@@ -172,6 +172,31 @@ test('porch: its chat and agent sessions survive Restart while another board is 
   assert.deepEqual(['A', 'B'].map((n) => three.first.sessions.get(n).id), sessions);
   assert.equal(three.first.state.transcript.length, restored.state.transcript.length);
   assert.equal(JSON.parse(JSON.stringify(restartArgs([three.first], {}, 1))).at(-1), 'porch');
+});
+
+test('porch: a checkpoint saved with the old title "Porch" reopens as "The Porch", and an existing "# Porch" map is not changed', async (t) => {
+  const cwd = roomFolder(t);
+  const oldMap = '# Porch\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
+  mkdirSync(join(cwd, 'porch'));
+  writeFileSync(join(cwd, 'porch/map.md'), oldMap);
+  const one = await rig(cwd);
+  await handleLine('/porch', one.first);
+  script(one.first);
+  await handleLine('old visit', one.first);
+
+  const file = checkpointFile(cwd, 'porch');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  saved.discussion.title = 'Porch';
+  writeFileSync(file, JSON.stringify(saved));
+
+  const two = await rig(cwd);
+  await handleLine('/porch', two.first);
+  assert.equal(two.first.screen.room.board, 'The Porch');
+  assert.equal(readFileSync(join(cwd, 'porch/map.md'), 'utf8'), oldMap);
+  script(two.first);
+  await handleLine('still here', two.first);
+  assert.equal(two.first.screen.room.board, 'The Porch');
+  assert.equal(readFileSync(join(cwd, 'porch/map.md'), 'utf8'), oldMap);
 });
 
 test('porch: with no usable checkpoint, agents start fresh and are pointed to the map and transcripts', async (t) => {
@@ -348,7 +373,7 @@ test('porch: New conversation updates the map in the current session, then clear
   assert.deepEqual(porch.events.findLast((e) => e.type === 'reset').messages.map((m) => m.speaker), ['agent-room'], 'open pages start over with that line');
   assert.match(readFileSync(r.file, 'utf8'), /"the sea again"/);
   assert.ok(r.ids().every((id, i) => id !== before[i]));
-  assert.deepEqual([porch.screen.room.active, porch.screen.room.board, porch.screen.doc], ['porch', 'Porch', 'porch/map.md']);
+  assert.deepEqual([porch.screen.room.active, porch.screen.room.board, porch.screen.doc], ['porch', 'The Porch', 'porch/map.md']);
   assert.match(readFileSync(join(cwd, 'porch/transcripts', old), 'utf8'), /\*\*A\*\* — map update[\s\S]*Added the sea/);
   assert.deepEqual(transcripts(cwd), [old], 'no new transcript until the next message');
 
@@ -545,13 +570,13 @@ for (const [roomType, kind] of [['app', 'brainstorm'], ['app', 'research'], ['da
   test(`porch: a ${kind} board queued from the Porch starts with links both ways and a light briefing (${roomType} room)`, async (t) => {
     const r = await queuedIdea(t, { roomType, kind });
     const [row] = getQueue(r.porch).queuedBoards;
-    assert.deepEqual([row.source.status, row.source.title, row.source.kind, row.source.ref], ['available', 'Porch', 'porch', 'porch']);
+    assert.deepEqual([row.source.status, row.source.title, row.source.kind, row.source.ref], ['available', 'The Porch', 'porch', 'porch']);
     const { boardRef } = await r.start();
     assert.ok(!existsSync(r.queueFile));
     assert.equal(r.map(), moved(r.cwd, boardRef));
     const child = r.child(boardRef);
     await child.running;
-    assert.deepEqual([child.screen.room.continuedFrom.title, child.screen.room.continuedFrom.url], ['Porch', pageOf(r.porch)]);
+    assert.deepEqual([child.screen.room.continuedFrom.title, child.screen.room.continuedFrom.url], ['The Porch', pageOf(r.porch)]);
     assert.match(child.prompts[0], /continues from the room's Porch\. The User's approved opening message governs it\. Only if something in it is unclear, look in \S*\/porch\/map\.md or \S*\/porch\/transcripts\//);
     assert.doesNotMatch(child.prompts[0], /for prior context|latest summary from the source/);
     assert.ok(child.prompts[0].includes(r.body));
@@ -592,13 +617,13 @@ test('porch: Continued from keeps naming the Porch after the board is converted,
   await handleLine(`/move ${name} archive`, r.porch);
   assert.ok(existsSync(join(r.cwd, 'discussions/archive', name, '.continued-from')));
   await handleLine(`/peek archive/${name}`, r.porch);
-  assert.deepEqual(r.porch.screen.peek.trail.earlier.map((e) => [e.title, e.kind, e.status]), [['Porch', 'porch', 'available']]);
+  assert.deepEqual(r.porch.screen.peek.trail.earlier.map((e) => [e.title, e.kind, e.status]), [['The Porch', 'porch', 'available']]);
   for (const ref of ['porch', 'porch/', ' porch ']) assert.equal(resolveSourceBoard(r.cwd, ref).status, 'found');
   // Before the Porch's first message there is no folder yet: it still resolves, and links to its page.
   const bare = await rig(roomFolder(t));
   await handleLine('/porch', bare.first);
   await saveQueue(bare.first, { action: 'add', kind: 'brainstorm', title: 'X', from: 'porch', body: 'hello' });
-  assert.deepEqual(getQueue(bare.first).queuedBoards.map((b) => [b.source.title, b.source.url]), [['Porch', pageOf(bare.first)]]);
+  assert.deepEqual(getQueue(bare.first).queuedBoards.map((b) => [b.source.title, b.source.url]), [['The Porch', pageOf(bare.first)]]);
 });
 
 test('porch: dropping its queued board removes the link and keeps the idea; with no such link the map is left alone', async (t) => {

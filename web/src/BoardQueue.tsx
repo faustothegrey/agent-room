@@ -16,7 +16,7 @@ const KIND_NAME: Record<BoardKind, string> = {
   analysis: 'Analysis board',
   research: 'Research board',
   brainstorm: 'Brainstorm',
-  porch: 'Porch',
+  porch: 'The Porch',
 };
 
 // The Porch takes no results back: Send result back isn't offered, and a file's send-back is ignored.
@@ -27,7 +27,7 @@ const canSendBack = (queuedBoard: QueuedBoard) => queuedBoard.source?.status ===
 function formatSource(from: string): string {
   const s = from.trim();
   if (!s) return '';
-  if (isPorch(s)) return 'Porch';
+  if (isPorch(s)) return 'The Porch';
   const stripped = s.replace(/^(?:discussions|brainstorms)\/(?:archive\/|deferred\/)?/, '');
   return stripped.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/-/g, ' ') || s;
 }

@@ -12,7 +12,7 @@ This file covers the room-local board queue (`discussions/queue/`), scheduled re
 
 ### Rows and actions
 
-- **Queue** (open by default in **Boards**) shows each item's kind icon, title, and source board. When the source board resolves, its name is a link with a small link icon that navigates like **Continued from** (switching if open, continuing if paused, or peeking read-only if closed, archived, or deferred) without expanding the row (**Porch** opens the Porch or switches to it); otherwise it appears as muted text without the icon.
+- **Queue** (open by default in **Boards**) shows each item's kind icon, title, and source board. When the source board resolves, its name is a link with a small link icon that navigates like **Continued from** (switching if open, continuing if paused, or peeking read-only if closed, archived, or deferred) without expanding the row (**The Porch** opens the Porch or switches to it); otherwise it appears as muted text without the icon.
 - Hovering or clicking a row shows its `why` and opening text. Drag or use **Move up** / **Move down** to reorder.
 - **+ Add** in the header and **Edit** in `⋯` share one form (kinds follow the room type's creation rules; research boards offer **Deep** and **Theoretical**, defaulting to Feasibility; **Send result back to source board** sets `send-back: true`). **Drop** removes the queued board. Both **Edit** and **Drop** are refused while a queued board is starting.
 - **Schedule start…** in `⋯` schedules a one-shot launch through **Schedule**, and the row shows its scheduled time and state; see [Scheduled queued boards](#scheduled-queued-boards) and [Delegated follow-up scheduling](#delegated-follow-up-scheduling) under [Schedule](#schedule).

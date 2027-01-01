@@ -37,15 +37,15 @@ for (const roomType of ['app', 'data-analysis']) {
     Source.current.send(await (await realFetch(`${fixture.origin}/__fixture/reset`)).json());
 
     const list = document.getElementById('board-list')!;
-    const row = within(list).getByRole('button', { name: '🪑 Porch' });
+    const row = within(list).getByRole('button', { name: '🪑 The Porch' });
     expect(list.firstElementChild!.contains(row)).toBe(true);
     expect(within(list.firstElementChild as HTMLElement).queryByLabelText(/Board actions/)).toBeNull();
 
     await userEvent.setup().click(row);
-    await waitFor(() => expect(within(list).getByRole('button', { name: '🪑 Porch' }).getAttribute('aria-current')).toBe('true'));
+    await waitFor(() => expect(within(list).getByRole('button', { name: '🪑 The Porch' }).getAttribute('aria-current')).toBe('true'));
     expect(sent).toEqual(['/porch']);
     expect(fixture.hasFile('porch')).toBe(false);
-    expect(screen.getByRole('heading', { name: /Porch/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /The Porch/ })).toBeTruthy();
     for (const name of ['Summarize', 'Cancel', 'Turn into a sprint', 'Turn into research', 'Close']) expect(screen.queryByRole('button', { name })).toBeNull();
     expect(screen.queryByRole('tab', { name: /Worker/ })).toBeNull();
 
@@ -53,7 +53,7 @@ for (const roomType of ['app', 'data-analysis']) {
     expect(types).not.toContain('reset');
     expect(fixture.hasFile('porch/map.md')).toBe(true);
     await waitFor(() => expect([...document.querySelectorAll('iframe')].some((f) => f.getAttribute('src')?.includes('porch/map.md'))).toBe(true));
-    expect(document.title).toContain('Porch · map.md');
+    expect(document.title).toContain('The Porch · map.md');
 
     // New conversation takes a second click, then the chat starts over with a link to the old one.
     const user = userEvent.setup();
@@ -70,7 +70,7 @@ for (const roomType of ['app', 'data-analysis']) {
     // From another board the row is a link to the open Porch, and the Porch is listed nowhere else.
     await act(() => say('/brainstorm'));
     expect(screen.queryByRole('button', { name: 'New conversation', hidden: true })).toBeNull();
-    const link = within(list).getByRole('link', { name: '🪑 Porch' });
+    const link = within(list).getByRole('link', { name: '🪑 The Porch' });
     expect(link.getAttribute('href')).toMatch(/^\/r\/.*\/__room$/);
     expect(within(list).getAllByText(/Porch/).length).toBe(1);
   }, 20000);

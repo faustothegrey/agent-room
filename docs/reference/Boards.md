@@ -73,7 +73,7 @@ Your first message asks Claude for a short title (using no tools or saved sessio
 
 ### The Porch
 
-Every room, of either type, has exactly one **Porch** (🪑): a permanent board for free conversation and growing ideas. Its row is always first in **Boards**. Click it, or use `/porch`, to open the Porch or switch to it if it is already open.
+Every room, of either type, has **The Porch** (🪑): one permanent board for free conversation and growing ideas. Its row is always first in **Boards**. Click it, or use `/porch`, to open the Porch or switch to it if it is already open.
 
 - **Files:** it lives in `porch/` in the room root, created at the first message (which does not name the board): `map.md`, `transcripts/`, `drawings/`, and `files/`. Opening the Porch without writing anything leaves no files.
 - **Map:** `porch/map.md` starts with the headings **Open questions**, **Sparks**, **Older**, and **Not an interest**, and an existing one is never overwritten. It shows in the **Document** tab beside the chat, unless you choose another document. Agents edit it when you ask or correct it, when they queue an idea, and when you start a new conversation.
@@ -96,7 +96,7 @@ Every room, of either type, has exactly one **Porch** (🪑): a permanent board 
 
 Ask on the Porch ("let's brainstorm that"), and one agent writes a [queued board](QueueAndSchedule.md#queue) with `from: porch`: the kind you name, or a brainstorm. Its opening message carries the idea, the question to explore, and your own wording. Nothing starts until you start it from **Queue**, now or with **Schedule start…**.
 
-- **From the board to the Porch:** the queue row and the new board's **Continued from** link show "Porch" and open it or switch to it, also after the board is closed, archived, or converted.
+- **From the board to the Porch:** the queue row and the new board's **Continued from** link show "The Porch" and open it or switch to it, also after the board is closed, archived, or converted.
 - **From the map to the board:** the agent moves the idea's line to **Older** and ends it with a link to the queue file. When the board starts, agent-room replaces that link with "moved inside to `<title>`", which opens the board's first transcript; if the queued board is dropped, it removes the link and keeps the idea. Without that exact link the map is left alone. If the board later moves (archive, defer, convert), the link is corrected at the next new conversation.
 - **If the map can't be written**, the start or drop still goes ahead, and a note says so. These edits are kept when they meet a New conversation update, including one that fails or is cut off by Restart.
 - **What the new board's agents are told:** the opening message (or worker instruction) governs, and they look in `porch/map.md` or `porch/transcripts/` only if something in it is unclear.

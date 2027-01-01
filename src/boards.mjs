@@ -72,7 +72,8 @@ const FROM_BRAINSTORM_MARKER = '.from-brainstorm';
 // key). Its state is a brainstorm's plus `porch: true`, so it shares a brainstorm's paths (no worker,
 // own checkpoint form); what differs is here and in openPorch. Its map is created once, never overwritten.
 const PORCH_MAP = 'map.md';
-const PORCH_MAP_TEMPLATE = `# Porch
+const PORCH_TITLE = 'The Porch';
+const PORCH_MAP_TEMPLATE = `# The Porch
 
 ## Open questions
 
@@ -514,7 +515,7 @@ async function openBoard(ctx, line, stagedFolder, { continuedFrom = null, delega
   const brainstorm = !!ctx.state.brainstorm, workbench = !!ctx.state.workbench, research = !!ctx.state.research, analysis = !!ctx.state.analysis;
   const porch = !!ctx.state.porch;
   const kind = porch ? 'Porch' : brainstorm ? 'brainstorm' : workbench ? 'workbench' : research ? 'research board' : analysis ? 'analysis board' : 'sprint';
-  const kindCap = kind[0].toUpperCase() + kind.slice(1);
+  const kindCap = porch ? PORCH_TITLE : kind[0].toUpperCase() + kind.slice(1);
   const wasBusy = ctx.busy;
   const freshBoard = !ctx.board;
   ctx.busy = true;
@@ -895,7 +896,7 @@ async function loadCheckpoint(ctx, saved, name, brainstorm = false, directory = 
   return () => {
     const label = name;
     Object.assign(ctx, loaded, {
-      board: { ...saved.discussion, dir }, agentSpecs: saved.agentSpecs, workerSpec,
+      board: { ...saved.discussion, dir, ...(name === PORCH && { title: PORCH_TITLE }) }, agentSpecs: saved.agentSpecs, workerSpec,
       sessions, state, logPath, pendingLog: '', totals: saved.totals ?? {},
       agentsStarted: true, freshSummary: null,
       lastRound: { sessions: saved.sessions.filter(([key]) => !String(key).startsWith('worker:')), state: saved.state, totals: saved.totals ?? {}, doc: saved.doc ?? null },
@@ -1187,7 +1188,7 @@ function preparePorch(ctx) {
   for (const sub of ['drawings', 'files']) mkdirSync(join(dir, sub), { recursive: true });
   try { writeFileSync(join(dir, PORCH_MAP), PORCH_MAP_TEMPLATE, { flag: 'wx' }); }
   catch (err) { if (err.code !== 'EEXIST') throw err; }
-  ctx.board ??= { name: PORCH, dir, title: 'Porch', continued: false };
+  ctx.board ??= { name: PORCH, dir, title: PORCH_TITLE, continued: false };
 }
 // The map is the document shown beside the chat, unless another one is.
 function showPorchMap(ctx) {
@@ -1249,7 +1250,7 @@ async function enterPorch(ctx) {
   }
   showPorchMap(ctx);
   const continued = existsSync(transcripts) && readdirSync(transcripts).some((name) => name.endsWith('.md'));
-  switchTo(ctx, continued ? { name: PORCH, dir, title: 'Porch', continued } : null);
+  switchTo(ctx, continued ? { name: PORCH, dir, title: PORCH_TITLE, continued } : null);
   if (unusable) note(ctx, `✗ The Porch's saved sessions can't continue: ${unusable}`, true);
   note(ctx, continued ? 'Opened the Porch: your next message starts fresh agent sessions there, from its map and transcripts.'
     : `Opened the Porch: your first message starts it, in ${PORCH}/.`);
@@ -1307,7 +1308,7 @@ async function newPorchConversation(ctx) {
     const missing = missingMapHeadings(file);
     if (missing) throw new Error(missing);
     const transcript = relative(ctx.cwd, ctx.logPath).split(sep).join('/');
-    fresh = { version: 1, root: realpathSync(ctx.cwd), at: new Date().toISOString(), discussion: { name: PORCH, title: 'Porch' },
+    fresh = { version: 1, root: realpathSync(ctx.cwd), at: new Date().toISOString(), discussion: { name: PORCH, title: PORCH_TITLE },
       brainstorm: true, porch: true, fresh: true, summary: null, agentSpecs: ctx.agentSpecs, disabledAgents,
       opening: `New conversation. ${agent.name} updated the map first: ${account}\n\nThe previous conversation is in ${transcript}.` };
     writeCheckpoint(ctx, PORCH, fresh);
@@ -1456,7 +1457,7 @@ function beginPorchConversation(ctx, fresh) {
   ctx.screen.transcript = ctx.state.transcript;
   porchSays(ctx, fresh.opening);
   showPorchMap(ctx);
-  switchTo(ctx, { name: PORCH, dir: join(ctx.cwd, PORCH), title: 'Porch', continued: true });
+  switchTo(ctx, { name: PORCH, dir: join(ctx.cwd, PORCH), title: PORCH_TITLE, continued: true });
 }
 // An agent switched on or off before the next message.
 function savePorchFresh(ctx) {
