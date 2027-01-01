@@ -11,7 +11,7 @@ import { rulebookPath } from '../src/instructions.mjs';
 import { checkpoints, checkpointFile } from '../src/checkpoints.mjs';
 import { docFiles, servable } from '../src/docs-files.mjs';
 
-const MAP = '# The Porch\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
+const MAP = '# The Porch\n\n## About the User\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
 
 function roomFolder(t, roomType = 'app') {
   const cwd = mkdtempSync(join(tmpdir(), 'porch-'));
