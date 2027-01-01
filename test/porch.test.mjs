@@ -199,6 +199,28 @@ test('porch: a checkpoint saved with the old title "Porch" reopens as "The Porch
   assert.equal(readFileSync(join(cwd, 'porch/map.md'), 'utf8'), oldMap);
 });
 
+test('porch: Reload updates an already-open Porch header from old "Porch" title to "The Porch" while retaining its conversation', async (t) => {
+  const cwd = roomFolder(t);
+  const { first } = await rig(cwd);
+  await handleLine('/porch', first);
+  script(first, (name, n) => (n === 1 ? 'A tide.' : 'PASS'));
+  await handleLine('sea thoughts', first);
+  const said = first.state.transcript.map((m) => m.text);
+  const logPath = first.logPath;
+
+  first.board.title = 'Porch';
+  first.events.length = 0;
+  Object.assign(first, await load(first, ''));
+  first.usage = { ...first.usage, fetchQuota: async () => null };
+  await reloaded(first);
+
+  assert.equal(first.screen.room.board, 'The Porch');
+  assert.equal(first.events.filter((e) => e.type === 'room').at(-1)?.room?.board, 'The Porch');
+  assert.deepEqual(first.state.transcript.map((m) => m.text), said);
+  assert.deepEqual(first.screen.transcript.map((m) => m.text), said);
+  assert.equal(first.logPath, logPath);
+});
+
 test('porch: with no usable checkpoint, agents start fresh and are pointed to the map and transcripts', async (t) => {
   const cwd = roomFolder(t);
   const one = await rig(cwd);

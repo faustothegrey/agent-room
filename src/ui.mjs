@@ -480,7 +480,7 @@ function header(ctx) {
     ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
     workerModel: workerSpec ? modelLabel(workerSpec.provider, workerSpec.model) : null, // for the Worker tab's title
     cliSessions: sessionView(ctx),
-    board: d ? d.title : NEW_BOARD_TITLES[kind],
+    board: kind === 'porch' ? NEW_BOARD_TITLES.porch : d ? d.title : NEW_BOARD_TITLES[kind],
     active, started: !!ctx.logPath || !defaultEmpty,
     fresh: !settingsStarted(ctx) && boardKinds.hasAgents(kind), // its members can still be chosen: the page opens their panel
     brainstorm: kind === 'brainstorm', // a brainstorm, in brainstorms/<name>/ once started (see newBrainstorm)
