@@ -75,6 +75,8 @@ const PORCH_MAP = 'map.md';
 const PORCH_TITLE = 'The Porch';
 const PORCH_MAP_TEMPLATE = `# The Porch
 
+## About the User
+
 ## Open questions
 
 ## Sparks

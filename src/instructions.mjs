@@ -125,7 +125,8 @@ export const PORCH_MAP_TASK = `The User is starting a new conversation on the Po
 - Keep Open questions and Sparks together to about 12 lines, by moving the least recently touched entries to Older. Never delete entries from Older or Not an interest.
 - Put a topic under Not an interest only if the User said so. Respect the User's own edits to the map.
 - Keep links to queued boards (../discussions/queue/…) and to boards. If a linked board has moved (into archive/ or deferred/, or from brainstorms/ to discussions/ once converted), correct its link.
-- Keep the map's four headings: Open questions, Sparks, Older, Not an interest.
+- Under About the User, add only what the User said about themselves on the Porch and would want kept, in a few lines. Never infer anything. It may stay empty.
+- Keep the map's five headings: About the User, Open questions, Sparks, Older, Not an interest. Add any that is missing; About the User goes first.
 Change only map.md. Then reply with one or two sentences on what you changed.`;
 
 // The closing statement: a one-off agent with the worker's provider and model (room.mjs).
