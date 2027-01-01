@@ -322,7 +322,8 @@ h1#disc[data-active="true"] { color: #60a5fa; font-weight: 600; }
     min-height: 2.5rem;
     resize: none;
   }
-  .app.phone:not(.focus-mode) .composer-row .phone-attach {
+  .app.phone:not(.focus-mode) .composer-row .phone-attach,
+  .app.phone:not(.focus-mode) .composer-row .voice-btn.compact {
     flex: none;
     display: inline-flex;
     align-items: center;

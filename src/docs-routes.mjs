@@ -1,9 +1,10 @@
 // Screen HTTP routes. The facade supplies the current page and reloadable helpers.
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, constants, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, copyFileSync, constants, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, networkInterfaces, tmpdir } from 'node:os';
-import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { handleShell, ownHost, refusal } from './host-shell.mjs';
 import { handleNotes } from './notes.mjs';
 
@@ -105,6 +106,128 @@ export function handleVoice(req, res, url, {
       replyText(503, err?.message || 'Voice synthesis failed.');
     } finally {
       try { rmSync(tmpFile, { force: true }); } catch {}
+    }
+  });
+  return true;
+}
+
+const TRANSCRIBE_MAX_BYTES = 10 * 1024 * 1024;
+const TRANSCRIBE_MIME_EXT = {
+  'audio/webm': '.webm',
+  'audio/ogg': '.ogg',
+  'audio/mp4': '.mp4',
+};
+const DEFAULT_LOCALTTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'LocalTTS');
+const transcribeLock = { busy: false };
+
+export function cleanTranscript(raw) {
+  const text = String(raw ?? '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  if (/^(?:\[[^\]\r\n]+\]\s*)+$/.test(text)) return '';
+  return text;
+}
+
+function resolveLocalTtsBin(localttsDir) {
+  const override = typeof localttsDir === 'string' ? localttsDir.trim() : (process.env.AGENT_ROOM_LOCALTTS ?? '').trim();
+  return join(override || DEFAULT_LOCALTTS_DIR, 'localtts');
+}
+
+const transcribeWithLocalTts = (file, localttsDir) => new Promise((done, fail) => {
+  const bin = resolveLocalTtsBin(localttsDir);
+  try {
+    accessSync(bin, constants.X_OK);
+  } catch {
+    return fail(new Error('LocalTTS is not available.'));
+  }
+  execFile(bin, ['stt', file, '--model', 'small', '-l', 'auto'], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+    if (err) {
+      if (err.killed || err.code === 'ETIMEDOUT') return fail(new Error('Transcription timed out.'));
+      if (err.code === 'ENOENT') return fail(new Error('LocalTTS is not available.'));
+      return fail(new Error('LocalTTS transcription failed.'));
+    }
+    done(String(stdout ?? ''));
+  });
+});
+
+// POST /__transcribe: transcribes a raw audio recording via the sibling LocalTTS project.
+// Accepts only same-host requests with a matching http://<host> Origin, raw audio/webm|ogg|mp4
+// up to 10 MB, and runs one transcription at a time (taking the lock only after the body arrives).
+export function handleTranscribe(req, res, url, {
+  transcribe = transcribeWithLocalTts,
+  localttsDir,
+  tempDir = tmpdir(),
+  maxBytes = TRANSCRIBE_MAX_BYTES,
+  lock = transcribeLock,
+} = {}) {
+  if (url.pathname !== '/__transcribe') return false;
+  const textHeaders = { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' };
+  const replyText = (status, body = '', extra = {}) => { res.writeHead(status, { ...textHeaders, ...extra }); res.end(body); };
+  if (req.method !== 'POST') { replyText(405, 'Method Not Allowed', { allow: 'POST' }); return true; }
+  const host = req.headers.host ?? '';
+  const origin = req.headers.origin;
+  if (!ownHost(host) || !origin || origin !== `http://${host}`) {
+    replyText(403, 'Refused: only the room page can request transcription.');
+    return true;
+  }
+  const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  const ext = TRANSCRIBE_MIME_EXT[mime];
+  if (!ext) {
+    replyText(415, 'Unsupported audio format: expected audio/webm, audio/ogg, or audio/mp4.');
+    return true;
+  }
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    replyText(413, 'Recording too large (maximum 10 MB).');
+    req.destroy?.();
+    return true;
+  }
+  const chunks = [];
+  let totalBytes = 0, tooBig = false, aborted = false;
+  req.on('aborted', () => { aborted = true; chunks.length = 0; });
+  req.on('error', () => { aborted = true; chunks.length = 0; });
+  req.on('data', (chunk) => {
+    if (tooBig || aborted) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      tooBig = true;
+      chunks.length = 0;
+      replyText(413, 'Recording too large (maximum 10 MB).');
+      req.destroy?.();
+      return;
+    }
+    chunks.push(buf);
+  });
+  req.on('end', async () => {
+    if (tooBig || aborted) return;
+    const audio = Buffer.concat(chunks, totalBytes);
+    chunks.length = 0;
+    if (!audio.length) return replyText(400, 'Empty recording.');
+    if (lock.busy) return replyText(429, 'Another transcription is already in progress.');
+    lock.busy = true;
+    let tmpSubDir = null;
+    try {
+      tmpSubDir = mkdtempSync(join(tempDir, 'agent-room-stt-'));
+      const tmpFile = join(tmpSubDir, `clip${ext}`);
+      writeFileSync(tmpFile, audio, { flag: 'wx', mode: 0o600 });
+      const raw = await transcribe(tmpFile, localttsDir);
+      const text = cleanTranscript(raw);
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(JSON.stringify({ text }));
+    } catch (err) {
+      const reason = typeof err?.message === 'string' && err.message.trim()
+        ? err.message.trim().split(/\r?\n/)[0].slice(0, 200)
+        : 'Transcription failed.';
+      replyText(503, reason);
+    } finally {
+      if (tmpSubDir) {
+        try { rmSync(tmpSubDir, { recursive: true, force: true }); } catch {}
+      }
+      lock.busy = false;
     }
   });
   return true;
@@ -228,6 +351,7 @@ function handleScreen(req, res, url, dir, screen) {
   if (handleShell(req, res, url)) return true; // the terminal pane (host-shell.mjs)
   if (handleFinder(req, res, url, dir)) return true; // Open in Finder (macOS, local only)
   if (handleVoice(req, res, url)) return true; // macOS say TTS clip for room announcements
+  if (handleTranscribe(req, res, url)) return true; // LocalTTS STT for push-to-talk voice input
   if (handleNotes(req, res, url, dir)) return true; // the Notes pane (notes.mjs)
   // The heartbeat: the page and the Dock app ask every few seconds; a new pid means a new process.
   if (url.pathname === '/__health') {

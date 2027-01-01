@@ -16,6 +16,7 @@ import { BoardList, removeFromBoardOrder } from './BoardList';
 import { boardRowStatus, boardRowStatusInput, type RowState } from './boardRowStatus';
 import { BoardQueue } from './BoardQueue';
 import { AttachButton, AttachmentChips, AttachmentPicker, attachmentError, encodeAttachments } from './Attachments';
+import { VoiceInputButton, insertTranscript } from './VoiceInputButton';
 import type { BoardKind, BoardTrail, CancelReturnRequest, ContinuedFromInfo, FinderRequest, FollowUpPermissionRequest, PrimaryRoomRequest, PromptTestRequest, QueueData, QueuedBoard, QueueRequest, ScheduleRequest, NoteRequest, AgentEnabledRequest, SettingsSaveRequest, Gauge, Monitor, NewRoomRequest, PairRequest, QuotaAt, ReceivedLine, Replica, TrailEntry, ViewedLine, ViewReply, ViewRequest, WaitingReturnInfo, AgentSettings, BoardActionRequest, CliSession, CatchUpReply, DiscardPreview, DiscardReply, FileDetailsResponse, FilesResponse, HighlightMessage, MergePreview, MergeReply, MessageView, Peek, PointMessage, RetryRequest, Room, SayRequest, ScreenEvent, SettingsReply, ShowRequest, StopWorkerRequest, VisibilityMessage, VisibilityQueryMessage, WorkerInfo, WorkerInfoRequest, WorkerMessage, WorkRequest } from '../../src/contract';
 
 type Props = { version: string | undefined; refresh: () => void; navigate?: (url: string) => void };
@@ -918,6 +919,29 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const membersOpen = useRef(false), wasFresh = useRef(false);
   const [text, setText] = useState(() => { try { const saved = sessionStorage.getItem('next-composer-draft') ?? ''; sessionStorage.removeItem('next-composer-draft'); return saved; } catch { return ''; } });
   const draft = useRef(text); draft.current = text;
+  const boxRef = useRef<HTMLTextAreaElement | null>(null);
+  const wboxRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingCursor = useRef<{ el: HTMLTextAreaElement; pos: number } | null>(null);
+  useLayoutEffect(() => {
+    const pending = pendingCursor.current;
+    if (!pending) return;
+    pendingCursor.current = null;
+    if (document.contains(pending.el)) {
+      try { pending.el.setSelectionRange(pending.pos, pending.pos); } catch {}
+    }
+  }, [text, workText]);
+  const insertIntoBox = (
+    el: HTMLTextAreaElement | null,
+    setDraft: (updater: (current: string) => string) => void,
+    spoken: string,
+  ) => {
+    setDraft((current) => {
+      const pos = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : current.length;
+      const { value, cursor } = insertTranscript(current, pos, spoken);
+      if (el) pendingCursor.current = { el, pos: cursor };
+      return value;
+    });
+  };
   const [files, setFiles] = useState<File[]>([]);
   // A new research board's kind, chosen with the Deep / Theoretical toggles before its first message.
   const [researchKind, setResearchKind] = useState({ deep: false, theoretical: false });
@@ -2341,11 +2365,15 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         {room?.workbench && workFiles.length > 0 && <div className="attach-row"><AttachmentChips files={workFiles} setFiles={setWorkFiles} sending={sendingWorkFiles} /></div>}
         <div className="composer-row">
           {room?.workbench && <AttachButton compact setFiles={setWorkFiles} sending={sendingWorkFiles} disabled={workerInputDisabled} />}
-          <textarea className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? (isDataAnalysis ? 'A brainstorm has no worker.' : 'Turn this brainstorm into a sprint to send work.') : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />
+          <textarea ref={wboxRef} className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? (isDataAnalysis ? 'A brainstorm has no worker.' : 'Turn this brainstorm into a sprint to send work.') : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />
+          <VoiceInputButton compact id="work-voice" disabled={workerInputDisabled} boardKey={shownBoard} onInsert={(spoken) => insertIntoBox(wboxRef.current, setWorkText, spoken)} />
           <button type="button" className="send-btn" id="wsend" disabled={workSendDisabled} onClick={() => void sendWork()}>Send</button>
         </div>
       </> : <>
-        {workInput && <textarea className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? (isDataAnalysis ? 'A brainstorm has no worker.' : 'Turn this brainstorm into a sprint to send work.') : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />}
+        {workInput && <div className="composer-input">
+          <textarea ref={wboxRef} className="box" id="wbox" aria-label="Instruction to the worker" value={workText} disabled={workerInputDisabled} placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : viewLayout ? 'Read-only: viewing a peer’s sprint.' : room?.brainstorm ? (isDataAnalysis ? 'A brainstorm has no worker.' : 'Turn this brainstorm into a sprint to send work.') : workerInfo?.disabled ? workerInfo.lines[0] : room?.workbench && !room.active ? 'First instruction to the worker… (names this workbench and starts it)' : 'Instruction to the worker… (Enter sends, Shift+Enter for a new line). It sees only what you send here; it can edit files and run commands.'} onChange={(event) => setWorkText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendWork(); } }} />
+          <VoiceInputButton id="work-voice" disabled={workerInputDisabled} boardKey={shownBoard} onInsert={(spoken) => insertIntoBox(wboxRef.current, setWorkText, spoken)} />
+        </div>}
         {workInput && room?.workbench && <div className="attach-row"><AttachmentPicker files={workFiles} setFiles={setWorkFiles} sending={sendingWorkFiles} disabled={workerInputDisabled} /></div>}
       </>}
       </div>
@@ -2387,15 +2415,19 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       </div>}
       {!remote && <div className="composer-row">
         <AttachButton compact setFiles={setFiles} sending={sending} disabled={ended || !!peek || !room || !!room.workbench} />
-        <textarea className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
+        <textarea ref={boxRef} className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
           placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
           onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+        <VoiceInputButton compact id="talk-voice" disabled={ended} boardKey={shownBoard} onInsert={(spoken) => insertIntoBox(boxRef.current, setText, spoken)} />
         <button type="button" className="send-btn" id="send" disabled={discSendDisabled} onClick={() => void send()}>Send</button>
       </div>}
     </> : <>
-      {!remote && <textarea className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
-        placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
-        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />}
+      {!remote && <div className="composer-input">
+        <textarea ref={boxRef} className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
+          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
+          onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+        <VoiceInputButton id="talk-voice" disabled={ended} boardKey={shownBoard} onInsert={(spoken) => insertIntoBox(boxRef.current, setText, spoken)} />
+      </div>}
       <div className="attach-row" hidden={!!remote}>{choosingKind && <div className="research-kind" role="group" aria-label="Research kind" title="Chosen once, with the first message: neither on is a Feasibility check">{(['deep', 'theoretical'] as const).map((key) => <button type="button" key={key} aria-pressed={researchKind[key]} disabled={ended} title={key === 'deep' ? 'Deep: question the premises, search the web, up to 30 laps per message (otherwise 6)' : 'Theoretical: end with what was understood, instead of a feasibility scorecard and verdict'} onClick={() => setResearchKind((kind) => ({ ...kind, [key]: !kind[key] }))}>{key === 'deep' ? 'Deep' : 'Theoretical'}</button>)}</div>}<AttachmentPicker files={files} setFiles={setFiles} sending={sending} disabled={ended || !!peek || !room || !!room.workbench} />
         {pointed.map((point, index) => <span className="chip" title={point.text} key={index}>{point.label} <button type="button" title="Stop pointing at this" aria-label={`Stop pointing at ${point.label}`} onClick={() => setPointed((previous) => previous.filter((_, i) => i !== index))}>✕</button></span>)}
         {pointNotice && <span className="point-notice" role="status">{pointNotice} <button type="button" title="Dismiss" aria-label="Dismiss capture notice" onClick={() => setPointNotice(null)}>✕</button></span>}
