@@ -449,7 +449,7 @@ export function createQueue({
     writeState(room, stateAfter);
   }
 
-  async function startQueuedBoard(room, id, expectedBody, { forceResend = false, scheduled = false, sendBack = false, expectedApproved = null, beforeLap = null, onFirstTurn = null } = {}) {
+  async function startQueuedBoard(room, id, expectedBody, { forceResend = false, scheduled = false, sendBack = false, expectedApproved = null, delegatedAppointmentId = null, beforeLap = null, onFirstTurn = null } = {}) {
     const full = queuedBoardPath(room, id);
     if (!existsSync(full)) throw new Error('Queued board not found.');
     const starting = startingSetFor(room);
@@ -530,6 +530,7 @@ export function createQueue({
         pendingBoardRef: pending?.boardRef ?? null,
         scheduled,
         sendBack: effectiveSendBack,
+        delegatedAppointmentId: scheduled && expectedApproved?.sendBack ? delegatedAppointmentId : null,
         beforeLap,
         onFirstTurn,
         onBoardCreated(boardRef) {

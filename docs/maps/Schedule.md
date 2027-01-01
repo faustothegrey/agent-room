@@ -7,7 +7,7 @@ flowchart LR
   ScheduleStore["ScheduleStore<br/>Reads & validates schedule.json"]
   DueCheck["DueCheck<br/>Matches local time & prevents catch-up"]
   QuotaGuard["QuotaGuard<br/>Checks prompt health & quota floor"]
-  TaskRunner["TaskRunner<br/>Requests research run via Boards"]
+  TaskRunner["TaskRunner<br/>Starts scheduled boards and recovers interrupted appointments"]
   OutcomeLog["OutcomeLog<br/>Records lastRun & notifies screens"]
 
   ScheduleStore -->|lists due tasks for| DueCheck
@@ -19,7 +19,7 @@ flowchart LR
 
 ## Source files
 
-- `src/scheduler.mjs` — schedule storage, due checks, quota guard, scheduled run execution, attention items and delegated follow-up decisions.
+- `src/scheduler.mjs` — schedule storage, due checks, quota guard, scheduled run execution, attention items and delegated follow-up decisions. It waits for the opening round and summary and asks Boards to recover a delegated return when it finds an interrupted appointment.
 
 ## What remains hard to draw
 

@@ -18,7 +18,7 @@ flowchart LR
 
 ## Source files
 
-- `src/queue.mjs` — Markdown parsing (including optional `send-back: true`), queue order and pending-launch state persistence, directory watching and confirmed board launch.
+- `src/queue.mjs` — Markdown parsing (including optional `send-back: true`), queue order and pending-launch state persistence, directory watching and confirmed board launch. It passes the delegated appointment ID through once it has verified the approved send-back and opening text.
 
 ## What remains hard to draw
 

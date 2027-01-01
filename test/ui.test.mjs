@@ -2629,6 +2629,280 @@ async function multiRoom({ worker } = {}) {
   return { hub, first, settle, git, gotoOf, pageOf, contexts: () => [...hub.rooms.values()] };
 }
 
+async function delegatedOpening(t, kind, {
+  delegated = true, sendBack = true, round = 'passed', summary = 'agreed', hold = null,
+} = {}) {
+  const { readFileSync, rmSync } = await import('node:fs');
+  const ui = await import('../src/ui.mjs');
+  const { hub, first, contexts } = await multiRoom();
+  t.after(() => {
+    rmSync(`${first.cwd}.workers`, { recursive: true, force: true });
+    rmSync(first.cwd, { recursive: true, force: true });
+  });
+  const configure = (ctx) => {
+    ctx.agentSpecs = 'claude:A,claude:B';
+    ctx.workerSpec = 'claude:W';
+    ctx.sessions ??= new Map();
+    ctx.scheduleFile = `${first.cwd}/schedule.json`;
+    ctx.queueStateFile = `${first.cwd}/queue.json`;
+    ctx.testPrompt = async () => ({ outcome: 'ok' });
+    ctx.usage = { ...ctx.usage, fetchQuota: async () => freshQuota(), checkQuotaFloor: () => ({ ok: true }) };
+  };
+  configure(first);
+  for (const name of ['A', 'B', 'worker:W']) first.sessions.set(name, { id: crypto.randomUUID(), started: true });
+  await handleLine('Parent board', first);
+  if (kind === 'analysis') ui.writeRoomFile(first.cwd, 'data-analysis');
+  const from = `discussions/${first.board.name}`;
+  const title = `Opening ${kind}`;
+  const body = 'Complete the delegated opening task.';
+  const { id } = await ui.saveQueue(first, { action: 'add', kind, title, body, from, sendBack });
+  if (delegated) {
+    const agenda = `**Agreed**\n- Launch the follow-up.\n\nSchedule: discussions/queue/${id} at now`;
+    first.room.agents[0].turn = async () => agenda;
+    first.room.agents[1].turn = async () => 'PASS';
+    assert.equal(ui.setFollowUpPermission(first, true), true);
+    await handleLine('/summary', first);
+    for (const agent of first.room.agents) agent.turn = async () => 'PASS';
+  } else {
+    ui.saveSchedule(first, { action: 'scheduleQueue', queueId: id, title, startAt: '2026-12-31T12:00:00Z', approved: { kind, from, body, sendBack } });
+  }
+  assert.equal(ui.getSchedule(first).queued[0]?.state, 'scheduled');
+
+  const summaryText = '**Agreed**\n- Use the evidence.\n\n**Open**\n- Check the second source.\n\n**Disputed**\n- The first estimate.';
+  let summaryCalls = 0, release, work;
+  const holdHere = (phase) => hold === phase ? new Promise((resolve, reject) => {
+    release = (error) => error ? reject(error) : resolve();
+  }) : undefined;
+  const addRoom = hub.addRoom;
+  const configureChild = (child) => {
+    configure(child);
+    child.say = (line) => {
+      child.queued.push(line);
+      if (line !== body) return;
+      let turns = 0;
+      const runSummary = child.room.summary.bind(child.room);
+      child.room.summary = async (options) => {
+        summaryCalls++;
+        if (hold === 'summary') await holdHere('summary');
+        if (summary === 'failed') {
+          options.onMessage({ speaker: 'A', error: true, text: 'summary failure' });
+          return { status: 'failed' };
+        }
+        return runSummary(options);
+      };
+      for (const agent of child.room.agents) agent.turn = async (prompt) => {
+        if (prompt.includes('asked for a summary of the discussion')) return summary === 'empty' ? 'PASS' : summaryText;
+        if (prompt.includes('asked for a summary. The latest')) return summary === 'not agreed' ? summaryText : 'PASS';
+        turns++;
+        if (turns === 1 && hold === 'round') await holdHere('round');
+        if ((round === 'failed' || round === 'failed then lap') && turns === 1) throw new Error('opening agent failed');
+        if (round === 'lap' || round === 'quota') return 'Continue investigating.';
+        return turns === 1 && round !== 'quiet' ? 'An opening finding.' : 'PASS';
+      };
+      if (round === 'quota') child.usage.checkQuotaFloor = () => ({ ok: false, reason: 'Quota below floor' });
+      if (round === 'failed then lap') {
+        const runRound = child.room.round.bind(child.room);
+        child.room.round = async (text, options) => {
+          await runRound(text, options);
+          options.onNotice('(lap cap reached)');
+        };
+      }
+      work = handleLine(line, child);
+      return work;
+    };
+  };
+  hub.addRoom = async (...args) => {
+    const added = await addRoom(...args);
+    configureChild(added.ctx);
+    return added;
+  };
+  const now = new Date(Date.now() + 1000);
+  const running = ui.checkSchedule(first, now);
+  const returns = () => first.state.transcript.filter((m) => m.returnId);
+  const restart = async () => {
+    const resumed = await savedRoom(first.cwd, 'opening-restart');
+    configure(resumed);
+    resumed.queued = [];
+    resumed.say = (line) => resumed.queued.push(line);
+    await handleLine(`/resume ${first.board.name}`, resumed);
+    await ui.checkSchedule(resumed, now);
+    return resumed;
+  };
+  return {
+    ui, first, running, returns, restart, summaryText, summaryCalls: () => summaryCalls, child: () => contexts()[1],
+    record: () => ui.readBoardReturns(first.cwd)[0], release: (error) => release?.(error), holding: () => !!release,
+    done: () => work, schedule: () => JSON.parse(readFileSync(first.scheduleFile, 'utf8')).queued[id],
+  };
+}
+
+for (const kind of ['research', 'analysis', 'brainstorm', 'sprint']) {
+  test(`delegated ${kind} returns its full first summary and stays open`, async (t) => {
+    const f = await delegatedOpening(t, kind, { hold: 'summary' });
+    await until(f.holding);
+    assert.equal(f.schedule().state, 'running');
+    assert.deepEqual(f.returns(), []);
+    f.release();
+    const [outcome] = await f.running;
+    assert.equal(outcome.status, 'ran', outcome.reason);
+    assert.equal(f.summaryCalls(), 1);
+    const child = f.child();
+    assert.ok(!child.stopped);
+    assert.equal(f.returns().length, 1);
+    assert.ok(f.returns()[0].text.includes(f.summaryText));
+    assert.ok(f.returns()[0].text.includes(child.screen.room.active));
+    assert.doesNotMatch(f.returns()[0].text, /Incomplete:/);
+    if (kind === 'sprint') {
+      assert.match(f.returns()[0].text, /waiting for the User/);
+      assert.equal(f.record().status, 'waiting');
+      assert.ok(!f.first.queued.includes(f.ui.BOARD_RETURN_ROUND));
+      const { ensureWorktree, testedFile, workerPlace } = await import('../src/lanes.mjs');
+      const { writeFileSync } = await import('node:fs');
+      const lane = await workerPlace(child.cwd, child.board.name);
+      await ensureWorktree(lane);
+      writeFileSync(`${lane.cwd}/change.txt`, 'Delegated work\n');
+      const { execFileSync } = await import('node:child_process');
+      const git = (...args) => execFileSync('git', ['-C', lane.cwd, ...args]).toString().trim();
+      git('config', 'user.name', 't');
+      git('config', 'user.email', 't@t');
+      git('add', 'change.txt');
+      git('commit', '-qm', 'Delegated work');
+      writeFileSync(await testedFile(lane), JSON.stringify({
+        version: 1, branch: git('rev-parse', 'HEAD'), main: git('rev-parse', 'main'), result: 'passed', at: new Date().toISOString(),
+      }));
+      const preview = await f.ui.mergeLanePreview(f.first, child.board.name);
+      assert.ok(preview);
+      const merged = await f.ui.mergeLane(f.first, child.board.name, preview.preview.snapshot);
+      assert.equal(merged.ok, true);
+      assert.equal(f.returns().length, 2);
+      assert.match(f.returns()[1].text, /merged as|merged into/);
+      assert.notEqual(f.returns()[0].returnId, f.returns()[1].returnId);
+    } else {
+      assert.equal(f.record().status, 'delivered');
+      assert.ok(f.first.queued.includes(f.ui.BOARD_RETURN_ROUND));
+      await handleLine('/close', child);
+      assert.ok(child.queued.includes('/quit'), 'Close ended the child context');
+      assert.equal(f.returns().length, 1, 'Close sends no second result');
+    }
+  });
+}
+
+for (const [label, opts, reason, calls] of [
+  ['lap limit', { round: 'lap' }, /lap limit/, 1],
+  ['quota floor', { round: 'quota' }, /Quota below floor/, 0],
+  ['failed turn', { round: 'failed' }, /opening agent failed/, 0],
+  ['failed turn before a later lap limit', { round: 'failed then lap' }, /opening agent failed/, 0],
+  ['missing summary', { summary: 'empty' }, /No summary was produced/, 1],
+  ['unagreed summary', { summary: 'not agreed' }, /was not agreed/, 1],
+  ['failed summary turn', { summary: 'failed' }, /A summary turn failed/, 1],
+]) {
+  test(`delegated research reports an incomplete opening for ${label}`, async (t) => {
+    const f = await delegatedOpening(t, 'research', opts);
+    await f.running;
+    assert.equal(f.summaryCalls(), calls);
+    assert.equal(f.returns().length, 1);
+    const [{ text }] = f.returns();
+    assert.match(text, /Incomplete/);
+    assert.match(text, reason);
+    assert.ok(text.includes(f.child().screen.room.active));
+    if (label === 'lap limit' || label === 'unagreed summary') assert.ok(text.includes(f.summaryText));
+  });
+}
+
+test('a User-scheduled research board and a delegated board without send-back keep the normal opening round', async (t) => {
+  for (const options of [{ delegated: false }, { sendBack: false }]) {
+    const f = await delegatedOpening(t, 'research', options);
+    const [outcome] = await f.running;
+    assert.equal(outcome.status, 'ran', outcome.reason);
+    assert.equal(f.summaryCalls(), 0);
+    assert.deepEqual(f.returns(), []);
+    if (options.delegated === false) {
+      assert.equal(f.record().status, 'waiting');
+      assert.equal(f.record().delegated, undefined);
+      await handleLine('/close', f.child());
+      assert.equal(f.returns().length, 1);
+    } else {
+      assert.equal(f.record(), undefined);
+    }
+  }
+});
+
+test('a delegated sprint without an automatic summary sends an early report explaining its absence', async (t) => {
+  const f = await delegatedOpening(t, 'sprint', { round: 'quiet' });
+  await f.running;
+  assert.equal(f.summaryCalls(), 0);
+  assert.match(f.returns()[0].text, /waiting for the User[\s\S]*Incomplete: No automatic summary was produced because everyone passed/);
+  assert.equal(f.record().status, 'waiting');
+  assert.ok(!f.first.queued.includes(f.ui.BOARD_RETURN_ROUND));
+});
+
+for (const [phase, kind] of [['round', 'research'], ['summary', 'sprint']]) {
+  test(`Restart during a delegated ${kind} opening ${phase} reports the interruption once without restarting agents`, async (t) => {
+    const f = await delegatedOpening(t, kind, { hold: phase });
+    await until(f.holding);
+    assert.equal(f.schedule().state, 'running');
+    const child = f.child();
+    child.hub.ending = 'restart';
+    child.stopped = true;
+    f.release(new Error('stopped for Restart'));
+    await f.done();
+    const resumed = await f.restart();
+    const reports = () => resumed.state.transcript.filter((m) => m.returnId);
+    assert.equal(reports().length, 1);
+    assert.match(reports()[0].text, /Incomplete[\s\S]*interrupted by Restart/);
+    assert.ok(reports()[0].text.includes(f.record().child.ref));
+    assert.equal(f.summaryCalls(), phase === 'summary' ? 1 : 0);
+    assert.equal(f.schedule().state, 'failed');
+    assert.equal(f.record().status, kind === 'sprint' ? 'waiting' : 'delivered');
+    assert.ok(!resumed.queued.includes(f.ui.BOARD_RETURN_ROUND));
+    assert.deepEqual(await f.ui.checkSchedule(resumed), []);
+    assert.equal(reports().length, 1);
+  });
+}
+
+test('Restart delivers a saved opening summary when the old process stopped before returning it', async (t) => {
+  const f = await delegatedOpening(t, 'analysis', { hold: 'summary' });
+  await until(f.holding);
+  const child = f.child();
+  const broadcast = child.docs.broadcast;
+  child.docs = { ...child.docs, broadcast(screen, event) {
+    if (event.type === 'message' && event.message.outcome) {
+      child.hub.ending = 'restart';
+      child.stopped = true;
+    }
+    broadcast(screen, event);
+  } };
+  f.release();
+  await f.done();
+  assert.equal(f.schedule().state, 'running');
+  assert.deepEqual(f.returns(), []);
+  const resumed = await f.restart();
+  const reports = resumed.state.transcript.filter((m) => m.returnId);
+  assert.equal(reports.length, 1);
+  assert.ok(reports[0].text.includes(f.summaryText));
+  assert.doesNotMatch(reports[0].text, /Incomplete/);
+  assert.equal(f.summaryCalls(), 1);
+});
+
+test('Close during the delegated round and Cancel during its summary prevent a second delivery', async (t) => {
+  const closing = await delegatedOpening(t, 'research', { hold: 'round' });
+  await until(closing.holding);
+  await handleLine('/close', closing.child());
+  assert.equal(closing.returns().length, 1);
+  assert.match(closing.returns()[0].text, /concluded/);
+  closing.release();
+  await closing.running;
+  assert.equal(closing.summaryCalls(), 0);
+  assert.equal(closing.returns().length, 1);
+
+  const cancelled = await delegatedOpening(t, 'brainstorm', { hold: 'summary' });
+  await until(cancelled.holding);
+  assert.equal(cancelled.ui.cancelBoardReturn(cancelled.first, cancelled.record().id), true);
+  cancelled.release();
+  await cancelled.running;
+  assert.deepEqual(cancelled.returns(), []);
+  assert.equal(cancelled.record(), undefined);
+});
+
 test('on the screen, New discussion keeps the discussion open with its sessions; Resume of an open one goes there; brainstorms open beside them, several at once', async () => {
   const { readFileSync } = await import('node:fs');
   const { hub, first, settle, gotoOf, pageOf, contexts } = await multiRoom();

@@ -930,6 +930,7 @@ export function createScheduler({
           const launchResult = await queue.startQueuedBoard(room, queueId, freshAppt.approved.body, {
             scheduled: true,
             sendBack: !!freshAppt.approved.sendBack,
+            delegatedAppointmentId: freshAppt.delegated && freshAppt.approved.sendBack ? appointmentId : null,
             expectedApproved: freshAppt.approved,
             beforeLap,
             onFirstTurn({ boardName, boardTitle } = {}) {
@@ -1023,6 +1024,9 @@ export function createScheduler({
     // 2. Recover any queued appointment left in 'running' after a crash/restart.
     for (const [queueId, entry] of queuedEntries) {
       if (entry.state === 'running' && !running.has(queueRunningKey(queueId))) {
+        if (entry.delegated && entry.approved.sendBack && entry.approved.kind !== 'workbench' && entry.appointmentId) {
+          boards?.recoverDelegatedDiscussionReturn?.(room, entry.appointmentId);
+        }
         const currentBoard = queue?.inspectQueuedBoard?.(room, queueId) ?? null;
         if (currentBoard?.pendingStatus === 'sending') {
           const reason = 'This may already have been sent. Check the board before sending again.';

@@ -254,13 +254,12 @@ function earlyReportFixture(t, ports, { workbench = false } = {}) {
   const parent = h.makeCtx({ dir: parentDir, title: 'Parent', workbench });
   const child = h.makeCtx({ dir: childDir, title: 'Child' });
   const returns = h.makeReturnTracker();
-  const register = () => returns.registerReturn(parent, { parentRef, childRef, childDir });
-  const { id } = register();
+  const { id } = returns.registerReturn(parent, { parentRef, childRef, childDir });
   h.boards.captureRound(parent);
   const early = (allowRound) => returns.recordEarlyReport(child, { childDir, text: 'Work report.', allowRound });
   const final = () => returns.onBoardClosed(child, { dir: childDir, ref: childRef });
   const record = () => returns.readRecords(root)[0];
-  return { ...h, root, parent, child, childDir, childRef, parentRef, returns, register, id, early, final, record };
+  return { ...h, root, parent, child, childDir, childRef, parentRef, returns, id, early, final, record };
 }
 
 test('an early report can share the merged final result’s round without claiming its catch-up', async (t) => {
@@ -427,9 +426,65 @@ test('legacy waiting and pending records keep the final ID and deduplicate again
   assert.deepEqual(resumed.state.transcript.map((m) => m.returnId), [f.id]);
   assert.equal(f.record().status, 'delivered');
   assert.equal(f.record().early, undefined);
-  assert.equal(f.register().id, f.id);
   assert.equal(f.returns.readRecords(f.root).length, 1);
 });
+
+for (const delegated of [false, true]) {
+  test(delegated ? 'a delegated launch retry keeps the original return' : 'explicit Send again with send-back opens a fresh wait after a previous result', async (t) => {
+    const { root, stateDir } = makeGitRoom(t);
+    const h = makeHarness(root);
+    const parentRef = 'discussions/2026-12-31-parent';
+    const childRef = 'discussions/2026-12-31-child';
+    const parent = h.makeCtx({ dir: makeBoardDir(root, parentRef) });
+    const child = h.makeCtx({ dir: makeBoardDir(root, childRef) });
+    h.boards.captureRound(parent);
+    const tracker = h.makeReturnTracker();
+    const qRoom = { root, queueStateFile: join(stateDir, 'queue.json') };
+    const appointmentId = 'opening-appointment';
+    const original = tracker.registerReturn(parent, {
+      parentRef, childRef, childDir: child.board.dir,
+      ...(delegated && { delegated: { appointmentId, kind: 'sprint' } }),
+    });
+    assert.equal(tracker.onBoardClosed(child, { dir: child.board.dir, ref: childRef }), true);
+    assert.equal(parent.state.transcript[0].returnId, original.id);
+
+    let sends = 0;
+    const q = createQueue({
+      boardKinds,
+      boards: {
+        roomType: () => 'app',
+        startQueuedBoard: (_room, req) => h.boards.startQueueBoard(parent, {
+          ...req,
+          sendToBoard: async (target, _qb, { onAccepted, openingReturn }) => {
+            assert.equal(target, child);
+            assert.equal(openingReturn, null);
+            sends++;
+            onAccepted();
+          },
+        }),
+      },
+    });
+    const body = 'Retry the task.';
+    const approved = { kind: 'sprint', from: parentRef, body, sendBack: true };
+    const { id } = await q.saveQueue(qRoom, { action: 'add', title: 'Retry child', ...approved });
+    const state = q.readState(qRoom);
+    state.pending[id] = { boardRef: childRef, kind: 'sprint', status: delegated ? 'created' : 'sending', sendBack: true };
+    writeFileSync(qRoom.queueStateFile, JSON.stringify(state));
+    if (delegated) {
+      await q.startQueuedBoard(qRoom, id, body, { scheduled: true, expectedApproved: approved, delegatedAppointmentId: appointmentId });
+      assert.deepEqual(tracker.readRecords(root).map((r) => [r.id, r.status]), [[original.id, 'delivered']]);
+      assert.equal(tracker.waitingForParent(parent).length, 0);
+    } else {
+      await q.saveQueue(qRoom, { action: 'start', id, expectedBody: body, forceResend: true, sendBack: true });
+      const [wait] = tracker.waitingForParent(parent);
+      assert.ok(wait);
+      assert.notEqual(wait.id, original.id);
+      assert.equal(tracker.onBoardClosed(child, { dir: child.board.dir, ref: childRef }), true);
+      assert.deepEqual(parent.state.transcript.map((m) => m.returnId), [original.id, wait.id]);
+    }
+    assert.equal(sends, 1);
+  });
+}
 
 test('queue parses, serializes, adds and edits send-back: true, and scheduled start follows approved send-back', async (t) => {
   const { root, stateDir } = makeGitRoom(t);

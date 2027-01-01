@@ -1292,7 +1292,14 @@ async function handleMessage(line, ctx, staged) {
   const finishRound = (result) => {
     if (completed || !roundOpts?.onDone) return;
     completed = true;
-    roundOpts.onDone(result);
+    // Leave the appointment running on disk when Restart stopped its agents. The new
+    // process can report a completed summary or the interruption from the return record.
+    if (roundOpts.openingReturn && ctx.stopped && ctx.hub?.ending === 'restart') return;
+    try {
+      roundOpts.openingReturn?.finish(result);
+    } finally {
+      roundOpts.onDone(result);
+    }
   };
   try {
     if (known) {
@@ -1315,6 +1322,7 @@ async function handleMessage(line, ctx, staged) {
       beforeLap: roundOpts.beforeLap ?? null,
       onFirstTurn: roundOpts.onFirstTurn ?? null,
       suppressRoundAttention: !!roundOpts.suppressRoundAttention,
+      openingReturn: roundOpts.openingReturn,
     } : undefined);
     finishRound(result);
     return result;
@@ -1380,7 +1388,7 @@ function setScreenThinking(ctx, name) {
 
 // /summary: only the result is shown; every turn goes to the transcript file, marked as a summary
 // turn, and its tokens count like any other turn. `auto`: started by auto-summarize after a round.
-async function runSummary(ctx, auto = false, extra, { deciding = false } = {}) {
+async function runSummary(ctx, auto = false, extra, { deciding = false, onResult = null } = {}) {
   const t0 = Date.now();
   const wasFinished = waitingState(ctx).finished;
   syncResearchKind(ctx);
@@ -1429,6 +1437,7 @@ async function runSummary(ctx, auto = false, extra, { deciding = false } = {}) {
       draftScheduleSnapshot = scheduler.nextDraftSnapshot(scheduleRoom(ctx), draftScheduleSnapshot, m.error || m.pass ? null : (m.text ?? ''));
     },
   }).finally(() => { ctx.busy = false; showHeader(ctx); });
+  onResult?.({ status, result });
   if (result) {
     const label = result.outcome === 'agreed' ? `agreed, by ${result.by}` : `not agreed: the last version, by ${result.by}`;
     log(ctx, `**Summary** — ${label}\n\n${result.text}\n\n`);
@@ -1460,7 +1469,7 @@ async function runSummary(ctx, auto = false, extra, { deciding = false } = {}) {
 // `speaker`: who the opening message is from (the User, auto dev's "Worker report", or "Scheduler").
 // `run`: the auto dev run this round belongs to: it is always summarized, and the summary decides what's next.
 // `beforeLap`: optional async hook checked before each lap after the first; returning a reason stops the round early.
-async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = null, onFirstTurn = null, suppressRoundAttention = false } = {}) {
+async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = null, onFirstTurn = null, suppressRoundAttention = false, openingReturn = null } = {}) {
   let started = 0;
   const roundStart = Date.now();
   let turns = 0;
@@ -1532,25 +1541,32 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     const quota = ctx.usage.quotaSummary(await refreshQuota(ctx).catch(() => null), providers);
     const parts = [ending, `${turns} agent turn${turns === 1 ? '' : 's'}`, `${secs}s`, ctx.usage.formatUsage(roundUsage), quota];
     // A failed turn pauses auto dev (Workshop's round rule); otherwise its round is always summarized, to decide what's next.
-    const turnFailed = ending.endsWith('failed');
+    const turnFailed = ending.endsWith('failed') || !!(openingReturn && failedError);
     const { deciding, pauses } = autoDevRoundOutcome({ run, current: ctx.autoDev, turnFailed });
     if (pauses) pauseAutoDev(ctx, ending);
     // Auto-summarize when board-kinds' round rule says so. Its own end line is then the
     // "your turn" one; this round's line is just a note.
-    if (boardKinds.shouldAutoSummarizeRound({ kind: boardKinds.boardKindFromState(ctx.state), spoke: spoke > 0, deciding, turnFailed, stoppedEarly: !!stoppedReason })) {
+    const kind = boardKinds.boardKindFromState(ctx.state);
+    const result = { ending, stoppedReason, failedError, turns, spoke };
+    const summarizeOpening = !turnFailed && !stoppedReason && openingReturn?.needsSummary();
+    const autoSummary = boardKinds.shouldAutoSummarizeRound({ kind, spoke: spoke > 0, deciding, turnFailed, stoppedEarly: !!stoppedReason });
+    if ((autoSummary || summarizeOpening) && !(openingReturn && ctx.stopped)) {
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
       const beforeBoard = ctx.board;
-      const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined, { deciding });
+      const summary = await runSummary(ctx, true, deciding ? autoDevTask(run) : undefined, {
+        deciding,
+        onResult: openingReturn ? (summary) => openingReturn.saveSummary(summary, result) : null,
+      });
       if (ctx.board === beforeBoard) captureRound(ctx);
       if (deciding) await decide(ctx, run, summary);
-      return { ending, stoppedReason, failedError, turns, spoke };
+      return result;
     }
     out(ctx, dim(`── your turn · ${parts.filter(Boolean).join(' · ')} ──`));
     toScreen(ctx, { type: 'turn', text: `your turn · ${parts.filter(Boolean).join(' · ')}` });
     captureRound(ctx);
     showHeader(ctx);
-    return { ending, stoppedReason, failedError, turns, spoke };
+    return result;
   } catch (err) {
     // An unknown @name: nothing was sent or recorded.
     rejectQueueWaiter(ctx, err, { refused: true });
@@ -2098,6 +2114,7 @@ const scheduler = schedulerModule.createScheduler({
       return sourceBoardView(ctx, ref, resolveSourceBoard(ctx.cwd, ref), openList(ctx));
     },
     runResearchBoard: (room, req) => runScheduledResearchBoard(ctxForRoom(room), req),
+    recoverDelegatedDiscussionReturn: (room, appointmentId) => boards.recoverDelegatedDiscussionReturn(ctxForRoom(room), appointmentId),
   },
   queue: {
     inspectQueuedBoard: (room, id) => boardQueue.inspectQueuedBoard(queueRoom(ctxForRoom(room)), id),
@@ -2180,7 +2197,7 @@ export function scheduledRoundOutcome(res) {
   const reason = res?.stoppedReason ?? res?.failedError ?? (failedEnding ? res.ending : null);
   return { status, reason };
 }
-async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, beforeLap = null, onFirstTurn = null, onAccepted, onRefused } = {}) {
+async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, beforeLap = null, onFirstTurn = null, openingReturn = null, onAccepted, onRefused } = {}) {
   if (queuedBoard.kind === 'workbench') {
     let resolveCompletion;
     const completion = scheduled ? new Promise((r) => { resolveCompletion = r; }) : null;
@@ -2223,6 +2240,7 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
   const completion = scheduled ? new Promise((r) => { resolveCompletion = r; }) : null;
   const roundOpts = scheduled ? {
     suppressRoundAttention: true,
+    openingReturn,
     onFirstTurn: () => onFirstTurn?.({
       boardName: targetCtx.board?.name ?? null,
       boardTitle: targetCtx.board?.title || targetCtx.board?.name || null,

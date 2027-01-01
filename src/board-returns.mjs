@@ -106,7 +106,7 @@ export function createBoardReturns({
 
   // Registers (or updates) a waiting return record for a queued child board.
   // Idempotent per child directory so launch retries never create duplicate records.
-  function registerReturn(ctx, { parentRef, childDir, childRef, childTitle }) {
+  function registerReturn(ctx, { parentRef, childDir, childRef, childTitle, delegated = null }) {
     const parentResolved = resolveSourceBoard(ctx.cwd, parentRef);
     if (!parentResolved || parentResolved.status !== 'found') return null;
     const childResolved = resolveSourceBoard(ctx.cwd, childRef);
@@ -117,11 +117,14 @@ export function createBoardReturns({
 
     const records = readRecords(ctx.cwd);
     const sameChild = records.filter((r) => {
+      if (!delegated && r.status !== 'waiting') return false;
       const res = resolveRef(ctx.cwd, r.child);
       return res.status === 'found' && realOr(res.dir) === childReal;
     });
+    const sameAppointment = delegated && sameChild.find((r) => r.delegated?.appointmentId === delegated.appointmentId);
+    if (sameAppointment) return sameAppointment;
     const existing = sameChild.find((r) => r.status === 'waiting');
-    if (!existing && sameChild.length) return sameChild.at(-1);
+    if (delegated && !existing && sameChild.length) return sameChild.at(-1);
 
     const parentSide = {
       ref: parentResolved.ref,
@@ -141,6 +144,7 @@ export function createBoardReturns({
     if (existing) {
       existing.parent = parentSide;
       existing.child = childSide;
+      if (delegated) existing.delegated = delegated;
       writeRecords(ctx.cwd, records);
       showHeader(ctx);
       return existing;
@@ -155,6 +159,7 @@ export function createBoardReturns({
       result: null,
       deliveredAt: null,
       notifiedClosedAt: null,
+      ...(delegated && { delegated }),
     };
     records.push(record);
     writeRecords(ctx.cwd, records);
@@ -193,6 +198,9 @@ export function createBoardReturns({
   function formatReturnMessage(result) {
     if (result.outcome === 'early-report') {
       return `Early report from **${result.childTitle}** (\`${result.childRef}\`):\n\n${result.text}`;
+    }
+    if (result.outcome === 'opening-round') {
+      return `Result from **${result.childTitle}** (\`${result.childRef}\`): first round.\n\n${result.text}`;
     }
     const lines = [];
     let outcomeText;
@@ -747,7 +755,7 @@ export function createBoardReturns({
     return siblings(ctx).find((c) => !c.stopped && c.board?.dir && realOr(c.board.dir) === realDir);
   }
 
-  function attemptDelivery(ctx, record, delivery) {
+  function attemptDelivery(ctx, record, delivery, { live = true } = {}) {
     if (!pendingDelivery(delivery)) return false;
     const parentResolved = resolveRef(ctx.cwd, record.parent);
     if (parentResolved.status !== 'found') {
@@ -764,7 +772,7 @@ export function createBoardReturns({
     }
     const openParent = openContextFor(ctx, parentResolved.dir);
     if (openParent) {
-      return deliverToOpenParent(openParent, delivery, { live: true });
+      return deliverToOpenParent(openParent, delivery, { live });
     }
 
     const isClosed = parentResolved.rootDir === 'discussions' && closedBoards(ctx).includes(parentResolved.name);
@@ -774,9 +782,9 @@ export function createBoardReturns({
     return false;
   }
 
-  function tryDelivery(ctx, record, delivery) {
+  function tryDelivery(ctx, record, delivery, options) {
     try {
-      attemptDelivery(ctx, record, delivery);
+      attemptDelivery(ctx, record, delivery, options);
     } catch (err) {
       const label = delivery === record ? 'result' : 'early report';
       note(ctx, `✗ Could not deliver ${label} from ${delivery.result.childTitle} to ${record.parent.title}: ${err.message || err}. The ${label} was kept so it can be retried.`, true);
@@ -833,10 +841,11 @@ export function createBoardReturns({
     });
   }
 
-  function recordEarlyReport(ctx, { childDir, text, allowRound = false }) {
+  function recordEarlyReport(ctx, { childDir, text, allowRound = false, returnId = null }) {
     if (typeof text !== 'string' || !text.trim()) return false;
     const records = readRecords(ctx.cwd);
-    const matching = waitingForChild(ctx.cwd, records, childDir).filter((record) => !record.early);
+    const matching = waitingForChild(ctx.cwd, records, childDir).filter((record) =>
+      !record.early && (!returnId || record.id === returnId));
     if (!matching.length) return false;
 
     for (const record of matching) {
@@ -856,6 +865,7 @@ export function createBoardReturns({
         roundStartedAt: null,
         catchUpStartedAt: null,
       };
+      if (record.delegated) delete record.delegated.summary;
     }
     writeRecords(ctx.cwd, records);
     for (const record of matching) tryDelivery(ctx, record, record.early);
@@ -871,6 +881,101 @@ export function createBoardReturns({
     const saved = readCheckpoint(ctx, parent.key);
     return [saved?.state?.transcript, saved?.worker].some((messages) =>
       Array.isArray(messages) && messages.some((m) => m?.returnId === id));
+  }
+
+  function publishFinalResult(ctx, records, matching, result, options) {
+    for (const rec of matching) {
+      if (rec.early && !earlyReportWasShown(ctx, rec)) delete rec.early;
+      if (rec.delegated) delete rec.delegated.summary;
+      rec.status = 'pending-delivery';
+      rec.result = result;
+    }
+    writeRecords(ctx.cwd, records);
+    for (const rec of matching) tryDelivery(ctx, rec, rec, options);
+    showHeader(ctx);
+    return true;
+  }
+
+  function pendingDelegatedDiscussion(record) {
+    return record?.status === 'waiting' && !!record.delegated && record.delegated.kind !== 'workbench' && !record.early;
+  }
+
+  function finishDelegatedDiscussion(ctx, returnId, round = {}, { interrupted = false } = {}) {
+    const records = readRecords(ctx.cwd);
+    const record = records.find((r) => r.id === returnId);
+    if (!pendingDelegatedDiscussion(record) || !record.delegated.started) return false;
+    const child = resolveRef(ctx.cwd, record.child);
+    if (child.status !== 'found') return false;
+
+    const saved = record.delegated.summary;
+    round = saved?.round ?? round;
+    const reasons = [];
+    if (round.failedError) reasons.push(`A discussion turn failed: ${round.failedError}`);
+    if (round.stoppedReason) reasons.push(round.stoppedReason);
+    if (round.ending === 'lap cap reached') reasons.push('The opening round reached its lap limit.');
+    if (saved?.text) {
+      if (saved.outcome !== 'agreed') reasons.push('The summary was not agreed.');
+    } else if (interrupted) {
+      reasons.push('The opening round or its summary was interrupted by Restart. No completed summary was saved.');
+    } else if (saved?.status === 'failed') {
+      reasons.push('A summary turn failed. No completed summary was saved.');
+    } else if (saved?.status === 'empty') {
+      reasons.push('No summary was produced because the drafter had nothing to summarize.');
+    } else if (round.failedError || round.stoppedReason) {
+      reasons.push('No summary was run.');
+    } else if (record.delegated.kind === 'sprint' && !saved && round.ending === 'all passed' && !round.spoke) {
+      reasons.push('No automatic summary was produced because everyone passed.');
+    } else {
+      reasons.push('No summary was produced.');
+    }
+    const text = [
+      reasons.length && `Incomplete: ${reasons.join(' ')}`,
+      saved?.text,
+    ].filter(Boolean).join('\n\n');
+
+    if (record.delegated.kind === 'sprint') {
+      return recordEarlyReport(ctx, { childDir: child.dir, returnId, text: `The sprint is waiting for the User.\n\n${text}` });
+    }
+    return publishFinalResult(ctx, records, [record], {
+      outcome: 'opening-round',
+      childTitle: boardTitleFor(ctx, child, record.child.title),
+      childRef: child.ref,
+      childKind: child.kind,
+      text,
+      finishedAt: new Date().toISOString(),
+    }, { live: !interrupted });
+  }
+
+  function delegatedDiscussionReturn(ctx, returnId) {
+    const read = () => {
+      const records = readRecords(ctx.cwd);
+      return { records, record: records.find((r) => r.id === returnId) };
+    };
+    return {
+      accept() {
+        const { records, record } = read();
+        if (!pendingDelegatedDiscussion(record) || record.delegated.started) return;
+        record.delegated.started = true;
+        writeRecords(ctx.cwd, records);
+      },
+      needsSummary() {
+        const { record } = read();
+        return pendingDelegatedDiscussion(record) && record.delegated.started && record.delegated.kind !== 'sprint';
+      },
+      saveSummary({ status, result }, round) {
+        const { records, record } = read();
+        if (!pendingDelegatedDiscussion(record) || !record.delegated.started) return;
+        // Save the opening summary before the child checkpoints or the parent sees a result.
+        record.delegated.summary = { status, text: result?.text, outcome: result?.outcome, round };
+        writeRecords(ctx.cwd, records);
+      },
+      finish: (round) => finishDelegatedDiscussion(ctx, returnId, round),
+    };
+  }
+
+  function recoverDelegatedDiscussionReturn(ctx, appointmentId) {
+    const record = readRecords(ctx.cwd).find((r) => r.delegated?.appointmentId === appointmentId);
+    if (record) finishDelegatedDiscussion(ctx, record.id, {}, { interrupted: true });
   }
 
   function completeWaitingChild(ctx, { childDir, childRef, childTitle, childKind, outcome, commit = null, targetBranch = null, reason = null, isClosed = false, summary = null }) {
@@ -898,16 +1003,7 @@ export function createBoardReturns({
       finishedAt: new Date().toISOString(),
     };
 
-    for (const rec of matching) {
-      if (rec.early && !earlyReportWasShown(ctx, rec)) delete rec.early;
-      rec.status = 'pending-delivery';
-      rec.result = result;
-    }
-    writeRecords(ctx.cwd, records);
-
-    for (const rec of matching) tryDelivery(ctx, rec, rec);
-    showHeader(ctx);
-    return true;
+    return publishFinalResult(ctx, records, matching, result);
   }
 
   function onBoardMerged(ctx, name, { commit, targetBranch = null } = {}) {
@@ -1033,6 +1129,8 @@ export function createBoardReturns({
     removeWaitingForChild,
     cancelReturn,
     recordEarlyReport,
+    delegatedDiscussionReturn,
+    recoverDelegatedDiscussionReturn,
     onBoardMerged,
     onBoardClosed,
     onBoardDeleted,
