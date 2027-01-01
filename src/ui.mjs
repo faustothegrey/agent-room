@@ -181,6 +181,7 @@ export async function load(ctx, v) {
   const existing = ctx.shop ?? siblings(ctx).find((r) => r !== ctx && r.shop)?.shop;
   if (existing && !existing.lanes) throw new Error(UPDATE_NEEDS_RESTART);
   migrateReloadedContext(ctx);
+  delete ctx.state?.allowScheduledFollowUp;
   if (!ctx.agentSpecs || !ctx.workerSpec) {
     const saved = readDefaults();
     ctx.agentSpecs ??= saved ? saved.agents.map(specFor).join(',') : 'claude,codex';
@@ -392,7 +393,6 @@ function wire(ctx) {
   ctx.screen.closeAndMerge = (name, snapshot) => closeAndMerge(ctx, name, snapshot);
   ctx.screen.catchUpMerge = (name) => catchUpWithBranch(ctx, name);
   ctx.screen.setAgentEnabled = (name, enabled, member) => setAgentEnabled(ctx, name, enabled, { member });
-  ctx.screen.setFollowUpPermission = (allow) => setFollowUpPermission(ctx, allow);
   ctx.screen.getSchedule = () => getSchedule(ctx);
   ctx.screen.saveSchedule = (body) => saveSchedule(ctx, body);
   ctx.screen.getQueue = () => getQueue(ctx);
@@ -482,7 +482,6 @@ function header(ctx) {
     continuedFrom: continuedFromView(ctx, open),
     trail: trailViewFor(ctx, d?.dir, open),
     waitingReturns: waitingForParent(ctx, open),
-    allowScheduledFollowUp: isFollowUpAllowed(ctx),
     workbenches: workbenchNames(ctx),
     researches: researchNames(ctx), analyses: analysisNames(ctx), researchStats: researchStats(ctx),
     // The agents this discussion started with, for the members panel once it has started.
@@ -706,40 +705,16 @@ export function setAgentEnabled(ctx, name, enabled, { member = false } = {}) {
   showHeader(ctx);
 }
 
-function activeFollowUpGrant(ctx) {
-  if (!ctx?.state) return null;
-  return scheduler.activeFollowUpGrant(scheduleRoom(ctx), {
-    hasAgents: boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state)),
-    boardRef: folderOf(ctx),
-    pendingGrant: ctx.state.allowScheduledFollowUp || null,
-  });
-}
+const enabledDiscussionAgents = (ctx) => ctx.room.agents
+  .filter(({ name }) => !(ctx.state.disabledAgents ?? []).includes(name))
+  .map(({ name }) => name);
 
-export function isFollowUpAllowed(ctx) {
-  return !!activeFollowUpGrant(ctx);
-}
-
-export function setFollowUpPermission(ctx, allow) {
-  if (!boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) {
-    throw new Error('Workbenches cannot schedule a follow-up.');
-  }
-  if (ctx.stopped) throw new Error('This room is ending.');
-  const boardRef = folderOf(ctx);
-  if (boardRef) {
-    ctx.state.allowScheduledFollowUp = null;
-    scheduler.setFollowUpGrant(scheduleRoom(ctx), boardRef, !!allow);
-  } else {
-    ctx.state.allowScheduledFollowUp = allow ? (ctx.state.allowScheduledFollowUp || randomBytes(8).toString('hex')) : null;
-  }
-  showHeader(ctx);
-  return isFollowUpAllowed(ctx);
-}
-
-// An agreed summary's Schedule: line: Schedule decides whether it is accepted (and which note an
-// ignored one gets); this board books it and spends its pending grant.
-export function applyDelegatedSchedule(ctx, { result, snapshot = null, grantId = undefined, now = null } = {}) {
+// Schedule validates and books an agreed summary using the same snapshot shown to its reviewers.
+export function applyDelegatedSchedule(ctx, { result, snapshot = null, policy, participants = [], now = null } = {}) {
   const room = scheduleRoom(ctx);
-  const { message, request, ...check } = scheduler.delegatedScheduleRequest(room, { result, snapshot, grantId, currentGrantId: activeFollowUpGrant(ctx), now });
+  const { message, request, ...check } = scheduler.delegatedScheduleRequest(room, {
+    result, snapshot, policy, enabledAgents: enabledDiscussionAgents(ctx), participants, now,
+  });
   if (!request) {
     if (message) note(ctx, message);
     return check;
@@ -751,13 +726,10 @@ export function applyDelegatedSchedule(ctx, { result, snapshot = null, grantId =
     note(ctx, `Ignored Schedule line in summary: ${err?.message || String(err)}`, true);
     return { scheduled: false, ignored: true, reason: err?.message || String(err) };
   }
-  if (outcome?.duplicate) {
-    return { scheduled: false, duplicate: true };
-  }
-  ctx.state.allowScheduledFollowUp = null;
-  showHeader(ctx);
-  note(ctx, `Scheduled follow-up queued board by agreement: ${check.title} (${check.when}).`);
-  return { scheduled: true, queueId: check.queueId, grantId: check.grantId, summaryId: check.summaryId };
+  if (outcome.duplicate) return { scheduled: false, duplicate: true };
+  const boardTitle = request.delegated.boardTitle;
+  note(ctx, `Scheduled ${check.title} by agreement on ${boardTitle} (${check.when}). ${boardTitle} has ${outcome.remaining} ${outcome.remaining === 1 ? 'start' : 'starts'} left.`);
+  return { scheduled: true, queueId: check.queueId, summaryId: check.summaryId, remaining: outcome.remaining };
 }
 
 // ── Discussions ───────────────────────────────────────────────────────
@@ -1396,10 +1368,11 @@ async function runSummary(ctx, auto = false, extra, { deciding = false, onResult
   const paused = !extra && ctx.autoDev?.status === 'paused' ? ctx.autoDev : null;
   if (paused) extra = pausedTask(paused);
   const autoDevMode = paused ? 'paused' : (extra && ctx.autoDev?.status === 'running' ? 'running' : null);
-  const summaryGrantId = activeFollowUpGrant(ctx);
-  const summaryExtra = summaryGrantId
-    ? [extra, (ctx.instructions ?? defaultInstructions).SUMMARY_SCHEDULE_FOLLOW_UP].filter(Boolean).join('\n')
+  const schedulePolicy = scheduler.agentStartPolicy(scheduleRoom(ctx));
+  const summaryExtra = schedulePolicy.enabled && schedulePolicy.remaining > 0 && enabledDiscussionAgents(ctx).length >= 2
+    ? [extra, defaultInstructions.fill(ctx.instructions?.SUMMARY_AGENT_STARTS ?? defaultInstructions.SUMMARY_AGENT_STARTS, { remaining: schedulePolicy.remaining })].filter(Boolean).join('\n')
     : extra;
+  const participants = new Set();
   let draftScheduleSnapshot = null;
   let started = 0;
   let turns = 0;
@@ -1434,6 +1407,7 @@ async function runSummary(ctx, auto = false, extra, { deciding = false, onResult
         toScreen(ctx, { type: 'agent-failure', agent: m.speaker, error: m.text });
       }
       // Schedule decides which queued-board snapshot this summary keeps (a pass or failure keeps it).
+      if (!m.error) participants.add(m.speaker);
       draftScheduleSnapshot = scheduler.nextDraftSnapshot(scheduleRoom(ctx), draftScheduleSnapshot, m.error || m.pass ? null : (m.text ?? ''));
     },
   }).finally(() => { ctx.busy = false; showHeader(ctx); });
@@ -1443,7 +1417,7 @@ async function runSummary(ctx, auto = false, extra, { deciding = false, onResult
     log(ctx, `**Summary** — ${label}\n\n${result.text}\n\n`);
     out(ctx, `\n${bold('Summary')} ${dim(`(${label})`)} ›\n${result.text}\n`);
     toScreen(ctx, { type: 'message', message: ctx.docs.messageView(result) });
-    if (status === 'agreed') applyDelegatedSchedule(ctx, { result, snapshot: draftScheduleSnapshot, grantId: summaryGrantId });
+    if (status === 'agreed') applyDelegatedSchedule(ctx, { result, snapshot: draftScheduleSnapshot, policy: schedulePolicy, participants: [...participants] });
     showHeader(ctx); // auto dev's offer follows the latest agreed summary
   }
   if (status === 'empty' && !auto) note(ctx, 'Nothing to summarize yet.');
@@ -2026,10 +2000,7 @@ const boards = boardsModule.createBoards({
   refreshQuota, pushReplica,
   startThinking, stopThinking, setScreenThinking, when, describe,
   writeSchedule: (...args) => writeSchedule(...args), broadcastSchedule: (...args) => broadcastSchedule(...args),
-  persistFollowUpGrant: (c, boardRef, grantId) => {
-    c.state.allowScheduledFollowUp = null;
-    scheduler.setFollowUpGrant(scheduleRoom(c), boardRef, !!grantId, grantId || null);
-  }, pageOf,
+  pageOf,
   initializeBoardStarts: (c, ref, options) => scheduler.initializeBoardStarts(scheduleRoom(c), ref, options),
   prepareBoardStartsDeletion: (c, ref) => {
     const forget = scheduler.prepareBoardStartsDeletion(scheduleRoom(c), ref);

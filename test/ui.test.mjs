@@ -100,8 +100,7 @@ test('/summary hands an agreed Schedule line to Schedule: it books when unchange
   const { mkdirSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { serializeQueuedBoardMarkdown } = await import('../src/queue.mjs');
-  const { SUMMARY_SCHEDULE_FOLLOW_UP } = await import('../src/instructions.mjs');
-  const { setFollowUpPermission, isFollowUpAllowed, getSchedule } = await import('../src/ui.mjs');
+  const { saveSchedule, readBoardStarts, getSchedule } = await import('../src/ui.mjs');
   const ctx = await freshSession([], async () => ({ title: 'Origin' }));
   ctx.scheduleFile = join(ctx.cwd, 'schedule.json');
   ctx.queueStateFile = join(ctx.cwd, 'queue.json');
@@ -123,28 +122,73 @@ test('/summary hands an agreed Schedule line to Schedule: it books when unchange
     }));
   };
 
-  // The queue file changes after the draft names it: ignored, nothing booked, permission kept.
+  // The queue file changes after the draft names it: ignored without spending a start.
   writeQ('changed.md', 'Drafted body.');
   ctx.queueId = 'changed.md';
   onReview = () => { writeQ('changed.md', 'Edited during review.'); onReview = () => {}; };
-  assert.equal(setFollowUpPermission(ctx, true), true);
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
   await handleLine('/summary', ctx);
   assert.equal(draftPrompts.length, 1);
-  assert.ok(draftPrompts[0].includes(SUMMARY_SCHEDULE_FOLLOW_UP), 'the drafting agent is told it may add a Schedule: line');
+  assert.ok(draftPrompts[0].includes('Remaining starts for this board: 3.'), 'the drafting agent is told it may add a Schedule: line');
   assert.equal(ctx.state.transcript.at(-1).outcome, 'agreed');
   assert.ok(ctx.notes.includes('Ignored Schedule line in summary: changed.md changed between the summary draft and agreement.'), ctx.notes.join('\n'));
   assert.equal(getSchedule(ctx).queued.length, 0);
-  assert.equal(isFollowUpAllowed(ctx), true);
+  assert.equal(readBoardStarts(ctx), 3);
 
-  // Unchanged between draft and agreement: booked, and the permission is spent.
+  // Unchanged between draft and agreement: booked, and one start is spent.
   writeQ('follow.md', 'Follow-up body.');
   ctx.queueId = 'follow.md';
   await handleLine('/summary', ctx);
-  assert.ok(ctx.notes.includes('Scheduled follow-up queued board by agreement: Follow follow.md (2026-12-20 09:30).'), ctx.notes.join('\n'));
+  assert.ok(ctx.notes.includes('Scheduled Follow follow.md by agreement on Origin (2026-12-20 09:30). Origin has 2 starts left.'), ctx.notes.join('\n'));
   const booked = getSchedule(ctx).queued;
   assert.deepEqual(booked.map((q) => [q.id, q.delegated]), [['follow.md', { board: `discussions/${ctx.board.name}`, boardTitle: ctx.board.title }]]);
-  assert.equal(isFollowUpAllowed(ctx), false);
-  assert.equal(ctx.state.allowScheduledFollowUp, null);
+  assert.equal(readBoardStarts(ctx), 2);
+
+  writeQ('one-agent.md', 'Deliverable with one agent.');
+  ctx.queueId = 'one-agent.md';
+  ctx.state.disabledAgents = ['B'];
+  await handleLine('/summary', ctx);
+  assert.equal(ctx.state.transcript.at(-1).outcome, 'agreed');
+  assert.doesNotMatch(draftPrompts.at(-1), /Remaining starts for this board/);
+  assert.ok(ctx.notes.includes('Ignored Schedule line in summary: At least two enabled discussion agents must participate and agree.'));
+  assert.equal(getSchedule(ctx).queued.length, 1);
+  assert.equal(readBoardStarts(ctx), 2);
+  ctx.state.disabledAgents = [];
+
+  writeQ('disabled.md', 'Deliverable while switching off.');
+  ctx.queueId = 'disabled.md';
+  onReview = () => { saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: false }); onReview = () => {}; };
+  await handleLine('/summary', ctx);
+  assert.equal(ctx.state.transcript.at(-1).outcome, 'agreed');
+  assert.ok(ctx.notes.includes('Ignored Schedule line in summary: Agents may start boards is off for this room.'));
+  assert.deepEqual(getSchedule(ctx).queued, [], 'switching off cancels the previous unstarted appointment too');
+  assert.equal(readBoardStarts(ctx), 2);
+
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+  ctx.queueId = 'follow.md';
+  await handleLine('/summary', ctx);
+  assert.deepEqual(getSchedule(ctx).queued, [], 'the repeated summary must not book again');
+  for (const id of ['second.md', 'third.md']) {
+    writeQ(id, `Deliver ${id}.`);
+    ctx.queueId = id;
+    await handleLine('/summary', ctx);
+  }
+  assert.equal(readBoardStarts(ctx), 0);
+  assert.equal(getSchedule(ctx).queued.length, 2);
+
+  writeQ('after-user.md', 'Deliver after the User writes again.');
+  ctx.queueId = 'after-user.md';
+  await handleLine('/summary', ctx);
+  assert.ok(ctx.notes.includes('Ignored Schedule line in summary: This board has no starts left until the User writes here.'));
+  assert.doesNotMatch(draftPrompts.at(-1), /Remaining starts for this board/);
+  assert.equal(getSchedule(ctx).queued.length, 2);
+
+  await handleLine('Please continue with the new deliverable.', ctx);
+  assert.equal(readBoardStarts(ctx), 3);
+  await handleLine('/summary', ctx);
+  assert.match(draftPrompts.at(-1), /Remaining starts for this board: 3/);
+  assert.equal(getSchedule(ctx).queued.length, 3);
+  assert.equal(readBoardStarts(ctx), 2);
 });
 
 // ── Discussions ──
@@ -2664,7 +2708,7 @@ async function delegatedOpening(t, kind, {
     const agenda = `**Agreed**\n- Launch the follow-up.\n\nSchedule: discussions/queue/${id} at now`;
     first.room.agents[0].turn = async () => agenda;
     first.room.agents[1].turn = async () => 'PASS';
-    assert.equal(ui.setFollowUpPermission(first, true), true);
+    ui.saveSchedule(first, { action: 'agentsMayStartBoards', enabled: true });
     await handleLine('/summary', first);
     for (const agent of first.room.agents) agent.turn = async () => 'PASS';
   } else if (!manual) {
@@ -2807,6 +2851,12 @@ for (const [kind, sendBack] of [['sprint', true], ['brainstorm', false], ['resea
     assert.equal(beforeTurn, 0);
     assert.equal(ui.readBoardStarts(child), 0, 'the queued opening does not reset the count');
     assert.equal(ui.useBoardStart(child), null, 'spending at zero is refused');
+    const reply = '**Agreed**\n- Produce a deliverable.\n\nSchedule: discussions/queue/next.md at now';
+    const refused = ui.applyDelegatedSchedule(child, {
+      result: { outcome: 'agreed', text: reply },
+      participants: ['A', 'B'],
+    });
+    assert.equal(refused.reason, 'no starts left');
     await handleLine('@A A human instruction.', child, undefined, false);
     assert.equal(ui.readBoardStarts(child), 3);
   });
@@ -2860,7 +2910,7 @@ test('Restart during a delegated launch keeps zero starts without send-back', as
 
 test('a return, its parent round, commands, button actions, and Worker-tab input leave the count alone', async (t) => {
   const ui = await import('../src/ui.mjs');
-  const f = await delegatedOpening(t, 'research', { prepareParent(parent) { assert.equal(ui.useBoardStart(parent), 2); } });
+  const f = await delegatedOpening(t, 'research');
   await f.running;
   const { first } = f;
   assert.equal(f.returns().length, 1);
@@ -2869,8 +2919,8 @@ test('a return, its parent round, commands, button actions, and Worker-tab input
   assert.equal(ui.readBoardStarts(first), 2);
   await handleLine('/summary', first);
   ui.saveSchedule(first, { action: 'floor', quotaFloor: 27 });
-  ui.setFollowUpPermission(first, true);
-  ui.setFollowUpPermission(first, false);
+  ui.saveSchedule(first, { action: 'agentsMayStartBoards', enabled: true });
+  ui.saveSchedule(first, { action: 'agentsMayStartBoards', enabled: false });
   ui.queueWork(first, 'An instruction from the Worker tab');
   await first.workQueue;
   assert.equal(ui.readBoardStarts(first), 2);
@@ -2995,6 +3045,7 @@ test('a legacy schedule loads unchanged and every discussion board defaults to t
     quotaFloor: 31,
     tasks: [{ id: 'existing', kind: 'recurring' }],
     followUpGrants: { [ref]: 'grant-1' },
+    spentGrants: { 'grant-2': { board: ref, summaryId: 'old-summary', queueId: 'queued.md' } },
     queued: { 'queued.md': { startAt: '2027-01-01T10:00:00Z', approved: { kind: 'sprint', body: 'old booking' } } },
   };
   writeFileSync(ctx.scheduleFile, JSON.stringify(legacy));
@@ -3016,7 +3067,9 @@ test('a legacy schedule loads unchanged and every discussion board defaults to t
   assert.equal(changed.boardStarts[0].remaining, 0);
   assert.equal(changed.quotaFloor, 31);
   assert.deepEqual(changed.tasks, legacy.tasks);
-  assert.deepEqual(changed.followUpGrants, legacy.followUpGrants);
+  assert.equal(changed.agentsMayStartBoards, false);
+  assert.equal(changed.followUpGrants, undefined);
+  assert.equal(changed.spentGrants, undefined);
   assert.equal(changed.queued['queued.md'].approved.body, 'old booking');
 });
 

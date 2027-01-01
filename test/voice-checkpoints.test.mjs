@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleVoice, selectVoice } from '../src/docs-routes.mjs';
 import { detectBoardLanguage, detectMessageLanguage } from '../src/screen-events.mjs';
-import { handleLine, load, mergeLane, reloaded, setFollowUpPermission, stopWorker } from '../src/ui.mjs';
+import { handleLine, load, mergeLane, reloaded, saveSchedule, stopWorker } from '../src/ui.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -251,8 +251,8 @@ test('emits waiting-for-input and ready-for-auto-dev once on entry, stays silent
   await handleLine('Second message', ctx);
   assert.deepEqual(events.map((e) => e.kind), ['waiting-for-input']);
   const roomsBeforeWaitingUpdate = rooms.length;
-  setFollowUpPermission(ctx, true);
-  setFollowUpPermission(ctx, false);
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: false });
   assert.ok(rooms.length > roomsBeforeWaitingUpdate, 'expected real room-state publications');
   assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.waitingForInput, true);
   assert.deepEqual(events.map((e) => e.kind), ['waiting-for-input']);
@@ -263,8 +263,8 @@ test('emits waiting-for-input and ready-for-auto-dev once on entry, stays silent
   await handleLine('/summary', ctx);
   assert.deepEqual(events.map((e) => e.kind), ['ready-for-auto-dev']);
   const roomsBeforeReadyUpdate = rooms.length;
-  setFollowUpPermission(ctx, true);
-  setFollowUpPermission(ctx, false);
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: false });
   assert.ok(rooms.length > roomsBeforeReadyUpdate, 'expected real room-state publications');
   assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.readyForAutoDev, true);
   assert.deepEqual(events.map((e) => e.kind), ['ready-for-auto-dev']);
@@ -388,8 +388,8 @@ test('baselines silently when opening, reloading, or switching to an already-wai
 
   // 3. Subsequent actual room-state publications stay silent.
   const roomsBeforeRepeat = rooms.length;
-  setFollowUpPermission(ctx, true);
-  setFollowUpPermission(ctx, false);
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+  saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: false });
   assert.ok(rooms.length > roomsBeforeRepeat, 'expected real room-state publications');
   assert.equal(rooms.at(-1)?.open?.find((b) => b.current)?.readyForAutoDev, true);
   assert.deepEqual(checkpoints.map((e) => e.kind), ['ready-for-auto-dev']);

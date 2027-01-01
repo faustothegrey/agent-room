@@ -404,7 +404,7 @@ function handleScreen(req, res, url, dir, screen) {
     catch (err) { send(500, 'text/plain; charset=utf-8', err.message); }
     return true;
   }
-  // The Schedule page: recurring discussion tasks and quota floor for this room.
+  // The Schedule page: scheduled tasks and room settings for this room.
   if (url.pathname === '/__schedule') {
     if (!screen.getSchedule || !screen.saveSchedule) { send(409, 'text/plain', 'Schedule is unavailable in this room.'); return true; }
     if (req.method === 'GET') {
@@ -414,9 +414,12 @@ function handleScreen(req, res, url, dir, screen) {
       return true;
     }
     if (req.method !== 'POST' || !fromOwnPage(req)) { send(403, 'text/plain', 'Refused: only the room page can update the schedule.'); return true; }
-    readJson(req).then((body) => screen.saveSchedule(body)).then(
-      (result) => send(200, 'application/json', JSON.stringify(result)),
-      (err) => send(400, 'text/plain; charset=utf-8', err.message));
+    readJson(req).then((body) => {
+      if (body?.action === 'agentsMayStartBoards' && screen.isViewing?.(req.headers['x-view-client'])) {
+        return send(409, 'text/plain; charset=utf-8', 'Read-only: return to this node before changing agent board starts.');
+      }
+      return Promise.resolve(screen.saveSchedule(body)).then((result) => send(200, 'application/json', JSON.stringify(result)));
+    }).catch((err) => send(400, 'text/plain; charset=utf-8', err.message));
     return true;
   }
   // The Boards board queue: Markdown files in discussions/queue/ with room-local order and launch.
@@ -480,7 +483,7 @@ function handleScreen(req, res, url, dir, screen) {
       (err) => send(400, 'text/plain; charset=utf-8', err.message));
     return true;
   }
-  if (['/__say', '/__show', '/__work', '/__workerinfo', '/__newroom', '/__primary', '/__retry', '/__agent-enabled', '/__follow-up-permission', '/__cancelclose', '/__cancelreturn', '/__stopworker', '/__discard', '/__merge', '/__catchup'].includes(url.pathname)) {
+  if (['/__say', '/__show', '/__work', '/__workerinfo', '/__newroom', '/__primary', '/__retry', '/__agent-enabled', '/__cancelclose', '/__cancelreturn', '/__stopworker', '/__discard', '/__merge', '/__catchup'].includes(url.pathname)) {
     if (req.method !== 'POST' || !fromOwnPage(req)) { send(403, 'text/plain; charset=utf-8', 'Refused: only the room page can send input.'); return true; }
     readJson(req, ['/__say', '/__work'].includes(url.pathname) ? ATTACH_TOTAL * 1.4 : undefined).then((body) => {
       if (url.pathname === '/__newroom') {
@@ -554,12 +557,6 @@ function handleScreen(req, res, url, dir, screen) {
         if (screen.isViewing?.(req.headers['x-view-client'])) return send(409, 'text/plain', 'Read-only: return to this node before changing discussion agents.');
         if (!screen.setAgentEnabled) return send(409, 'text/plain', 'Discussion agent controls are unavailable.');
         return Promise.resolve().then(() => screen.setAgentEnabled(body?.name, body?.enabled, body?.member === true)).then(() => send(204, 'text/plain', ''), (err) => send(400, 'text/plain', err.message));
-      }
-      if (url.pathname === '/__follow-up-permission') {
-        if (screen.peek) return send(409, 'text/plain', 'Read-only: return to the active board first.');
-        if (screen.isViewing?.(req.headers['x-view-client'])) return send(409, 'text/plain', 'Read-only: return to this node before changing follow-up permission.');
-        if (!screen.setFollowUpPermission) return send(409, 'text/plain', 'Follow-up scheduling permission is unavailable.');
-        return Promise.resolve().then(() => screen.setFollowUpPermission(body?.allow === true)).then(() => send(204, 'text/plain', ''), (err) => send(400, 'text/plain', err.message));
       }
       if (url.pathname === '/__retry') {
         if (!screen.retryWork) return send(409, 'text/plain', 'Retry is unavailable.');

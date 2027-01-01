@@ -99,7 +99,7 @@ export function createScheduler({
 
   function readSchedule(room) {
     const file = scheduleFile(room);
-    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {}, followUpGrants: {}, spentGrants: {}, boardStarts: [] });
+    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {}, agentsMayStartBoards: false, agentStartsRevision: 0, boardStarts: [] });
     if (!existsSync(file)) return empty();
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'));
@@ -126,37 +126,22 @@ export function createScheduler({
               ? {
                   board: entry.delegated.board,
                   boardTitle: typeof entry.delegated.boardTitle === 'string' ? entry.delegated.boardTitle : null,
-                  grantId: typeof entry.delegated.grantId === 'string' ? entry.delegated.grantId : null,
                   summaryId: typeof entry.delegated.summaryId === 'string' ? entry.delegated.summaryId : null,
                 }
               : null,
           };
         }
       }
-      const followUpGrants = {};
-      if (parsed.followUpGrants && typeof parsed.followUpGrants === 'object' && !Array.isArray(parsed.followUpGrants)) {
-        for (const [boardRef, grantId] of Object.entries(parsed.followUpGrants)) {
-          if (typeof boardRef === 'string' && boardRef.trim() && typeof grantId === 'string' && grantId.trim()) {
-            followUpGrants[boardRef.trim()] = grantId.trim();
-          }
-        }
-      }
-      const spentGrants = {};
-      if (parsed.spentGrants && typeof parsed.spentGrants === 'object' && !Array.isArray(parsed.spentGrants)) {
-        for (const [grantId, info] of Object.entries(parsed.spentGrants)) {
-          if (typeof grantId !== 'string' || !grantId || !info || typeof info !== 'object') continue;
-          spentGrants[grantId] = {
-            board: typeof info.board === 'string' ? info.board : '',
-            summaryId: typeof info.summaryId === 'string' ? info.summaryId : null,
-            queueId: typeof info.queueId === 'string' ? info.queueId : null,
-            at: typeof info.at === 'string' ? info.at : '',
-          };
-        }
-      }
       const boardStarts = Array.isArray(parsed.boardStarts) ? parsed.boardStarts.filter((entry) =>
         entry && typeof entry.ref === 'string' && typeof entry.transcript === 'string' && entry.transcript
-        && Number.isInteger(entry.remaining) && entry.remaining >= 0 && entry.remaining <= MAX_BOARD_STARTS) : [];
-      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued, followUpGrants, spentGrants, boardStarts };
+        && Number.isInteger(entry.remaining) && entry.remaining >= 0 && entry.remaining <= MAX_BOARD_STARTS)
+        .map(({ ref, transcript, remaining, summaries }) => ({
+          ref, transcript, remaining,
+          ...(Array.isArray(summaries) && { summaries: summaries.filter((id) => typeof id === 'string') }),
+        })) : [];
+      const agentStartsRevision = Number.isSafeInteger(parsed.agentStartsRevision) && parsed.agentStartsRevision >= 0 ? parsed.agentStartsRevision : 0;
+      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued,
+        agentsMayStartBoards: parsed.agentsMayStartBoards === true, agentStartsRevision, boardStarts };
     } catch {
       return empty();
     }
@@ -173,8 +158,8 @@ export function createScheduler({
         quotaFloor: data.quotaFloor,
         tasks: data.tasks,
         queued: data.queued ?? {},
-        followUpGrants: data.followUpGrants ?? {},
-        spentGrants: data.spentGrants ?? {},
+        agentsMayStartBoards: data.agentsMayStartBoards === true,
+        agentStartsRevision: data.agentStartsRevision ?? 0,
         boardStarts: data.boardStarts ?? [],
       }, null, 2) + '\n', { mode: 0o600 });
       renameSync(temp, file);
@@ -278,52 +263,6 @@ export function createScheduler({
     };
   }
 
-  function getFollowUpGrant(room, boardRef) {
-    const ref = typeof boardRef === 'string' ? boardRef.trim() : '';
-    if (!ref) return null;
-    const data = readSchedule(room);
-    const grantId = data.followUpGrants[ref] ?? null;
-    if (!grantId || data.spentGrants[grantId]) return null;
-    return grantId;
-  }
-
-  function setFollowUpGrant(room, boardRef, allow, preferredGrantId = null) {
-    const ref = typeof boardRef === 'string' ? boardRef.trim() : '';
-    if (!ref) return null;
-    const data = readSchedule(room);
-    if (allow) {
-      const existing = data.followUpGrants[ref];
-      if (existing && !data.spentGrants[existing] && (!preferredGrantId || existing === preferredGrantId)) {
-        return existing;
-      }
-      const grantId = (preferredGrantId && !data.spentGrants[preferredGrantId])
-        ? preferredGrantId
-        : randomBytes(8).toString('hex');
-      data.followUpGrants[ref] = grantId;
-      writeSchedule(room, data);
-      broadcastSchedule(room);
-      return grantId;
-    }
-    if (ref in data.followUpGrants) {
-      delete data.followUpGrants[ref];
-      writeSchedule(room, data);
-      broadcastSchedule(room);
-    }
-    return null;
-  }
-
-  function isGrantSpent(room, grantId) {
-    if (!grantId) return false;
-    return !!readSchedule(room).spentGrants[grantId];
-  }
-
-  function activeFollowUpGrant(room, { hasAgents = false, boardRef = null, pendingGrant = null } = {}) {
-    if (!hasAgents) return null;
-    if (boardRef) return getFollowUpGrant(room, boardRef);
-    if (!pendingGrant || isGrantSpent(room, pendingGrant)) return null;
-    return pendingGrant;
-  }
-
   function scheduledAttention(room) {
     const data = readSchedule(room);
     const items = [];
@@ -363,14 +302,7 @@ export function createScheduler({
     return items;
   }
 
-  function isSummarySpent(room, grantId, summaryId) {
-    if (!grantId || !summaryId) return false;
-    return readSchedule(room).spentGrants[grantId]?.summaryId === summaryId;
-  }
-
-  // ── A summary's delegated follow-up (Schedule: line) ──
-  // The first `Schedule:` line of a summary (outside quotes): null when there is none, `invalid`
-  // when it doesn't read "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".
+  // The first Schedule line outside quotes, or null if the summary has none.
   function parseSummarySchedule(summary) {
     const lines = String(summary ?? '').split(/\r?\n/);
     for (const rawLine of lines) {
@@ -429,26 +361,36 @@ export function createScheduler({
     };
   }
 
-  // Whether an agreed summary's Schedule: line is accepted for this board. `grantId` is the grant
-  // captured when the summary started (undefined: use `currentGrantId`), `currentGrantId` the
-  // board's active grant now. Returns { request, queueId, title, when, grantId, summaryId } for
-  // scheduleDelegatedQueue, or a refusal: { scheduled: false, reason } (not agreed, no line),
-  // { scheduled: false, duplicate: true } (this summary already spent its grant), or
-  // { scheduled: false, ignored: true, reason, message } with the note to show. Writes nothing.
-  function delegatedScheduleRequest(room, { result, snapshot = null, grantId = undefined, currentGrantId = null, now = null } = {}) {
+  function agentStartPolicy(room) {
+    const data = readSchedule(room);
+    const ref = boards?.currentBoard?.(room)?.ref;
+    const board = boards?.boardStartIdentity?.(room, ref);
+    return {
+      enabled: data.agentsMayStartBoards,
+      revision: data.agentStartsRevision,
+      remaining: board?.transcript ? startCountEntries(room, data, board)[0]?.remaining ?? MAX_BOARD_STARTS : null,
+    };
+  }
+
+  // The room's summary engine certifies agreement. A booking also needs two of the
+  // participating agents to still be enabled when the summary finishes.
+  function delegatedScheduleRequest(room, { result, snapshot = null, policy = agentStartPolicy(room), enabledAgents = [], participants = [], now = null } = {}) {
     if (!result || result.outcome !== 'agreed') return { scheduled: false, reason: 'not agreed' };
     const parsed = parseSummarySchedule(result.text);
     if (!parsed) return { scheduled: false, reason: 'no schedule line' };
-    const board = boards.currentBoard(room);
-    const boardRef = board?.ref ?? null;
-    const summaryId = createHash('sha256').update(`${boardRef ?? ''}\n${result.text}`).digest('hex').slice(0, 16);
-    const targetGrantId = grantId !== undefined ? grantId : currentGrantId;
-    if (targetGrantId && isSummarySpent(room, targetGrantId, summaryId)) {
-      return { scheduled: false, duplicate: true };
-    }
     const ignore = (reason, message) => ({ scheduled: false, ignored: true, reason, message: `Ignored Schedule line in summary: ${message}` });
-    if (!targetGrantId) return ignore('permission off', 'Allow one scheduled follow-up is not enabled for this board.');
-    if (currentGrantId !== targetGrantId) return ignore('grant changed', 'follow-up permission changed during the summary.');
+    const data = readSchedule(room);
+    if (!policy.enabled || !data.agentsMayStartBoards) return ignore('switch off', 'Agents may start boards is off for this room.');
+    if (policy.revision !== data.agentStartsRevision) return ignore('switch changed', 'Agents may start boards was turned off during the summary.');
+    const board = boards.currentBoard(room);
+    const identity = boards?.boardStartIdentity?.(room, board?.ref);
+    if (!identity?.transcript) return ignore('not a discussion board', 'Only a started discussion board can book a start.');
+    const agreeing = new Set(participants.filter((name) => enabledAgents.includes(name)));
+    if (agreeing.size < 2) return ignore('fewer than two agents', 'At least two enabled discussion agents must participate and agree.');
+    const count = startCountEntries(room, data, identity)[0];
+    const summaryId = createHash('sha256').update(result.text).digest('hex').slice(0, 16);
+    if (count?.summaries?.includes(summaryId)) return { scheduled: false, duplicate: true };
+    if ((count?.remaining ?? MAX_BOARD_STARTS) === 0) return ignore('no starts left', 'This board has no starts left until the User writes here.');
     if (parsed.invalid) {
       return ignore('invalid format', `invalid format (${parsed.raw}). Expected "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".`);
     }
@@ -471,12 +413,12 @@ export function createScheduler({
         title: current.title,
         ...startPayload,
         approved: snap,
-        delegated: { board: boardRef, boardTitle: board?.title || boardRef, grantId: targetGrantId, summaryId },
+        revision: policy.revision,
+        delegated: { board: identity.ref, boardTitle: board.title || identity.ref, summaryId },
       },
       queueId: parsed.queueId,
       title: current.title,
       when: parsed.when,
-      grantId: targetGrantId,
       summaryId,
     };
   }
@@ -489,6 +431,7 @@ export function createScheduler({
       .sort((a, b) => (Date.parse(a.startAt) || 0) - (Date.parse(b.startAt) || 0) || a.id.localeCompare(b.id));
     return {
       quotaFloor: data.quotaFloor,
+      agentsMayStartBoards: data.agentsMayStartBoards,
       boards: boards?.listSchedulableBoards ? boards.listSchedulableBoards(room) : [],
       tasks: data.tasks.map((t) => ({
         id: t.id,
@@ -604,6 +547,19 @@ export function createScheduler({
       const floor = Number(body.quotaFloor);
       if (!Number.isFinite(floor) || floor < 0 || floor > 100) throw new Error('Quota floor must be a number between 0 and 100.');
       data.quotaFloor = Math.round(floor);
+    } else if (action === 'agentsMayStartBoards') {
+      if (typeof body.enabled !== 'boolean') throw new Error('Agents may start boards requires an on or off value.');
+      if (data.agentsMayStartBoards !== body.enabled) data.agentStartsRevision++;
+      data.agentsMayStartBoards = body.enabled;
+      if (!body.enabled) {
+        const running = runningFor(room);
+        for (const [id, entry] of Object.entries(data.queued)) {
+          if (entry.delegated && !running.has(queueRunningKey(id))
+            && ['scheduled', 'waiting', 'needs-reapproval', 'needs-review'].includes(entry.state)) {
+            delete data.queued[id];
+          }
+        }
+      }
     } else if (action === 'add') {
       const fields = validateTaskInput(room, body);
       data.tasks.push({ id: randomBytes(8).toString('hex'), ...fields, lastRun: null, lastTriggerKey: null });
@@ -655,48 +611,32 @@ export function createScheduler({
     return getSchedule(room);
   }
 
-  // Server-side only: schedules a queued board from an agreed summary and atomically spends the
-  // board's exact grantId in the same schedule.json write. Preserves any active appointment.
+  // Server-side only. Validate and debit from the same schedule snapshot, then replace
+  // the schedule file once so a failed booking cannot spend a start.
   function scheduleDelegatedQueue(room, body) {
     if (!body || typeof body !== 'object') throw new Error('Invalid delegated schedule request.');
-    const delegatedRaw = body.delegated;
-    const board = typeof delegatedRaw?.board === 'string' ? delegatedRaw.board.trim() : '';
-    const boardTitle = typeof delegatedRaw?.boardTitle === 'string' ? delegatedRaw.boardTitle.trim() || null : null;
-    const grantId = typeof delegatedRaw?.grantId === 'string' ? delegatedRaw.grantId.trim() : '';
-    const summaryId = typeof delegatedRaw?.summaryId === 'string' ? delegatedRaw.summaryId.trim() || null : null;
-    if (!board || !grantId) throw new Error('Delegated scheduling requires a board and active permission grant.');
-
+    const { board, boardTitle, summaryId } = body.delegated ?? {};
     const data = readSchedule(room);
-    const existingSpent = data.spentGrants[grantId];
-    if (existingSpent) {
-      if (summaryId && existingSpent.summaryId === summaryId) {
-        return { duplicate: true, schedule: getSchedule(room) };
-      }
-      throw new Error('This board has already used its scheduled follow-up permission.');
-    }
-    if (data.followUpGrants[board] !== grantId) {
-      throw new Error('The follow-up permission for this summary is no longer active.');
-    }
+    if (!data.agentsMayStartBoards) throw new Error('Agents may start boards is off for this room.');
+    if (body.revision !== data.agentStartsRevision) throw new Error('Agents may start boards was turned off during the summary.');
+    const identity = boards?.boardStartIdentity?.(room, board);
+    if (!identity?.transcript || typeof summaryId !== 'string' || !summaryId) throw new Error('Delegated scheduling requires a discussion board and an agreed summary.');
+    const count = startCountEntries(room, data, identity)[0];
+    if (count?.summaries?.includes(summaryId)) return { duplicate: true };
+    const remaining = count?.remaining ?? MAX_BOARD_STARTS;
+    if (remaining === 0) throw new Error('This board has no starts left until the User writes here.');
 
     const { queueId, title, startAt, approved } = validateQueuedScheduleInput(room, body);
-    const existingAppt = data.queued[queueId];
-    const hasActiveAppt = !!existingAppt && (
-      runningFor(room).has(queueRunningKey(queueId))
-      || existingAppt.state === 'scheduled'
-      || existingAppt.state === 'waiting'
-      || existingAppt.state === 'running'
-    );
-    if (hasActiveAppt) {
+    if (!boards.fromNamesCurrentBoard(room, approved.from)) throw new Error('The queued board no longer names this board in from:.');
+    const existing = data.queued[queueId];
+    if (existing && (runningFor(room).has(queueRunningKey(queueId)) || ['scheduled', 'waiting', 'running'].includes(existing.state))) {
       throw new Error(`${queueId} already has an active scheduled start.`);
     }
 
-    delete data.followUpGrants[board];
-    data.spentGrants[grantId] = {
-      board,
-      summaryId,
-      queueId,
-      at: new Date().toISOString(),
-    };
+    const record = count ?? { ref: identity.ref, transcript: identity.transcript };
+    record.remaining = remaining - 1;
+    record.summaries = [...(record.summaries ?? []), summaryId];
+    if (!count) data.boardStarts.push(record);
     data.queued[queueId] = {
       appointmentId: randomBytes(8).toString('hex'),
       startAt,
@@ -707,11 +647,11 @@ export function createScheduler({
       lastRun: null,
       lastProbeAt: null,
       lastProbeFailed: false,
-      delegated: { board, boardTitle, grantId, summaryId },
+      delegated: { board, boardTitle: boardTitle || null, summaryId },
     };
     writeSchedule(room, data);
     broadcastSchedule(room);
-    return { duplicate: false, schedule: getSchedule(room) };
+    return { duplicate: false, remaining: record.remaining };
   }
 
   function recordTaskRun(room, taskId, status, reason, at, triggerKey, board) {
@@ -1158,14 +1098,10 @@ export function createScheduler({
     broadcastSchedule,
     getSchedule,
     getQueuedSchedule,
-    getFollowUpGrant,
-    setFollowUpGrant,
-    isGrantSpent,
-    activeFollowUpGrant,
     scheduledAttention,
-    isSummarySpent,
     parseSummarySchedule,
     nextDraftSnapshot,
+    agentStartPolicy,
     delegatedScheduleRequest,
     clearQueuedSchedule,
     markQueuedNeedsReapproval,

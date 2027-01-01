@@ -47,7 +47,7 @@ export function createBoards({
   toScreen, showHeader, runRound, refreshWorker, laneOf, boardsWorkshop,
   plural, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
   startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
-  broadcastSchedule, persistFollowUpGrant = null, pageOf, modelLabel, currentSettings, saveClosed,
+  broadcastSchedule, pageOf, modelLabel, currentSettings, saveClosed,
   initializeBoardStarts = null, prepareBoardStartsDeletion = null,
   formatTrail = null, postWorkbenchMessage = null, reportedWorkerTests = null,
   hasPendingInput = null, checkReturnQuota = null, checkReturnLapQuota = null,
@@ -537,7 +537,6 @@ async function openBoard(ctx, line, stagedFolder, { continuedFrom = null, delega
           invalidateTrails(ctx);
         }
         ctx.board = { name, dir, title: title ?? `${kindCap} — ${when(now)}`, continued: false };
-        persistFollowUpGrant?.(ctx, folderOf(ctx), workbench ? null : (ctx.state.allowScheduledFollowUp || null));
         log(ctx, how);
       }
       const { title, dir } = ctx.board;
@@ -858,6 +857,7 @@ async function loadCheckpoint(ctx, saved, name, brainstorm = false, directory = 
   const waiting = saved.state.restored?.pending?.length && typeof saved.state.restored.text === 'string' ? saved.state.restored.text : null;
   const state = { ...saved.state, ...(saved.workbench || isWorkbenchDir(dir) ? { workbench: true } : {}), ...(saved.research || isResearchDir(dir) ? { research: true } : {}), ...(!(saved.research || isResearchDir(dir)) && (saved.analysis || isAnalysisDir(dir)) ? { analysis: true } : {}), seen, restored: { text: waiting ? `${waiting}\n\n${restored}` : restored,
     pending: saved.agentSpecs.split(',').map((spec) => parseSpec(spec).name) } };
+  delete state.allowScheduledFollowUp;
   const next = { ...ctx, agentSpecs: saved.agentSpecs, workerSpec, sessions, state };
   const loaded = await loadRoom(next, `?resume=${Date.now()}`);
   return () => {

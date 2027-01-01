@@ -1961,6 +1961,7 @@ test('Step 4: scheduled and delegated starts with/without send-back, approval dr
       inspectResearchBoard: () => ({ exists: true, isResearch: true, busy: false, agents: [] }),
       inspectQueuedBoard: () => ({ agents: [{ name: 'Claude', provider: 'claude', model: '' }] }),
       currentBoard: () => ({ ref: `discussions/${parentName}`, title: 'Sched Parent' }),
+      boardStartIdentity: (_room, ref, transcript) => h.boards.boardStartIdentity(parentCtx, ref, transcript),
       fromNamesCurrentBoard: (_r, fromRef) => fromRef === `discussions/${parentName}`,
       resolveSource: (_r, from) => {
         const res = h.boards.resolveSourceBoard(root, from);
@@ -2060,7 +2061,7 @@ test('Step 4: scheduled and delegated starts with/without send-back, approval dr
   await sched.checkSchedule(sRoom);
   assert.equal(sched.getSchedule(sRoom).queued.find((x) => x.id === q3.id).state, 'needs-reapproval');
 
-  // 4. Delegated follow-up snapshot includes sendBack: drift between draft and agreement is ignored; matching launches with sendBack and grants no new permission.
+  // 4. Delegated follow-up snapshot includes sendBack: drift between draft and agreement is ignored; matching launches with sendBack and the child starts with no available starts.
   const q4 = await q.saveQueue(qRoom, {
     action: 'add',
     kind: 'sprint',
@@ -2069,24 +2070,24 @@ test('Step 4: scheduled and delegated starts with/without send-back, approval dr
     sendBack: true,
     body: 'Delegated body',
   });
-  sched.setFollowUpGrant(sRoom, `discussions/${parentName}`, true, 'grant-1');
+  sched.saveSchedule(sRoom, { action: 'agentsMayStartBoards', enabled: true });
   const draftLine = `Schedule: discussions/queue/${q4.id} at now`;
   const snap = sched.nextDraftSnapshot(sRoom, null, draftLine);
   assert.equal(snap.approved.sendBack, true);
 
   // Flip send-back between draft and agreement -> ignored as changed since draft!
   await q.saveQueue(qRoom, { action: 'edit', id: q4.id, kind: 'sprint', title: 'Delegated Child', from: `discussions/${parentName}`, sendBack: false, body: 'Delegated body' });
-  const driftCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, grantId: 'grant-1', currentGrantId: 'grant-1' });
+  const driftCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, enabledAgents: ['Claude', 'Codex'], participants: ['Claude', 'Codex'] });
   assert.equal(driftCheck.ignored, true);
   assert.equal(driftCheck.reason, 'changed since draft');
 
-  // Restore send-back: true -> accepted, spends grant, launches with return, and no new permission is granted.
+  // Restore send-back: true -> accepted, spends one start, and launches with a return.
   await q.saveQueue(qRoom, { action: 'edit', id: q4.id, kind: 'sprint', title: 'Delegated Child', from: `discussions/${parentName}`, sendBack: true, body: 'Delegated body' });
-  const okCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, grantId: 'grant-1', currentGrantId: 'grant-1', now: new Date('2026-12-31T11:00:00Z') });
+  const okCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, enabledAgents: ['Claude', 'Codex'], participants: ['Claude', 'Codex'], now: new Date('2026-12-31T11:00:00Z') });
   assert.ok(okCheck.request);
   assert.equal(okCheck.request.approved.sendBack, true);
   sched.scheduleDelegatedQueue(sRoom, okCheck.request);
-  assert.equal(sched.getFollowUpGrant(sRoom, `discussions/${parentName}`), null, 'single-use grant spent');
+  assert.equal(sched.readBoardStarts(sRoom, `discussions/${parentName}`), 2);
   await sched.checkSchedule(sRoom);
   assert.equal(h.boards.readBoardReturns(root).length, 2);
 

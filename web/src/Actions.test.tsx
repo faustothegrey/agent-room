@@ -64,7 +64,7 @@ it('keeps current-board actions above a divider and creation actions in order', 
   setup({ active: 'brainstorms/2026-11-01-idea', brainstorm: true });
   await userEvent.setup().click(screen.getByLabelText('Discussion actions'));
   expect(menuRows()).toEqual([
-    'Summarize', expect.stringContaining('Allow one scheduled follow-up'),
+    'Summarize',
     'Turn into a sprint', 'Turn into research', 'Close brainstorm',
     'divider', 'New sprint', 'New workbench', 'New research', 'New brainstorm',
   ]);
