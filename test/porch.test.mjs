@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { handleLine, load, reloaded, restartArgs, roomId, route, readBoardStarts } from '../src/ui.mjs';
+import { handleLine, load, reloaded, restartArgs, roomId, route, readBoardStarts, applyDelegatedSchedule, getQueue, getSchedule, resolveSourceBoard, saveQueue, saveSchedule, checkSchedule, readBoardReturns } from '../src/ui.mjs';
 import { createRoom, maxLaps } from '../src/room.mjs';
 import { rulebookPath } from '../src/instructions.mjs';
 import { checkpoints, checkpointFile } from '../src/checkpoints.mjs';
@@ -22,7 +22,7 @@ function roomFolder(t, roomType = 'app') {
 
 // A server process's rooms on `cwd`, as cli.mjs opens them: real contexts, with agents' turns scripted.
 // A second rig on the same folder stands for the process after Restart or Quit room.
-async function rig(cwd) {
+async function rig(cwd, { live = false } = {}) {
   const hub = { rooms: new Map() };
   const base = realpathSync(cwd);
   hub.addRoom = async (_folder, { context = null, reopen } = {}) => {
@@ -36,7 +36,12 @@ async function rig(cwd) {
     ctx.titled = [];
     ctx.suggestTitle = async (text) => { ctx.titled.push(text); return { title: text }; };
     await reloaded(ctx);
-    ctx.say = () => {};
+    // live: lines sent to it run, with agents that pass, as its input loop would (for Queue's starts).
+    ctx.prompts = [];
+    ctx.say = !live ? () => {} : (line, _confirmed, staged, fromQueue) => {
+      if (!line.startsWith('/')) ctx.prompts = script(ctx);
+      ctx.running = handleLine(line, ctx, staged, fromQueue);
+    };
     ctx.events = [];
     ctx.screen.clients.add({ write(chunk) { if (chunk.startsWith('data: ')) ctx.events.push(JSON.parse(chunk.slice(6))); }, end() {} });
     if (reopen) await handleLine(`/resume ${reopen}`, ctx); // as cli.mjs does
@@ -496,4 +501,230 @@ test('porch: New conversation is refused with its reason when there is nothing t
   await handleLine('/fresh porch', first);
   assert.deepEqual(said, ['/fresh porch', '/fresh porch']);
   assert.equal(lastGoto(first), pageOf(porch));
+});
+
+test('porch: with every agent switched off, New conversation is refused with its reason', async (t) => {
+  const r = await talkedPorch(t, edited);
+  const was = snapshot(r);
+  r.porch.state.disabledAgents = ['A', 'B'];
+  assert.match(r.porch.screen.say('/fresh porch'), /switched off/);
+  await handleLine('/fresh porch', r.porch);
+  assert.match(notes(r.porch).at(-1), /✗ .*switched off/);
+  assert.equal(readFileSync(r.file, 'utf8'), was.map);
+  r.porch.screen.setAgentEnabled('A', true, true);
+  assert.equal(r.porch.screen.room.boardPolicy.current.startAnew.disabled, false);
+});
+
+// ── Ideas that leave the Porch ──
+const QUEUED = '2027-01-01-sea-edges.md';
+const IDEA = '- (2027-01-01) "the sea needs an edge"';
+const withIdea = (tail) => MAP.replace('## Older\n', `## Older\n${IDEA}${tail}\n`);
+const LINK = ` [queued](../discussions/queue/${QUEUED})`;
+// A Porch that talked, with a board queued from it and linked in its map.
+async function queuedIdea(t, { roomType = 'app', kind = 'brainstorm', sendBack = false, map = withIdea(LINK), update, live = true } = {}) {
+  const cwd = roomFolder(t, roomType);
+  const r = await rig(cwd, { live });
+  await handleLine('/porch', r.first);
+  const porch = r.first, file = join(cwd, 'porch/map.md');
+  for (const a of porch.room.agents) a.turn = async (p) => {
+    porch.sessions.get(a.name).started = true;
+    return /starting a new conversation on the Porch/.test(p) ? update(file) : 'PASS';
+  };
+  await handleLine('the sea again', porch);
+  writeFileSync(file, map);
+  const body = 'Explore what gives a day an edge. The User said: "the sea needs an edge".';
+  mkdirSync(join(cwd, 'discussions/queue'), { recursive: true });
+  const queueFile = join(cwd, 'discussions/queue', QUEUED);
+  writeFileSync(queueFile, `---\nkind: ${kind}\ntitle: Sea [edges]\nwhy: The User asked\nfrom: porch\nby: A\ndate: 2027-01-01\n${sendBack ? 'send-back: true\n' : ''}---\n\n${body}\n`);
+  const start = (opts = {}) => saveQueue(porch, { action: 'start', id: QUEUED, expectedBody: body, ...opts });
+  return { ...r, cwd, porch, file, body, queueFile, start, map: () => readFileSync(file, 'utf8'), child: (ref) => r.contexts().find((c) => c.screen.room.active === ref) };
+}
+const moved = (cwd, ref) => withIdea(` [moved inside to Sea \\[edges\\]](../${ref}/transcripts/${readdirSync(join(cwd, ref, 'transcripts'))[0]})`);
+
+for (const [roomType, kind] of [['app', 'brainstorm'], ['app', 'research'], ['data-analysis', 'analysis']]) {
+  test(`porch: a ${kind} board queued from the Porch starts with links both ways and a light briefing (${roomType} room)`, async (t) => {
+    const r = await queuedIdea(t, { roomType, kind });
+    const [row] = getQueue(r.porch).queuedBoards;
+    assert.deepEqual([row.source.status, row.source.title, row.source.kind, row.source.ref], ['available', 'Porch', 'porch', 'porch']);
+    const { boardRef } = await r.start();
+    assert.ok(!existsSync(r.queueFile));
+    assert.equal(r.map(), moved(r.cwd, boardRef));
+    const child = r.child(boardRef);
+    await child.running;
+    assert.deepEqual([child.screen.room.continuedFrom.title, child.screen.room.continuedFrom.url], ['Porch', pageOf(r.porch)]);
+    assert.match(child.prompts[0], /continues from the room's Porch\. The User's approved opening message governs it\. Only if something in it is unclear, look in \S*\/porch\/map\.md or \S*\/porch\/transcripts\//);
+    assert.doesNotMatch(child.prompts[0], /for prior context|latest summary from the source/);
+    assert.ok(child.prompts[0].includes(r.body));
+    assert.deepEqual(r.porch.screen.room.trail.later.map((e) => e.ref), [boardRef]);
+  });
+}
+
+test('porch: a workbench queued from the Porch gets the same light briefing for its worker, and the map its link', async (t) => {
+  const r = await queuedIdea(t, { kind: 'workbench' });
+  const git = (...args) => execFileSync('git', ['-C', r.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'pipe' });
+  git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'start');
+  t.after(() => rmSync(`${r.cwd}.workers`, { recursive: true, force: true }));
+  const asked = new Promise((ok) => {
+    const addRoom = r.hub.addRoom;
+    r.hub.addRoom = async (...args) => {
+      const made = await addRoom(...args);
+      const make = made.ctx.makeWorker;
+      made.ctx.worker.turn = async (p) => { ok(p); return 'done\nDocs: none needed, because test.'; };
+      if (make) made.ctx.makeWorker = (...a) => Object.assign(make(...a), { turn: made.ctx.worker.turn });
+      return made;
+    };
+  });
+  const { boardRef } = await r.start();
+  assert.equal(r.map(), moved(r.cwd, boardRef));
+  assert.match(await asked, /This workbench continues from the room's Porch\. The User's approved worker instruction governs it\. Only if/);
+  for (let i = 0; i < 300 && (r.child(boardRef).screen.working || r.child(boardRef).screen.room.busyWorkers.length); i++) await new Promise((ok) => setTimeout(ok, 10));
+});
+
+test('porch: Continued from keeps naming the Porch after the board is converted, closed and archived, and however the Porch is opened', async (t) => {
+  const r = await queuedIdea(t);
+  const { boardRef } = await r.start();
+  const child = r.child(boardRef), name = boardRef.split('/')[1];
+  await child.running;
+  await handleLine(`/convert ${boardRef}`, child);
+  assert.deepEqual([child.screen.room.active, child.screen.room.continuedFrom.kind], [`discussions/${name}`, 'porch']);
+  child.closingAgent = () => ({ name: 'W', turn: async () => 'Closed (pending-instructions.md: none).' });
+  await handleLine('/close', child);
+  await handleLine(`/move ${name} archive`, r.porch);
+  assert.ok(existsSync(join(r.cwd, 'discussions/archive', name, '.continued-from')));
+  await handleLine(`/peek archive/${name}`, r.porch);
+  assert.deepEqual(r.porch.screen.peek.trail.earlier.map((e) => [e.title, e.kind, e.status]), [['Porch', 'porch', 'available']]);
+  for (const ref of ['porch', 'porch/', ' porch ']) assert.equal(resolveSourceBoard(r.cwd, ref).status, 'found');
+  // Before the Porch's first message there is no folder yet: it still resolves, and links to its page.
+  const bare = await rig(roomFolder(t));
+  await handleLine('/porch', bare.first);
+  await saveQueue(bare.first, { action: 'add', kind: 'brainstorm', title: 'X', from: 'porch', body: 'hello' });
+  assert.deepEqual(getQueue(bare.first).queuedBoards.map((b) => [b.source.title, b.source.url]), [['Porch', pageOf(bare.first)]]);
+});
+
+test('porch: dropping its queued board removes the link and keeps the idea; with no such link the map is left alone', async (t) => {
+  for (const [before, after] of [[withIdea(LINK), withIdea('')], [withIdea(` —${LINK}`), withIdea('')], [withIdea(''), withIdea('')],
+    [withIdea(' [queued](../discussions/queue/other.md)'), withIdea(' [queued](../discussions/queue/other.md)')]]) {
+    const r = await queuedIdea(t, { map: before });
+    await saveQueue(r.porch, { action: 'drop', id: QUEUED });
+    assert.equal(r.map(), after);
+  }
+  const r = await queuedIdea(t, { map: withIdea(' [queued](../discussions/queue/other.md)') });
+  await r.start();
+  assert.equal(r.map(), withIdea(' [queued](../discussions/queue/other.md)'));
+});
+
+test('porch: a map that cannot be written stops neither a start nor a drop, and says so', async (t) => {
+  for (const drop of [false, true]) {
+    const r = await queuedIdea(t);
+    chmodSync(r.file, 0o400);
+    if (drop) await saveQueue(r.porch, { action: 'drop', id: QUEUED });
+    else assert.ok((await r.start()).boardRef);
+    assert.ok(!existsSync(r.queueFile));
+    assert.equal(r.map(), withIdea(LINK));
+    for (const c of r.contexts()) assert.match(notes(c).join('\n'), /✗ The Porch's map couldn't be updated \(.*EACCES/);
+    assert.match(texts(r.porch).at(-1), /map couldn't be updated/, 'kept in the Porch’s chat');
+  }
+});
+
+for (const drop of [false, true]) for (const ok of [true, false]) {
+  test(`porch: a queued board ${drop ? 'dropped' : 'started'} during a map update that ${ok ? 'succeeds' : 'fails'} keeps its map edit`, async (t) => {
+    let r, ref = null;
+    const act = async () => { if (drop) await saveQueue(r.porch, { action: 'drop', id: QUEUED }); else ref = (await r.start()).boardRef; };
+    r = await queuedIdea(t, { update: async (file) => {
+      const read = readFileSync(file, 'utf8'); // what the agent read before the start or drop…
+      await act();
+      assert.equal(readFileSync(file, 'utf8'), read, 'the agent’s file is not changed under it');
+      writeFileSync(file, read.replace('## Sparks\n', '## Sparks\n- new\n')); // …and writes back after it
+      if (!ok) throw new Error('out of quota');
+      return 'Added one.';
+    } });
+    await handleLine('/fresh porch', r.porch);
+    const expected = drop ? withIdea('') : moved(r.cwd, ref);
+    assert.equal(r.map(), ok ? expected.replace('## Sparks\n', '## Sparks\n- new\n') : expected);
+    assert.equal(r.porch.state.transcript.some((m) => m.speaker === 'User'), !ok);
+  });
+}
+
+test('porch: a start during a map update that Restart cuts off survives the undo, whether the start came before or after the Restart', async (t) => {
+  for (const before of [true, false]) {
+    let r, ref, reached;
+    const cut = new Promise((ok) => { reached = ok; });
+    r = await queuedIdea(t, { update: async (file) => {
+      if (before) ref = (await r.start()).boardRef;
+      writeFileSync(file, 'half an upd');
+      reached();
+      return new Promise(() => {});
+    } });
+    handleLine('/fresh porch', r.porch);
+    await cut;
+    const next = await rig(r.cwd, { live: true });
+    if (!before) ref = (await saveQueue(next.first, { action: 'start', id: QUEUED, expectedBody: r.body })).boardRef; // the Porch isn't open yet
+    await handleLine('/porch', next.first);
+    assert.equal(r.map(), moved(r.cwd, ref));
+  }
+});
+
+test('porch: a retry after Restart finds the board accepted and never links it twice', async (t) => {
+  const r = await queuedIdea(t);
+  const text = readFileSync(r.queueFile, 'utf8');
+  const { boardRef } = await r.start();
+  const once = r.map();
+  const { queueStateFile } = await import('../src/ui.mjs');
+  for (const map of [once, withIdea(LINK)]) { // crashed after the map edit, or just before it
+    writeFileSync(r.queueFile, text);
+    writeFileSync(r.file, map);
+    writeFileSync(queueStateFile(r.porch), JSON.stringify({ version: 1, order: [], pending: { [QUEUED]: { boardRef, kind: 'brainstorm', at: '', status: 'accepted' } } }));
+    const next = await rig(r.cwd, { live: true });
+    const res = await saveQueue(next.first, { action: 'start', id: QUEUED, expectedBody: r.body });
+    assert.deepEqual([res.alreadyAccepted, res.boardRef], [true, boardRef]);
+    assert.equal(r.map(), once);
+  }
+});
+
+test('porch: an edit made during an ordinary round is repeated when the round ends, in case an agent wrote the map meanwhile', async (t) => {
+  const r = await queuedIdea(t, { map: MAP });
+  let ref;
+  r.porch.room.agents[0].turn = async () => {
+    ref ??= (await r.start()).boardRef; // started before the agent got to the map
+    writeFileSync(r.file, withIdea(LINK));
+    return 'PASS';
+  };
+  await handleLine('let’s brainstorm that', r.porch);
+  assert.equal(r.map(), moved(r.cwd, ref));
+});
+
+test('porch: it takes no results back: a direct Start and a User-scheduled one launch with send-back: true and create no return', async (t) => {
+  for (const kind of ['brainstorm', 'research']) {
+    const direct = await queuedIdea(t, { kind, sendBack: true });
+    const { boardRef } = await direct.start({ sendBack: true });
+    assert.ok(boardRef);
+    assert.deepEqual(readBoardReturns(direct.cwd), []);
+    assert.deepEqual(direct.porch.screen.room.waitingReturns, []);
+  }
+  for (const asked of [true, false]) { // approved with the file's flag, or without it: the same start
+    const r = await queuedIdea(t, { sendBack: true });
+    saveSchedule(r.porch, { action: 'scheduleQueue', queueId: QUEUED, startAt: '2026-12-31T10:00:00.000Z',
+      approved: { kind: 'brainstorm', from: 'porch', body: r.body, sendBack: asked, researchKind: { deep: false, theoretical: false } } });
+    assert.equal(getQueue(r.porch).queuedBoards[0].schedule.state, 'scheduled');
+    r.porch.testPrompt = async () => ({ outcome: 'ok' });
+    r.porch.usage.checkQuotaFloor = () => ({ ok: true });
+    const launched = await checkSchedule(r.porch, new Date());
+    await Promise.all(launched.map((x) => x?.promise ?? x));
+    const [entry] = getSchedule(r.porch).queued;
+    assert.deepEqual([entry.state, entry.reason], ['done', null]);
+    assert.equal(r.map(), moved(r.cwd, entry.lastRun.board));
+    assert.deepEqual(readBoardReturns(r.cwd), []);
+  }
+});
+
+test('porch: agents can never book a start from it, even with Agents may start boards on', async (t) => {
+  const r = await queuedIdea(t);
+  saveSchedule(r.porch, { action: 'agentsMayStartBoards', enabled: true });
+  const approved = { kind: 'brainstorm', from: 'porch', body: r.body, researchKind: { deep: false, theoretical: false } };
+  const result = { outcome: 'agreed', text: `**Agreed**\n- go\n\nSchedule: discussions/queue/${QUEUED} at now` };
+  const snapshot = { lineKey: `${QUEUED}@now`, queueId: QUEUED, approved };
+  const outcome = applyDelegatedSchedule(r.porch, { result, snapshot, participants: ['A', 'B'] });
+  assert.deepEqual([outcome.scheduled, outcome.reason], [false, 'not a discussion board']);
+  assert.equal(readBoardStarts(r.porch), null);
+  assert.deepEqual(getSchedule(r.porch).queued, []);
 });

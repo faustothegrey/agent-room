@@ -25,29 +25,6 @@ const RUN_ATTENTION_KIND = new Map([
   ['stopped', 'scheduled-failed'],
 ]);
 
-function normalizeApproved(raw) {
-  const kind = String(raw?.kind ?? '').trim().toLowerCase();
-  const researchKind = kind === 'research'
-    ? { deep: raw?.researchKind?.deep === true, theoretical: raw?.researchKind?.theoretical === true }
-    : { deep: false, theoretical: false };
-  const from = String(raw?.from ?? '').trim();
-  const body = String(raw?.body ?? '').trim();
-  const sendBack = raw?.sendBack === true;
-  return { kind, researchKind, from, body, sendBack };
-}
-
-function approvedMatches(a, b) {
-  if (!a || !b) return false;
-  const na = normalizeApproved(a);
-  const nb = normalizeApproved(b);
-  return na.kind === nb.kind
-    && na.researchKind.deep === nb.researchKind.deep
-    && na.researchKind.theoretical === nb.researchKind.theoretical
-    && na.from === nb.from
-    && na.body === nb.body
-    && na.sendBack === nb.sendBack;
-}
-
 function parseQueuedStartAt(body) {
   if (typeof body?.startAt === 'string' && body.startAt.trim()) {
     const ms = Date.parse(body.startAt.trim());
@@ -74,6 +51,30 @@ export function createScheduler({
   runningTasksFor = null,
   probeRetryMs = QUEUE_PROBE_RETRY_MS,
 } = {}) {
+  function normalizeApproved(raw) {
+    const kind = String(raw?.kind ?? '').trim().toLowerCase();
+    const researchKind = kind === 'research'
+      ? { deep: raw?.researchKind?.deep === true, theoretical: raw?.researchKind?.theoretical === true }
+      : { deep: false, theoretical: false };
+    const from = String(raw?.from ?? '').trim();
+    const body = String(raw?.body ?? '').trim();
+    // Ignored for a board from the Porch, so the flag alone can't make its approval stale.
+    const sendBack = boardKinds.sendsResultBack({ from, sendBack: raw?.sendBack });
+    return { kind, researchKind, from, body, sendBack };
+  }
+
+  function approvedMatches(a, b) {
+    if (!a || !b) return false;
+    const na = normalizeApproved(a);
+    const nb = normalizeApproved(b);
+    return na.kind === nb.kind
+      && na.researchKind.deep === nb.researchKind.deep
+      && na.researchKind.theoretical === nb.researchKind.theoretical
+      && na.from === nb.from
+      && na.body === nb.body
+      && na.sendBack === nb.sendBack;
+  }
+
   const localRunning = new Map();
   const localPreflight = new Map();
   const runningFor = (room) => {

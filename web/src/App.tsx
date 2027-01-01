@@ -1815,7 +1815,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     pendingWorkerTarget.current = willFilePeek ? null : { path: target.path, replyId: cleanReplyId };
     activateBoard(target);
   };
+  const showPorch = () => { if (!onPorch) void boardCommand('/porch'); else if (peekRef.current) void backToCurrent(); else setFilePeek(null); };
   const describeSourceBoard = (src: Extract<ContinuedFromInfo, { status: 'available' }>) => {
+    if (src.kind === 'porch') {
+      const url = onPorch ? null : room?.open?.find((entry) => entry.kind === 'porch')?.url ?? src.url;
+      return { openUrl: url, tip: onPorch ? 'The Porch is the current board' : 'Open the Porch', open: url ? () => notesGuard(() => navigate(url)) : showPorch };
+    }
     const parts = src.ref.split('/');
     const name = parts.at(-1) ?? src.ref;
     const brainstorm = src.kind === 'brainstorm';
@@ -2289,7 +2294,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         orderSync={orderSync}
         boardTitle={boardTitle}
         renderMergeControls={mergeControls}
-        onOpenPorch={() => { returnToPhoneChat(); if (!onPorch) void boardCommand('/porch'); else if (peekRef.current) void backToCurrent(); else setFilePeek(null); }}
+        onOpenPorch={() => { returnToPhoneChat(); showPorch(); }}
         onOpenBoard={(...args) => { returnToPhoneChat(); activateBoard(...args); }}
         onOpenBoardWorker={(...args) => { returnToPhoneChat(); openBoardWorker(...args); }}
         onBackToCurrent={() => { returnToPhoneChat(); void backToCurrent(); }}

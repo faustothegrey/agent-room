@@ -30,7 +30,8 @@ room can be of any kind.
   instructions to follow.
 
 ## Board queue (`discussions/queue/`)
-- Agents in any board except the Porch (sprints, brainstorms, research, analysis, and the worker) may add queued
+- On the Porch, agents add a queued board only when the User asks for one.
+- Agents in any other board (sprints, brainstorms, research, analysis, and the worker) may add queued
   boards to the room's queue on their own initiative by writing **one new Markdown file** in the
   room root's `discussions/queue/` (for example `discussions/queue/2026-12-12-short-slug.md`). Never
   edit or overwrite existing files in `discussions/queue/`.
@@ -39,10 +40,11 @@ room can be of any kind.
     in a data-analysis room).
   - `title`: short descriptive title.
   - `why`: one-line reason this follow-up matters.
-  - `from`: source board path (e.g. `discussions/<folder>` or `brainstorms/<folder>`).
+  - `from`: source board path (e.g. `discussions/<folder>` or `brainstorms/<folder>`), or `porch`.
   - `by`: your agent name.
   - `date`: `YYYY-MM-DD`.
   - `send-back: true` (optional): set this only when your board needs the queued board's result to continue.
+    It is ignored with `from: porch`: the Porch takes no results back.
   - For `research` boards only, optional `deep: true` and/or `theoretical: true` (omit both for Feasibility).
   - Body (after the closing `---`): the exact opening message (or worker instruction) to send when
     the queued board starts.

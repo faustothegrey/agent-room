@@ -128,6 +128,8 @@ const {
   BRAINSTORMS,
   FROM_BRAINSTORM_MARKER,
   CONTINUED_FROM_MARKER,
+  PORCH,
+  isPorchRef: boardKinds.isPorchRef,
   boardKindAt,
   readCheckpointSummary: (root, key) =>
     checkpointsStore?.readCheckpoint ? checkpointSummary(checkpointsStore.readCheckpoint(root, key)) : null,
@@ -707,6 +709,7 @@ const logSize = (ctx) => { try { return statSync(ctx.logPath).size; } catch { re
 const saveable = (ctx) => !!ctx.board && !!ctx.logPath && !!ctx.agentSpecs && !!ctx.workerSpec;
 // At the end of a round, and of /summary: the discussion part, copied, then saved.
 function captureRound(ctx, { rethrow = false } = {}) {
+  if (ctx.mapEdits && !ctx.busy) repeatMapEdits(ctx);
   if (!saveable(ctx)) {
     if (ctx.porchFresh && !ctx.logPath) savePorchFresh(ctx);
     showHeader(ctx);
@@ -1264,6 +1267,7 @@ const PORCH_STATE = () => ({ brainstorm: true, porch: true, brainstormId: random
 function newConversationRefusal(ctx, { arriving = false } = {}) {
   if (!ctx.state.porch) return null;
   if (ctx.busy || (arriving && (ctx.input?.pending ?? 0) > 0)) return 'The Porch is busy: start a new conversation when it is your turn.';
+  if (ctx.room.agents.every((a) => (ctx.state.disabledAgents ?? []).includes(a.name))) return 'Every discussion agent is switched off: switch one on, so it can update the map.';
   if (!ctx.state.transcript.some((m) => m.speaker === 'User')) return 'This is already a new conversation: you have not written in it yet.';
   return null;
 }
@@ -1299,6 +1303,7 @@ async function newPorchConversation(ctx) {
     captureRound(ctx, { rethrow: true });
     note(ctx, `New conversation: ${agent.name} is updating the map first. Messages you send meanwhile wait.`);
     const account = await porchMapTurn(ctx, agent);
+    repeatMapEdits(ctx);
     const missing = missingMapHeadings(file);
     if (missing) throw new Error(missing);
     const transcript = relative(ctx.cwd, ctx.logPath).split(sep).join('/');
@@ -1309,7 +1314,7 @@ async function newPorchConversation(ctx) {
   } catch (err) { failure = err.message; }
   finally { ctx.busy = false; }
 
-  const before = ctx.mapBefore;
+  const before = ctx.mapBefore; // with any edits made meanwhile (editPorchMap)
   delete ctx.mapBefore;
   if (failure) {
     porchSays(ctx, `The new conversation didn't start: ${failure}\n\n${before === undefined ? '' : `${putMapBack(ctx, before)} `}This conversation continues.`);
@@ -1369,6 +1374,70 @@ function undoInterruptedUpdate(ctx, saved) {
   if (ctx.logPath) return captureRound(ctx);
   try { writeCheckpoint(ctx, PORCH, { ...saved, mapBefore: undefined }); }
   catch (err) { note(ctx, `✗ Couldn't save the Porch's checkpoint: ${err.message}`, true); }
+}
+// ── Ideas that leave the Porch ──
+// An agent queues a board from the Porch and ends the idea's line in the map with a link to the queue
+// file. Once the board starts, that link becomes one to the board; if it is dropped, the link goes.
+// Only that exact link is ever touched, so doing it again (a retry after Restart) changes nothing.
+// Neither throws: a map that can't be written never stops a start or a drop.
+function porchIdeaMoved(ctx, { id, boardRef, title }) {
+  const board = resolveSourceBoard(ctx.cwd, boardRef);
+  const ref = board.status === 'found' ? board.ref : boardRef;
+  // A folder can't be shown in Document, so the link opens the board's first transcript.
+  const opening = board.status === 'found' ? earliestTranscriptName(board.dir) : null;
+  const label = String(title).replace(/\s+/g, ' ').replace(/[\\[\]]/g, '\\$&');
+  const link = `[moved inside to ${label}](../${ref}/${opening ? `transcripts/${opening}` : ''})`;
+  editPorchMap(ctx, (text) => text.replace(queueLink(id), () => link), `"${title}" moved inside to ${ref}`);
+  const porch = siblings(ctx).find((c) => !c.stopped && c.state?.porch);
+  if (porch) showHeader(porch); // its trail lists the board now
+}
+function porchIdeaDropped(ctx, { id, title }) {
+  editPorchMap(ctx, (text) => text.replace(new RegExp(`(?:[ \\t]+[—–·→])?[ \\t]*${queueLink(id).source}`, 'g'), ''), `the queued board "${title}" was dropped`);
+}
+function queueLink(id) {
+  const file = [id, encodeURI(id)].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return new RegExp(`\\[(?:[^\\[\\]\\\\\\n]|\\\\.)*\\]\\(<?(?:\\.\\./|/)?discussions/queue/(?:${file})>?\\)`, 'g');
+}
+// Changes the map now, unless a New conversation update is running: that one's earlier text
+// (mapBefore, kept in the checkpoint) is changed instead, and the map itself once the update ends.
+// During a round, which may be editing the map too, the change is repeated when the round ends.
+function editPorchMap(ctx, edit, what) {
+  const porch = siblings(ctx).find((c) => c.state?.porch);
+  const pending = { edit, what };
+  if (porch?.busy) (porch.mapEdits ??= []).push(pending);
+  try {
+    if (porch?.mapBefore !== undefined) {
+      const edited = edit(porch.mapBefore);
+      if (edited === porch.mapBefore) return;
+      porch.mapBefore = edited;
+      return saveCheckpoint(porch, { rethrow: true });
+    }
+    writeMapEdit(ctx, edit);
+    const saved = porch ? null : readCheckpoint(ctx, PORCH); // an update cut off by a crash, not undone yet
+    if (typeof saved?.mapBefore === 'string') writeCheckpoint(ctx, PORCH, { ...saved, mapBefore: edit(saved.mapBefore) });
+  } catch (err) { mapEditFailed(ctx, what, err); }
+}
+function writeMapEdit(ctx, edit) {
+  const file = join(ctx.cwd, PORCH, PORCH_MAP);
+  if (!existsSync(file)) return;
+  const text = readFileSync(file, 'utf8'), edited = edit(text);
+  if (edited !== text) writeFileSync(file, edited);
+}
+function repeatMapEdits(ctx) {
+  const edits = ctx.mapEdits ?? [];
+  delete ctx.mapEdits;
+  for (const { edit, what } of edits) {
+    try { writeMapEdit(ctx, edit); } catch (err) { mapEditFailed(ctx, what, err); }
+  }
+}
+// Said on every open page, and kept in the Porch's chat when it is idle: a Start leaves its page at once.
+function mapEditFailed(ctx, what, err) {
+  const text = `The Porch's map couldn't be updated (${what}): ${err.message}`;
+  for (const c of siblings(ctx)) if (!c.stopped) note(c, `✗ ${text}`, true);
+  const porch = siblings(ctx).find((c) => !c.stopped && c.state?.porch && c.board && !c.busy);
+  if (!porch) return;
+  porchSays(porch, text);
+  captureRound(porch);
 }
 // A line from agent-room in the chat and transcript, which the agents see too.
 function porchSays(ctx, text) {
@@ -2187,7 +2256,8 @@ function currentBoardFacts(ctx) {
 }
 function boardStartIdentity(ctx, ref, transcript = null) {
   const board = resolveSourceBoard(ctx.cwd, ref, { transcript });
-  if (board.status !== 'found' || !boardKinds.hasAgents(board.kind)) return null;
+  // Agents book a start in an agreed summary, so never from the Porch, which has none.
+  if (board.status !== 'found' || !boardKinds.hasAgents(board.kind) || !boardKinds.allowsManualSummary(board.kind)) return null;
   return { ref: board.ref, dir: board.dir, transcript: transcript ?? earliestTranscriptName(board.dir) };
 }
 function fromNamesBoard(ctx, fromRef) {
@@ -2436,5 +2506,5 @@ const { cancelClose, closeNamedBoard } = createBoardClose({
   },
 });
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, openPorch, porchRefusal, newConversationRefusal, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, boardStartIdentity, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, openPorch, porchRefusal, newConversationRefusal, porchIdeaMoved, porchIdeaDropped, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, boardStartIdentity, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
 }

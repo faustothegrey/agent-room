@@ -300,7 +300,7 @@ export function createQueue({
     }
     const why = String(body?.why ?? '').trim();
     const from = String(body?.from ?? '').trim();
-    const sendBack = body?.sendBack === true;
+    const sendBack = boardKinds.sendsResultBack({ from, sendBack: body?.sendBack });
     const researchKind = kind === 'research'
       ? { deep: body?.researchKind?.deep === true, theoretical: body?.researchKind?.theoretical === true }
       : { deep: false, theoretical: false };
@@ -359,8 +359,12 @@ export function createQueue({
       const full = queuedBoardPath(room, req.id);
       if (startingSetFor(room).has(req.id)) throw new Error('This queued board is starting and cannot be dropped right now.');
       if (!existsSync(full)) throw new Error('Queued board not found.');
-      unlinkSync(full);
       const state = readState(room);
+      const started = state.pending[req.id]?.status === 'accepted' ? state.pending[req.id].boardRef : null;
+      const { title } = parseQueuedBoardMarkdown(readFileSync(full, 'utf8'), { id: req.id, boardKinds });
+      unlinkSync(full);
+      if (started) boards?.onStarted?.(room, { id: req.id, boardRef: started, title });
+      else boards?.onDropped?.(room, { id: req.id, title });
       state.order = state.order.filter((id) => id !== req.id);
       delete state.pending[req.id];
       writeState(room, state);
@@ -485,7 +489,7 @@ export function createQueue({
       ))
       || queuedBoard.from !== String(expectedApproved.from ?? '').trim()
       || queuedBoard.body !== String(expectedApproved.body ?? '').trim()
-      || !!queuedBoard.sendBack !== !!expectedApproved.sendBack
+      || boardKinds.sendsResultBack(queuedBoard) !== boardKinds.sendsResultBack({ from: queuedBoard.from, sendBack: expectedApproved.sendBack })
     );
     if (queuedBoard.body !== expectedBody || approvedMismatch) {
       const updated = queuedBoardView(room, queuedBoard, stateBefore, false);
@@ -501,6 +505,7 @@ export function createQueue({
 
     // If the board already recorded acceptance before a restart, clear the queue entry without resending.
     if (pending?.status === 'accepted') {
+      boards?.onStarted?.(room, { id, boardRef: pending.boardRef, title: queuedBoard.title });
       clearQueuedBoardAfterAcceptance(room, full, id);
       onChange(room);
       const url = boards?.boardUrlFor ? boards.boardUrlFor(room, pending.boardRef) : null;
@@ -538,10 +543,9 @@ export function createQueue({
 
     starting.add(id);
     onChange(room);
-    const manualSendBack = scheduled ? undefined : (sendBack === true);
-    const effectiveSendBack = scheduled
-      ? (expectedApproved ? !!expectedApproved.sendBack : !!sendBack)
-      : (sendBack === true);
+    const askedSendBack = scheduled && expectedApproved ? expectedApproved.sendBack : sendBack;
+    const effectiveSendBack = boardKinds.sendsResultBack({ from: queuedBoard.from, sendBack: askedSendBack });
+    const manualSendBack = scheduled ? undefined : effectiveSendBack;
     try {
       const result = await boards.startQueuedBoard(room, {
         queuedBoard,
@@ -564,6 +568,8 @@ export function createQueue({
           setPendingStatus(room, id, boardRef, queuedBoard.kind, 'created', manualSendBack);
         },
       });
+      // Before the queue file goes: after a crash in between, a retry finds `accepted` and repeats it.
+      boards.onStarted?.(room, { id, boardRef: result.boardRef, title: queuedBoard.title });
       // Delete the queued board file only once the board accepted the text.
       clearQueuedBoardAfterAcceptance(room, full, id);
       return {

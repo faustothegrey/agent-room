@@ -15,6 +15,14 @@ export const ANALYSIS_MARKER = '.analysis';
 // The Porch's one reference in its room: its folder under the root, its name in commands and its
 // checkpoint key. Its state is a brainstorm's (agents, no worker) with `porch: true` added.
 export const PORCH = 'porch';
+/** @param {unknown} ref @returns {boolean} */
+export const isPorchRef = (ref) => String(ref ?? '').trim().replace(/\/+$/, '') === PORCH;
+/**
+ * Whether a queued board sends its result back: as its file or the User asks, but never to the
+ * Porch, which takes no results back (the flag is then ignored).
+ * @param {{ from?: unknown; sendBack?: unknown }} board @returns {boolean}
+ */
+export const sendsResultBack = ({ from, sendBack }) => sendBack === true && !isPorchRef(from);
 
 /** @type {readonly BoardKind[]} */
 export const BOARD_KINDS = Object.freeze(['sprint', 'brainstorm', 'workbench', 'research', 'analysis', 'porch']);

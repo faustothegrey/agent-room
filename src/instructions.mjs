@@ -116,7 +116,7 @@ export const RESTORED = `agent-room restored this {what} from its checkpoint of 
 export const BRIEFING = `This is a new sprint. Its folder is {dir}: create, read and write this sprint's documents (notes, drawings) there. The room's root, {root}, holds the work itself.`;
 export const RESEARCH_BRIEFING = `This is a new research board. Its folder is {dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there. The room's root, {root}, holds the work itself.`;
 export const ANALYSIS_BRIEFING = `This is a new analysis board. Its folder is {dir}: create, read and write this board's documents there. The room's root, {root}, holds the source documents and the shared knowledge base in knowledge/.`;
-export const PORCH_BRIEFING = `This is the Porch, this room's one board for free conversation and growing ideas. Its folder is {dir}: write only map.md there, and drawings in drawings/. You may read the project in the room's root, {root}. Before replying, read {dir}/map.md.`;
+export const PORCH_BRIEFING = `This is the Porch, this room's one board for free conversation and growing ideas. Its folder is {dir}: write only map.md there, and drawings in drawings/ (and a queued board when the User asks for one, per your rulebook). You may read the project in the room's root, {root}. Before replying, read {dir}/map.md.`;
 export const PORCH_CONTINUED = `This session continues the Porch from earlier ones. Their transcripts are in {dir}/transcripts/: open one only when a topic returns.`;
 // The one turn before a new conversation on the Porch (boards.mjs newPorchConversation).
 export const PORCH_MAP_TASK = `The User is starting a new conversation on the Porch. Before this one ends, don't answer the messages above: update {map} from this conversation.
@@ -124,6 +124,7 @@ export const PORCH_MAP_TASK = `The User is starting a new conversation on the Po
 - Write one line per entry, quoting the User's own phrase, with the date ({date}) and a link to this conversation: [transcript]({transcript}).
 - Keep Open questions and Sparks together to about 12 lines, by moving the least recently touched entries to Older. Never delete entries from Older or Not an interest.
 - Put a topic under Not an interest only if the User said so. Respect the User's own edits to the map.
+- Keep links to queued boards (../discussions/queue/…) and to boards. If a linked board has moved (into archive/ or deferred/, or from brainstorms/ to discussions/ once converted), correct its link.
 - Keep the map's four headings: Open questions, Sparks, Older, Not an interest.
 Change only map.md. Then reply with one or two sentences on what you changed.`;
 

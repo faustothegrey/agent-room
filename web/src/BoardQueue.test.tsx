@@ -425,6 +425,42 @@ it('renders resolved queue source boards as links with a link icon that open lik
   expect(screen.queryByText('Archived body')).toBeNull();
 });
 
+it('a board from the Porch links to the Porch, offers no Send result back, and says in Start that its send-back is ignored', async () => {
+  const source = { status: 'available', from: 'porch', ref: 'porch', title: 'Porch', kind: 'porch', url: null, peekRef: 'porch' } as const;
+  queuedBoards = [makeQueuedBoard({ id: 'p.md', kind: 'brainstorm', title: 'Sea edges', from: 'porch', sendBack: true, source, body: 'Explore edges' })];
+  setup();
+  const user = userEvent.setup(), boards = screen.getByLabelText('Boards');
+  const said = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === '__say').map(([, init]) => JSON.parse(String(init!.body)).text);
+  const link = await within(boards).findByRole('button', { name: 'Porch' });
+  await user.click(link);
+  await waitFor(() => expect(said()).toEqual(['/porch']));
+
+  await user.click(within(boards).getByLabelText('Queue actions for Sea edges'));
+  await user.click(within(boards).getByRole('button', { name: 'Start' }));
+  const dialog = screen.getByRole('dialog', { name: 'Start Sea edges' });
+  expect(within(dialog).queryByRole('checkbox')).toBeNull();
+  expect(within(dialog).getByText(/Porch takes no results back.*send-back: true is ignored/)).toBeTruthy();
+  await user.click(within(dialog).getByRole('button', { name: 'Start and send' }));
+  await waitFor(() => expect(queuePosts.find((p) => p.action === 'start')).toBeTruthy());
+  expect(queuePosts.find((p) => p.action === 'start')).not.toHaveProperty('sendBack');
+});
+
+it('the Porch’s Continued from and queue links go to its page when it is open elsewhere, and Schedule start… says send-back is ignored', async () => {
+  const source = { status: 'available', from: 'porch', ref: 'porch', title: 'Porch', kind: 'porch', url: '/r/porch/__room', peekRef: 'porch' } as const;
+  queuedBoards = [makeQueuedBoard({ id: 'p.md', kind: 'brainstorm', title: 'Sea edges', from: 'porch', sendBack: true, source, body: 'Explore edges' })];
+  const { navigate } = setup({ continuedFrom: source });
+  const user = userEvent.setup();
+  const from = screen.getByRole('link', { name: 'Continued from Porch' });
+  expect(from.getAttribute('href')).toBe('/r/porch/__room');
+  await user.click(from);
+  expect(navigate).toHaveBeenCalledWith('/r/porch/__room');
+  const boards = screen.getByLabelText('Boards');
+  await user.click(await within(boards).findByLabelText(/actions for Sea edges/i));
+  await user.click(within(boards).getByRole('button', { name: 'Schedule start…' }));
+  expect(await screen.findByText(/Porch takes no results back.*send-back: true is ignored/)).toBeTruthy();
+  expect(screen.queryByText(/Sends its result back/)).toBeNull();
+});
+
 it('renders unavailable queue source boards as muted non-clickable text without a link icon', async () => {
   queuedBoards = [
     makeQueuedBoard({

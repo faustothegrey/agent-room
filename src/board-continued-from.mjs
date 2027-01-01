@@ -16,6 +16,8 @@ export function createBoardContinuedFrom({
   BRAINSTORMS,
   FROM_BRAINSTORM_MARKER,
   CONTINUED_FROM_MARKER,
+  PORCH,
+  isPorchRef,
   boardKindAt,
   readCheckpointSummary,
 }) {
@@ -54,8 +56,16 @@ export function createBoardContinuedFrom({
   // deferred/) across active, archive/, and deferred/ within the same board kind. A brainstorms/...
   // ref also matches discussions/{,archive/,deferred/}<name> only when .from-brainstorm is present.
   // Rejects symlinks and verifies resolved paths stay inside the room's board folders.
+  // `porch` is the room's one Porch: always there, never moved, so `transcript` doesn't matter. It
+  // resolves for navigation and lineage only: it takes no returns (board-returns.mjs) and books no
+  // delegated starts (boardStartIdentity).
   function resolveSourceBoard(root, ref, { transcript = null } = {}) {
     if (!root || typeof root !== 'string') return { status: 'missing' };
+    if (isPorchRef(ref)) {
+      const dir = join(root, PORCH);
+      if (existsSync(dir) && !isRealDirectory(dir)) return { status: 'missing' };
+      return { status: 'found', ref: PORCH, dir, name: PORCH, section: null, rootDir: null, kind: 'porch', key: PORCH };
+    }
     const parsed = parseBoardRef(ref);
     if (!parsed) return { status: 'missing' };
     const { rootDir, name } = parsed;
@@ -195,6 +205,10 @@ export function createBoardContinuedFrom({
   function formatSourceContinuation(root, dir, { forWorker = false } = {}) {
     const resolved = resolveContinuedFrom(root, dir);
     if (!resolved || resolved.status !== 'found') return '';
+    if (resolved.kind === 'porch') {
+      return `${forWorker ? 'This workbench' : 'This board'} continues from the room's Porch. The User's approved ${forWorker ? 'worker instruction' : 'opening message'} governs it. `
+        + `Only if something in it is unclear, look in ${join(resolved.dir, 'map.md')} or ${join(resolved.dir, 'transcripts')}/; otherwise there is no need to read them.`;
+    }
     const transcriptsDir = join(resolved.dir, 'transcripts');
     const hasTranscripts = isRealDirectory(transcriptsDir);
     const extras = ['drawings', 'files']

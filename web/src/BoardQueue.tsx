@@ -19,9 +19,15 @@ const KIND_NAME: Record<BoardKind, string> = {
   porch: 'Porch',
 };
 
+// The Porch takes no results back: Send result back isn't offered, and a file's send-back is ignored.
+const isPorch = (from: string) => from.trim().replace(/\/+$/, '') === 'porch';
+const PORCH_SEND_BACK_HINT = 'The Porch takes no results back, so this file’s send-back: true is ignored.';
+const canSendBack = (queuedBoard: QueuedBoard) => queuedBoard.source?.status === 'available' && !isPorch(queuedBoard.from);
+
 function formatSource(from: string): string {
   const s = from.trim();
   if (!s) return '';
+  if (isPorch(s)) return 'Porch';
   const stripped = s.replace(/^(?:discussions|brainstorms)\/(?:archive\/|deferred\/)?/, '');
   return stripped.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/-/g, ' ') || s;
 }
@@ -197,7 +203,7 @@ export function BoardQueue({
             title: form.title,
             why: form.why,
             from: form.from,
-            sendBack: form.sendBack,
+            sendBack: form.sendBack && !isPorch(form.from),
             researchKind: form.kind === 'research' ? form.researchKind : undefined,
             body: form.body,
           }
@@ -208,7 +214,7 @@ export function BoardQueue({
             title: form.title,
             why: form.why,
             from: form.from,
-            sendBack: form.sendBack,
+            sendBack: form.sendBack && !isPorch(form.from),
             researchKind: form.kind === 'research' ? form.researchKind : undefined,
             body: form.body,
           };
@@ -331,7 +337,7 @@ export function BoardQueue({
         action: 'start',
         id: startTarget.queuedBoard.id,
         expectedBody: startTarget.queuedBoard.body,
-        ...(startTarget.queuedBoard.source?.status === 'available' ? { sendBack: startTarget.sendBack } : {}),
+        ...(canSendBack(startTarget.queuedBoard) ? { sendBack: startTarget.sendBack } : {}),
         ...(forceResend ? { forceResend: true } : {}),
       });
       if (!response.ok) {
@@ -342,7 +348,7 @@ export function BoardQueue({
           if (Array.isArray(parsed.queuedBoards)) onQueueChange(parsed.queuedBoards);
           setStartTarget({
             queuedBoard: parsed.queuedBoard,
-            sendBack: parsed.queuedBoard.source?.status === 'available' ? startTarget.sendBack : false,
+            sendBack: canSendBack(parsed.queuedBoard) ? startTarget.sendBack : false,
             changed: true,
             ambiguous: parsed.queuedBoard.pendingStatus === 'sending',
             error: parsed.error ?? 'This queued board changed since you opened Start. Review the updated text below and confirm again.',
@@ -353,7 +359,7 @@ export function BoardQueue({
           if (Array.isArray(parsed.queuedBoards)) onQueueChange(parsed.queuedBoards);
           setStartTarget({
             queuedBoard: parsed.queuedBoard,
-            sendBack: parsed.queuedBoard.source?.status === 'available' ? startTarget.sendBack : false,
+            sendBack: canSendBack(parsed.queuedBoard) ? startTarget.sendBack : false,
             ambiguous: true,
             error: parsed.error ?? 'This may already have been sent. Check the board before sending again.',
           });
@@ -698,7 +704,7 @@ export function BoardQueue({
               onChange={(e) => setForm((cur) => (cur ? { ...cur, from: e.target.value } : null))}
             />
           </label>
-          <label className="queue-check">
+          {!isPorch(form.from) && <label className="queue-check">
             <input
               type="checkbox"
               checked={form.sendBack}
@@ -706,7 +712,7 @@ export function BoardQueue({
               onChange={(e) => setForm((cur) => (cur ? { ...cur, sendBack: e.target.checked } : null))}
             />
             <span>Send result back to source board</span>
-          </label>
+          </label>}
           <label>
             <span>{form.kind === 'workbench' ? 'Worker instruction' : 'Opening message'}</span>
             <textarea
@@ -759,7 +765,8 @@ export function BoardQueue({
         )}
         <p>{startTarget.queuedBoard.kind === 'workbench' ? 'Exact worker instruction to send:' : 'Exact opening message to send:'}</p>
         <pre className="queue-confirm-text">{startTarget.queuedBoard.body}</pre>
-        {startTarget.queuedBoard.source?.status === 'available' && (
+        {isPorch(startTarget.queuedBoard.from) && startTarget.queuedBoard.sendBack && <p className="settings-hint">{PORCH_SEND_BACK_HINT}</p>}
+        {startTarget.queuedBoard.source?.status === 'available' && canSendBack(startTarget.queuedBoard) && (
           <>
             <label className="queue-check">
               <input
@@ -849,6 +856,8 @@ export function BoardQueue({
           {scheduleTarget.queuedBoard.sendBack && (
             !scheduleTarget.queuedBoard.from.trim() ? (
               <p className="settings-hint">No source board is set, so no result will be sent back.</p>
+            ) : isPorch(scheduleTarget.queuedBoard.from) ? (
+              <p className="settings-hint">{PORCH_SEND_BACK_HINT}</p>
             ) : scheduleTarget.queuedBoard.source?.status === 'available' ? (
               <p className="settings-hint">
                 Sends its result back to {scheduleTarget.queuedBoard.source.title}.
