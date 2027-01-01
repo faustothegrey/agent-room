@@ -413,7 +413,7 @@ const NEW_BOARD_TITLES = {
   workbench: 'New workbench',
   research: 'New research board',
   analysis: 'New analysis board',
-  porch: 'Porch',
+  porch: 'The Porch',
 };
 function sourceBoardView(ctx, from, resolved, open) {
   if (!resolved || resolved.status !== 'found') return { status: 'unavailable', from };

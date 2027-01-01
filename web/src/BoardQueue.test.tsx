@@ -426,12 +426,12 @@ it('renders resolved queue source boards as links with a link icon that open lik
 });
 
 it('a board from the Porch links to the Porch, offers no Send result back, and says in Start that its send-back is ignored', async () => {
-  const source = { status: 'available', from: 'porch', ref: 'porch', title: 'Porch', kind: 'porch', url: null, peekRef: 'porch' } as const;
+  const source = { status: 'available', from: 'porch', ref: 'porch', title: 'The Porch', kind: 'porch', url: null, peekRef: 'porch' } as const;
   queuedBoards = [makeQueuedBoard({ id: 'p.md', kind: 'brainstorm', title: 'Sea edges', from: 'porch', sendBack: true, source, body: 'Explore edges' })];
   setup();
   const user = userEvent.setup(), boards = screen.getByLabelText('Boards');
   const said = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === '__say').map(([, init]) => JSON.parse(String(init!.body)).text);
-  const link = await within(boards).findByRole('button', { name: 'Porch' });
+  const link = await within(boards).findByRole('button', { name: 'The Porch' });
   await user.click(link);
   await waitFor(() => expect(said()).toEqual(['/porch']));
 
@@ -446,11 +446,11 @@ it('a board from the Porch links to the Porch, offers no Send result back, and s
 });
 
 it('the Porch’s Continued from and queue links go to its page when it is open elsewhere, and Schedule start… says send-back is ignored', async () => {
-  const source = { status: 'available', from: 'porch', ref: 'porch', title: 'Porch', kind: 'porch', url: '/r/porch/__room', peekRef: 'porch' } as const;
+  const source = { status: 'available', from: 'porch', ref: 'porch', title: 'The Porch', kind: 'porch', url: '/r/porch/__room', peekRef: 'porch' } as const;
   queuedBoards = [makeQueuedBoard({ id: 'p.md', kind: 'brainstorm', title: 'Sea edges', from: 'porch', sendBack: true, source, body: 'Explore edges' })];
   const { navigate } = setup({ continuedFrom: source });
   const user = userEvent.setup();
-  const from = screen.getByRole('link', { name: 'Continued from Porch' });
+  const from = screen.getByRole('link', { name: 'Continued from The Porch' });
   expect(from.getAttribute('href')).toBe('/r/porch/__room');
   await user.click(from);
   expect(navigate).toHaveBeenCalledWith('/r/porch/__room');
