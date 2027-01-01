@@ -1092,6 +1092,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       viewBoard: nextViewBoard,
     };
   } else if (voiceBoardRef.current.chatReset !== chatReset) {
+    voiceBoardRef.current.id += 1;
     voiceBoardRef.current.chatReset = chatReset;
   }
   const voiceBoardKey = String(voiceBoardRef.current.id);

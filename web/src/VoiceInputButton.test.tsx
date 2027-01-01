@@ -598,6 +598,26 @@ it('keeps an in-flight transcript when a new Discussion or Workbench board is na
 
   await act(async () => { resolveTranscribe(jsonReply({ text: 'must be discarded' })); });
   expect(box3.value).toBe('');
+
+  // 4. Regression: switching from an unnamed board via separate `room` then `reset` updates must still discard.
+  cleanup();
+  setupApp(true, null, { folder: '/room' });
+  const box4 = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to the agents' });
+  const btn4 = document.getElementById('talk-voice') as HTMLButtonElement;
+
+  fireEvent.pointerDown(btn4, { button: 0, pointerId: 4 });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(4));
+  now += 400;
+  fireEvent.pointerUp(btn4, { button: 0, pointerId: 4 });
+  await waitFor(() => expect(btn4.getAttribute('data-state')).toBe('transcribing'));
+
+  // Server sends `room` first, then `reset` in a separate React update.
+  Source.current.send({ type: 'room', room: { ...room, folder: '/room', active: 'discussions/other-sprint' } });
+  Source.current.send({ type: 'reset', input: true, workInput: true, room: { ...room, folder: '/room', active: 'discussions/other-sprint' }, messages: [], busy: false });
+  expect(btn4.getAttribute('data-state')).toBe('idle');
+
+  await act(async () => { resolveTranscribe(jsonReply({ text: 'must not land in other board' })); });
+  expect(box4.value).toBe('');
 });
 
 it('shows brief errors for permission denied, no speech, and server reason', async () => {
