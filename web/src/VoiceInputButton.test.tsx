@@ -20,14 +20,21 @@ interface MockTrack {
 class MockMediaRecorder {
   static instances: MockMediaRecorder[] = [];
   static isTypeSupported = vi.fn((type: string) => type === 'audio/webm;codecs=opus' || type === 'audio/webm');
+  static deferStart = false;
   static deferStop = false;
   state: 'inactive' | 'recording' = 'inactive';
   mimeType: string;
   stream: MediaStream;
+  onstart: (() => void) | null = null;
   ondataavailable: ((ev: BlobEvent) => void) | null = null;
   onstop: (() => void) | null = null;
   onerror: ((ev: Event) => void) | null = null;
-  start = vi.fn(() => { this.state = 'recording'; });
+  start = vi.fn(() => {
+    this.state = 'recording';
+    const fire = () => { this.onstart?.(); };
+    if (!MockMediaRecorder.deferStart) fire();
+    else this.flushStart = fire;
+  });
   stop = vi.fn(() => {
     if (this.state === 'inactive') return;
     this.state = 'inactive';
@@ -38,6 +45,7 @@ class MockMediaRecorder {
     if (!MockMediaRecorder.deferStop) finish();
     else this.flushStop = finish;
   });
+  flushStart: (() => void) | null = null;
   flushStop: (() => void) | null = null;
 
   constructor(stream: MediaStream, opts?: MediaRecorderOptions) {
@@ -55,6 +63,7 @@ function makeMockStream() {
 
 function installVoiceMocks(getUserMediaImpl?: () => Promise<MediaStream>) {
   MockMediaRecorder.instances = [];
+  MockMediaRecorder.deferStart = false;
   MockMediaRecorder.deferStop = false;
   const tracks: MockTrack[] = [];
   const getUserMedia = vi.fn(getUserMediaImpl ?? (async () => {
@@ -212,7 +221,9 @@ it('release before microphone permission records nothing and stops tracks grante
   const btn = screen.getByRole('button', { name: 'Hold to talk' });
 
   fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
-  expect(btn.getAttribute('data-state')).toBe('recording');
+  expect(btn.getAttribute('data-state')).toBe('starting');
+  expect(btn.getAttribute('aria-label')).toBe('Starting microphone…');
+  expect(btn.getAttribute('aria-pressed')).toBe('false');
 
   // Release before permission resolves.
   fireEvent.pointerUp(btn, { button: 0, pointerId: 1 });
@@ -224,6 +235,119 @@ it('release before microphone permission records nothing and stops tracks grante
   expect(MockMediaRecorder.instances).toHaveLength(0);
   expect(fetchMock).not.toHaveBeenCalled();
   expect(onInsert).not.toHaveBeenCalled();
+});
+
+it('shows distinct Starting state until MediaRecorder start event, starts 300ms clock on start, and discards if cancelled before start fires', async () => {
+  const { tracks } = installVoiceMocks();
+  MockMediaRecorder.deferStart = true;
+  const onInsert = vi.fn();
+  const { rerender } = render(<VoiceInputButton disabled={false} boardKey="b1" onInsert={onInsert} />);
+  const btn = screen.getByRole('button', { name: 'Hold to talk' });
+  let now = 10_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+  // 1. After recorder.start() but before onstart: still "starting" (desktop & compact).
+  fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(1));
+  expect(btn.getAttribute('data-state')).toBe('starting');
+  expect(btn.textContent).toBe('◌ Starting…');
+  expect(btn.getAttribute('aria-label')).toBe('Starting microphone…');
+  expect(btn.getAttribute('aria-pressed')).toBe('false');
+
+  // 500ms passes while still starting, then onstart fires, then user releases 100ms later (< 300ms from onstart) -> discarded!
+  now += 500;
+  act(() => { MockMediaRecorder.instances[0].flushStart?.(); });
+  expect(btn.getAttribute('data-state')).toBe('recording');
+  expect(btn.textContent).toBe('● Recording…');
+  expect(btn.getAttribute('aria-pressed')).toBe('true');
+  now += 100;
+  fireEvent.pointerUp(btn, { button: 0, pointerId: 1 });
+  expect(btn.getAttribute('data-state')).toBe('idle');
+  expect(tracks[0].stop).toHaveBeenCalledTimes(1);
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  // 2. Compact button shows distinct starting symbol and accessible label; release/Escape/blur/cancel before onstart discards and stops tracks.
+  rerender(<VoiceInputButton compact disabled={false} boardKey="b1" onInsert={onInsert} />);
+  const cancelActions = [
+    () => fireEvent.pointerUp(btn, { button: 0, pointerId: 2 }),
+    () => fireEvent.keyDown(window, { key: 'Escape' }),
+    () => fireEvent.blur(window),
+    () => fireEvent.pointerCancel(btn, { pointerId: 5 }),
+  ];
+  for (let i = 0; i < cancelActions.length; i++) {
+    const pointerId = i + 2;
+    fireEvent.pointerDown(btn, { button: 0, pointerId });
+    await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(i + 2));
+    expect(btn.getAttribute('data-state')).toBe('starting');
+    expect(btn.textContent).toBe('◌');
+    expect(btn.getAttribute('aria-label')).toBe('Starting microphone…');
+    cancelActions[i]();
+    expect(btn.getAttribute('data-state')).toBe('idle');
+    expect(tracks[i + 1].stop).toHaveBeenCalledTimes(1);
+    // Late onstart after cancellation must not re-enter recording.
+    act(() => { MockMediaRecorder.instances[i + 1].flushStart?.(); });
+    expect(btn.getAttribute('data-state')).toBe('idle');
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(onInsert).not.toHaveBeenCalled();
+});
+
+it('discards keyboard hold on button blur (pending permission and recording), but ignores button blur after release or during pointer hold', async () => {
+  // 1. Keyboard hold while permission is pending -> button blur discards and stops late tracks.
+  let grantPermission!: (stream: MediaStream) => void;
+  const pending = makeMockStream();
+  installVoiceMocks(() => new Promise((r) => { grantPermission = r; }));
+  const onInsert = vi.fn();
+  const { rerender } = render(<VoiceInputButton disabled={false} boardKey="b1" onInsert={onInsert} />);
+  const btn = screen.getByRole('button', { name: 'Hold to talk' });
+
+  fireEvent.keyDown(btn, { key: ' ', repeat: false });
+  expect(btn.getAttribute('data-state')).toBe('starting');
+  fireEvent.blur(btn);
+  expect(btn.getAttribute('data-state')).toBe('idle');
+  await act(async () => { grantPermission(pending.stream); await Promise.resolve(); });
+  expect(pending.track.stop).toHaveBeenCalledTimes(1);
+  expect(MockMediaRecorder.instances).toHaveLength(0);
+
+  // 2. Keyboard hold while recording -> button blur discards and stops tracks.
+  const { tracks } = installVoiceMocks();
+  let resolveTranscribe!: (r: unknown) => void;
+  fetchMock.mockImplementation(() => new Promise((r) => { resolveTranscribe = r; }));
+  rerender(<VoiceInputButton disabled={false} boardKey="b1" onInsert={onInsert} />);
+  let now = 10_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+  fireEvent.keyDown(btn, { key: 'Enter', repeat: false });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(1));
+  expect(btn.getAttribute('data-state')).toBe('recording');
+  now += 500;
+  fireEvent.blur(btn);
+  expect(btn.getAttribute('data-state')).toBe('idle');
+  expect(tracks[0].stop).toHaveBeenCalledTimes(1);
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  // 3. Keyboard hold after normal release (transcribing) -> button blur has NO effect.
+  fireEvent.keyDown(btn, { key: ' ', repeat: false });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(2));
+  now += 500;
+  fireEvent.keyUp(btn, { key: ' ' });
+  await waitFor(() => expect(btn.getAttribute('data-state')).toBe('transcribing'));
+  fireEvent.blur(btn);
+  expect(btn.getAttribute('data-state')).toBe('transcribing');
+  await act(async () => { resolveTranscribe(jsonReply({ text: 'after kb release' })); });
+  await waitFor(() => expect(onInsert).toHaveBeenCalledWith('after kb release'));
+
+  // 4. Pointer hold (while recording) -> button blur has NO effect.
+  fireEvent.pointerDown(btn, { button: 0, pointerId: 7 });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(3));
+  expect(btn.getAttribute('data-state')).toBe('recording');
+  fireEvent.blur(btn);
+  expect(btn.getAttribute('data-state')).toBe('recording');
+  now += 500;
+  fireEvent.pointerUp(btn, { button: 0, pointerId: 7 });
+  await waitFor(() => expect(btn.getAttribute('data-state')).toBe('transcribing'));
+  await act(async () => { resolveTranscribe(jsonReply({ text: 'pointer unaffected' })); });
+  await waitFor(() => expect(onInsert).toHaveBeenCalledWith('pointer unaffected'));
 });
 
 it('cancels active recording on pointercancel, Escape, and unexpected capture loss, and ignores late events', async () => {
@@ -403,6 +527,77 @@ it('discards an in-flight transcript when the board changes', async () => {
 
   await act(async () => { resolveTranscribe(jsonReply({ text: 'stale transcript' })); });
   expect(box.value).toBe('');
+});
+
+it('keeps an in-flight transcript when a new Discussion or Workbench board is named on first send, but discards on switching to another board', async () => {
+  installVoiceMocks();
+  let resolveTranscribe!: (r: unknown) => void;
+  fetchMock.mockImplementation((url: string) => {
+    if (url === '__transcribe') return new Promise((r) => { resolveTranscribe = r; });
+    return Promise.resolve(textReply(204));
+  });
+  let now = 10_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const user = userEvent.setup();
+
+  // 1. New Discussion board (active: null) named in place via `room` event after first send.
+  setupApp(true, null, { folder: '/room' });
+  const talkBox = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to the agents' });
+  const talkBtn = document.getElementById('talk-voice') as HTMLButtonElement;
+
+  await user.type(talkBox, 'opening topic');
+  fireEvent.pointerDown(talkBtn, { button: 0, pointerId: 1 });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(1));
+  now += 400;
+  fireEvent.pointerUp(talkBtn, { button: 0, pointerId: 1 });
+  await waitFor(() => expect(talkBtn.getAttribute('data-state')).toBe('transcribing'));
+
+  await user.type(talkBox, '{Enter}');
+  await waitFor(() => expect(talkBox.value).toBe(''));
+  Source.current.send({ type: 'room', room: { ...room, folder: '/room', active: 'discussions/2027-01-01-opening-topic' } });
+  expect(talkBtn.getAttribute('data-state')).toBe('transcribing');
+
+  await act(async () => { resolveTranscribe(jsonReply({ text: 'follow-up thought' })); });
+  await waitFor(() => expect(talkBox.value).toBe('follow-up thought'));
+
+  // 2. New Workbench (active: null, workbench: true) named in place via `room` event after first instruction.
+  cleanup();
+  setupApp(true, null, { folder: '/room', workbench: true });
+  const workBox = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Instruction to the worker' });
+  const workBtn = document.getElementById('work-voice') as HTMLButtonElement;
+
+  await user.type(workBox, 'build widget');
+  fireEvent.pointerDown(workBtn, { button: 0, pointerId: 2 });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(2));
+  now += 400;
+  fireEvent.pointerUp(workBtn, { button: 0, pointerId: 2 });
+  await waitFor(() => expect(workBtn.getAttribute('data-state')).toBe('transcribing'));
+
+  await user.type(workBox, '{Enter}');
+  await waitFor(() => expect(workBox.value).toBe(''));
+  Source.current.send({ type: 'room', room: { ...room, folder: '/room', workbench: true, active: 'discussions/2027-01-01-build-widget' } });
+  expect(workBtn.getAttribute('data-state')).toBe('transcribing');
+
+  await act(async () => { resolveTranscribe(jsonReply({ text: 'second instruction' })); });
+  await waitFor(() => expect(workBox.value).toBe('second instruction'));
+
+  // 3. Opposite case: new unnamed board switches to another existing board via `reset` -> discards!
+  cleanup();
+  setupApp(true, null, { folder: '/room' });
+  const box3 = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to the agents' });
+  const btn3 = document.getElementById('talk-voice') as HTMLButtonElement;
+
+  fireEvent.pointerDown(btn3, { button: 0, pointerId: 3 });
+  await waitFor(() => expect(MockMediaRecorder.instances).toHaveLength(3));
+  now += 400;
+  fireEvent.pointerUp(btn3, { button: 0, pointerId: 3 });
+  await waitFor(() => expect(btn3.getAttribute('data-state')).toBe('transcribing'));
+
+  Source.current.send({ type: 'reset', input: true, workInput: true, room: { ...room, folder: '/room', active: 'discussions/existing-sprint' }, messages: [], busy: false });
+  expect(btn3.getAttribute('data-state')).toBe('idle');
+
+  await act(async () => { resolveTranscribe(jsonReply({ text: 'must be discarded' })); });
+  expect(box3.value).toBe('');
 });
 
 it('shows brief errors for permission denied, no speech, and server reason', async () => {

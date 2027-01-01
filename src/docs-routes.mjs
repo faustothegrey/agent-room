@@ -112,11 +112,11 @@ export function handleVoice(req, res, url, {
 }
 
 const TRANSCRIBE_MAX_BYTES = 10 * 1024 * 1024;
-const TRANSCRIBE_MIME_EXT = {
-  'audio/webm': '.webm',
-  'audio/ogg': '.ogg',
-  'audio/mp4': '.mp4',
-};
+const TRANSCRIBE_MIME_EXT = new Map([
+  ['audio/webm', '.webm'],
+  ['audio/ogg', '.ogg'],
+  ['audio/mp4', '.mp4'],
+]);
 const DEFAULT_LOCALTTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'LocalTTS');
 const transcribeLock = { busy: false };
 
@@ -170,7 +170,7 @@ export function handleTranscribe(req, res, url, {
     return true;
   }
   const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-  const ext = TRANSCRIBE_MIME_EXT[mime];
+  const ext = TRANSCRIBE_MIME_EXT.get(mime);
   if (!ext) {
     replyText(415, 'Unsupported audio format: expected audio/webm, audio/ogg, or audio/mp4.');
     return true;

@@ -139,6 +139,14 @@ test('handleTranscribe rejects non-POST, foreign origin, missing origin, wrong h
   });
   assert.equal(wrongType.status, 415);
 
+  for (const inherited of ['toString', 'constructor', 'valueOf', '__proto__']) {
+    const inheritedType = await invokeTranscribe({
+      headers: { host: '127.0.0.1:5566', origin: 'http://127.0.0.1:5566', 'content-type': inherited },
+      opts,
+    });
+    assert.equal(inheritedType.status, 415, `expected 415 for inherited key ${inherited}`);
+  }
+
   const tooLarge = await invokeTranscribe({
     chunks: [Buffer.alloc(600), Buffer.alloc(600)],
     opts: { ...opts, maxBytes: 1024 },

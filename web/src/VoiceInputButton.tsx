@@ -11,7 +11,7 @@ const PREFERRED_MIME_TYPES = [
   'audio/mp4',
 ];
 
-export type VoicePhase = 'idle' | 'recording' | 'transcribing';
+export type VoicePhase = 'idle' | 'starting' | 'recording' | 'transcribing';
 
 interface HoldSession {
   id: number;
@@ -19,7 +19,7 @@ interface HoldSession {
   trigger: 'pointer' | 'keyboard';
   pointerId: number | null;
   startedAt: number;
-  state: 'pending-permission' | 'recording' | 'stopping' | 'transcribing' | 'cancelled' | 'done';
+  state: 'starting' | 'recording' | 'stopping' | 'transcribing' | 'cancelled' | 'done';
   stream: MediaStream | null;
   recorder: MediaRecorder | null;
   mimeType: string;
@@ -188,8 +188,9 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
       clearTimeout(hold.maxTimer);
       hold.maxTimer = null;
     }
-    if (hold.state === 'pending-permission') {
-      // Released before microphone permission was granted: record nothing; late tracks will be stopped.
+    if (hold.state === 'starting') {
+      // Released before MediaRecorder actually started (permission pending or before `start` event):
+      // discard the hold and stop any recorder/tracks.
       cancelHold(hold);
       return;
     }
@@ -223,18 +224,18 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
       trigger,
       pointerId,
       startedAt: 0,
-      state: 'pending-permission',
+      state: 'starting',
       stream: null,
       recorder: null,
       mimeType: '',
       maxTimer: null,
     };
     activeHoldRef.current = hold;
-    setPhase('recording');
+    setPhase('starting');
 
     void navigator.mediaDevices.getUserMedia({ audio: true }).then(
       (stream) => {
-        if (unmountedRef.current || hold.state !== 'pending-permission' || activeHoldRef.current !== hold) {
+        if (unmountedRef.current || hold.state !== 'starting' || activeHoldRef.current !== hold) {
           stopStream(stream);
           return;
         }
@@ -251,13 +252,31 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
         hold.recorder = recorder;
         hold.mimeType = recorder.mimeType || chosenMime || 'audio/webm';
         const chunks: Blob[] = [];
+        recorder.onstart = () => {
+          if (unmountedRef.current || hold.state !== 'starting' || activeHoldRef.current !== hold) {
+            if (recorder.state !== 'inactive') {
+              try { recorder.stop(); } catch {}
+            }
+            stopStream(hold.stream);
+            hold.stream = null;
+            return;
+          }
+          hold.state = 'recording';
+          hold.startedAt = Date.now();
+          setPhase('recording');
+          hold.maxTimer = setTimeout(() => {
+            if (hold.state === 'recording' && activeHoldRef.current === hold) {
+              finishHold(hold);
+            }
+          }, MAX_HOLD_MS);
+        };
         recorder.ondataavailable = (ev: BlobEvent) => {
           if (hold.state === 'cancelled') return;
           if (ev.data && ev.data.size > 0) chunks.push(ev.data);
         };
         recorder.onerror = () => {
           if (hold.state === 'cancelled' || hold.state === 'done') return;
-          const wasActive = hold.state === 'pending-permission' || hold.state === 'recording' || hold.state === 'stopping';
+          const wasActive = hold.state === 'starting' || hold.state === 'recording' || hold.state === 'stopping';
           cancelHold(hold);
           if (wasActive && !unmountedRef.current) showError('Recording failed.');
         };
@@ -291,16 +310,9 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
           showError(err instanceof Error && err.message.trim() ? err.message.trim() : 'Could not start recording.');
           return;
         }
-        hold.state = 'recording';
-        hold.startedAt = Date.now();
-        hold.maxTimer = setTimeout(() => {
-          if (hold.state === 'recording' && activeHoldRef.current === hold) {
-            finishHold(hold);
-          }
-        }, MAX_HOLD_MS);
       },
       (err) => {
-        if (unmountedRef.current || hold.state !== 'pending-permission' || activeHoldRef.current !== hold) return;
+        if (unmountedRef.current || hold.state !== 'starting' || activeHoldRef.current !== hold) return;
         hold.state = 'cancelled';
         activeHoldRef.current = null;
         setPhase('idle');
@@ -314,14 +326,14 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
   useEffect(() => {
     const onBlur = () => {
       const hold = activeHoldRef.current;
-      if (hold && (hold.state === 'pending-permission' || hold.state === 'recording')) {
+      if (hold && (hold.state === 'starting' || hold.state === 'recording')) {
         cancelHold(hold);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       const hold = activeHoldRef.current;
-      if (hold && (hold.state === 'pending-permission' || hold.state === 'recording')) {
+      if (hold && (hold.state === 'starting' || hold.state === 'recording')) {
         event.preventDefault();
         cancelHold(hold);
       }
@@ -349,7 +361,7 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
   useEffect(() => {
     if (disabled) {
       const hold = activeHoldRef.current;
-      if (hold && (hold.state === 'pending-permission' || hold.state === 'recording')) {
+      if (hold && (hold.state === 'starting' || hold.state === 'recording')) {
         cancelHold(hold);
       }
     }
@@ -377,15 +389,17 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
 
   if (!supported) return null;
 
-  const label = phase === 'recording'
-    ? 'Recording — release to transcribe'
-    : phase === 'transcribing'
-      ? 'Transcribing audio'
-      : 'Hold to talk';
+  const label = phase === 'starting'
+    ? 'Starting microphone…'
+    : phase === 'recording'
+      ? 'Recording — release to transcribe'
+      : phase === 'transcribing'
+        ? 'Transcribing audio'
+        : 'Hold to talk';
 
   const buttonText = compact
-    ? (phase === 'recording' ? '●' : phase === 'transcribing' ? '…' : '🎤')
-    : (phase === 'recording' ? '● Recording…' : phase === 'transcribing' ? '… Transcribing…' : '🎤 Hold to talk');
+    ? (phase === 'starting' ? '◌' : phase === 'recording' ? '●' : phase === 'transcribing' ? '…' : '🎤')
+    : (phase === 'starting' ? '◌ Starting…' : phase === 'recording' ? '● Recording…' : phase === 'transcribing' ? '… Transcribing…' : '🎤 Hold to talk');
 
   return (
     <span className={'voice-wrap' + (compact ? ' compact' : '')}>
@@ -408,7 +422,7 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
         onPointerUp={(event) => {
           const hold = activeHoldRef.current;
           if (!hold || hold.trigger !== 'pointer' || hold.pointerId !== event.pointerId) return;
-          if (hold.state === 'pending-permission' || hold.state === 'recording') {
+          if (hold.state === 'starting' || hold.state === 'recording') {
             finishHold(hold);
           }
           try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch {}
@@ -416,15 +430,22 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
         onPointerCancel={(event) => {
           const hold = activeHoldRef.current;
           if (!hold || hold.trigger !== 'pointer' || hold.pointerId !== event.pointerId) return;
-          if (hold.state === 'pending-permission' || hold.state === 'recording') {
+          if (hold.state === 'starting' || hold.state === 'recording') {
             cancelHold(hold);
           }
         }}
         onLostPointerCapture={(event) => {
           const hold = activeHoldRef.current;
           if (!hold || hold.trigger !== 'pointer' || hold.pointerId !== event.pointerId) return;
-          // Unexpected capture loss while recording discards; after normal release (stopping/transcribing) it has no effect.
-          if (hold.state === 'pending-permission' || hold.state === 'recording') {
+          // Unexpected capture loss while starting or recording discards; after normal release it has no effect.
+          if (hold.state === 'starting' || hold.state === 'recording') {
+            cancelHold(hold);
+          }
+        }}
+        onBlur={() => {
+          const hold = activeHoldRef.current;
+          if (!hold || hold.trigger !== 'keyboard') return;
+          if (hold.state === 'starting' || hold.state === 'recording') {
             cancelHold(hold);
           }
         }}
@@ -439,7 +460,7 @@ export function VoiceInputButton({ id, disabled, boardKey, compact = false, onIn
           const hold = activeHoldRef.current;
           if (!hold || hold.trigger !== 'keyboard') return;
           event.preventDefault();
-          if (hold.state === 'pending-permission' || hold.state === 'recording') {
+          if (hold.state === 'starting' || hold.state === 'recording') {
             finishHold(hold);
           }
         }}

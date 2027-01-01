@@ -306,6 +306,7 @@ a.mention { text-decoration: underline dotted; cursor: pointer; }
 .composer-input .box { flex: 1 1 0; min-width: 0; width: auto; }
 .voice-wrap { position: relative; display: inline-flex; align-items: stretch; flex: none; }
 .voice-btn { touch-action: none; user-select: none; -webkit-user-select: none; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: .3rem; }
+.voice-btn.starting { background: #d9770626; border-color: #f59e0b; color: #fde68a; }
 .voice-btn.recording { background: #dc262633; border-color: #ef4444; color: #fca5a5; }
 .voice-btn.transcribing { background: #2563eb2a; border-color: #60a5fa; color: #bfdbfe; }
 .voice-btn:disabled { opacity: .45; cursor: default; }
