@@ -302,6 +302,15 @@ a.mention { text-decoration: underline dotted; cursor: pointer; }
 #attachments .chip, #pointed .chip { display: inline-flex; align-items: center; gap: .25rem; padding: .05rem .2rem .05rem .5rem; border: 1px solid var(--line); border-radius: 9px; margin-right: .3rem; }
 #attachments .chip button, #pointed .chip button { border: 0; background: none; padding: 0 .25rem; font-size: .8rem; cursor: pointer; }
 .box { width: 100%; min-height: 3.2rem; resize: vertical; font: inherit; padding: .4rem .5rem; border-radius: 6px; border: 1px solid var(--line); }
+.composer-input { display: flex; align-items: stretch; gap: .4rem; min-width: 0; }
+.composer-input .box { flex: 1 1 0; min-width: 0; width: auto; }
+.voice-wrap { position: relative; display: inline-flex; align-items: stretch; flex: none; }
+.voice-btn { touch-action: none; user-select: none; -webkit-user-select: none; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: .3rem; }
+.voice-btn.starting { background: #d9770626; border-color: #f59e0b; color: #fde68a; }
+.voice-btn.recording { background: #dc262633; border-color: #ef4444; color: #fca5a5; }
+.voice-btn.transcribing { background: #2563eb2a; border-color: #60a5fa; color: #bfdbfe; }
+.voice-btn:disabled { opacity: .45; cursor: default; }
+.voice-error { position: absolute; bottom: calc(100% + .35rem); right: 0; z-index: 20; padding: .25rem .5rem; border-radius: 6px; border: 1px solid #ef4444; background: #1e1e1e; color: #fca5a5; font-size: .78rem; white-space: nowrap; max-width: min(22rem, 85vw); overflow: hidden; text-overflow: ellipsis; pointer-events: none; box-shadow: 0 2px 8px #0006; }
 .tools { display: flex; gap: .4rem; align-items: center; margin-top: .4rem; font-size: .85rem; }
 .hint { color: var(--dim); flex: 1; }
 button { font: inherit; font-size: .85rem; padding: .2rem .6rem; border-radius: 6px; border: 1px solid var(--line); background: #8882; cursor: pointer; }
