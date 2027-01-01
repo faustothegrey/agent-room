@@ -78,7 +78,7 @@ latest saved summary; its saved sessions are discarded), /peek <name> (a closed 
 browser), /new (end this session; your next message starts a new discussion; the worker
 carries on), /brainstorm (New brainstorm: its first message names it, in DIR/brainstorms/<date>-<title>/,
 saved like a discussion but sending no work; /resume brainstorms/<name> and /fresh brainstorms/<name> as
-for discussions), /workbench (New workbench: a worker-only board in DIR/discussions/<date>-<title>/; its first
+for discussions), /porch (open the room's one Porch, in DIR/porch/, or show it if open), /workbench (New workbench: a worker-only board in DIR/discussions/<date>-<title>/; its first
 message names it and goes straight to the worker), /research (New research: a research board in DIR/discussions/<date>-<title>/ with a .research marker and no worker), /analysis (New analysis: an analysis board in DIR/discussions/<date>-<title>/ with a .analysis marker and no worker), /convert brainstorms/<name> [research] (Turn into a discussion or, with research, into a research board: its folder moves to discussions/,
 its agents keep their sessions), /delete <ref> (delete a closed brainstorm, closed research board,
 or closed archived/deferred sprint or workbench, removing its folder and checkpoint from this room), /move <name> active|archive|deferred (move a whole discussion; not the one in use),
@@ -197,7 +197,7 @@ export async function load(ctx, v) {
   const discussingInstructions = readRulebooks('discussing');
   const researchingInstructions = readRulebooks('researching');
   const analyzingInstructions = readRulebooks('analyzing');
-  const rulebookByLayer = { discussing: discussingInstructions, researching: researchingInstructions, analyzing: analyzingInstructions };
+  const rulebookByLayer = { discussing: discussingInstructions, researching: researchingInstructions, analyzing: analyzingInstructions, porch: readRulebooks('porch') };
   const instructions = rulebookByLayer[boardKindsModule.rulebookForKind(activeKind)];
   const workerInstructions = readRulebooks('worker');
   const { createAgent, claudeTitle, run, findLeftovers, recordedPids, parseCodexEvents, parseAgyOutput, parseClaudeStream, CLAUDE_STREAM, CLAUDE_MCP_CONFIG, CLAUDE_CHROME_TOOL, CODEX_ROOM_ARGS, CODEX_CHROME_ARGS, AGY_ROOM_ARGS, readPermissionConfig, permissionReport } = await import(`./agents.mjs${v}`);
@@ -408,6 +408,7 @@ const NEW_BOARD_TITLES = {
   workbench: 'New workbench',
   research: 'New research board',
   analysis: 'New analysis board',
+  porch: 'Porch',
 };
 function sourceBoardView(ctx, from, resolved, open) {
   if (!resolved || resolved.status !== 'found') return { status: 'unavailable', from };
@@ -476,7 +477,7 @@ function header(ctx) {
     board: d ? d.title : NEW_BOARD_TITLES[kind],
     active, started: !!ctx.logPath || !defaultEmpty,
     fresh: !settingsStarted(ctx) && boardKinds.hasAgents(kind), // its members can still be chosen: the page opens their panel
-    brainstorm: !!ctx.state.brainstorm, // a brainstorm, in brainstorms/<name>/ once started (see newBrainstorm)
+    brainstorm: kind === 'brainstorm', // a brainstorm, in brainstorms/<name>/ once started (see newBrainstorm)
     workbench: !!ctx.state.workbench, // a worker-only board, in discussions/<name>/ with .workbench marker
     research: !!ctx.state.research, // a research board, in discussions/<name>/ with .research marker
     analysis: !!ctx.state.analysis, // an analysis board, in discussions/<name>/ with .analysis marker
@@ -764,7 +765,8 @@ export function siblings(ctx) {
 const multi = (ctx) => !ctx.noScreen;
 // A context with nothing in it yet: New discussion, Resume, Start fresh and New brainstorm use it in place
 // (a new brainstorm not started yet too, for New brainstorm, New discussion, Resume and Start fresh).
-const fresh = (ctx) => !ctx.board && !ctx.logPath && !ctx.state.transcript.length;
+// The Porch's is never reused, even before its first message.
+const fresh = (ctx) => !ctx.state?.porch && !ctx.board && !ctx.logPath && !ctx.state.transcript.length;
 // Which discussion a context works for now, as an identity for worker holds: its folder name, the
 // brainstorm's own ID, or (no discussion yet) its worker session. Not the context, which a terminal
 // switches between discussions, nor the label, which every brainstorm shares.
@@ -774,6 +776,7 @@ const ownerOf = (ctx) => (ctx.board && !ctx.state?.brainstorm ? ctx.board.name
 const originLabel = (ctx) => (ctx.state.brainstorm ? 'brainstorm' : ctx.board?.name ?? 'no discussion');
 const pageOf = (ctx) => `${roomPath(ctx)}__room`;
 function openBoardTitle(ctx) {
+  if (ctx.state.porch) return NEW_BOARD_TITLES.porch; // its first message doesn't name it
   return ctx.board?.title ?? `${NEW_BOARD_TITLES[boardKinds.boardKindFromState(ctx.state)]} (not started)`;
 }
 function openList(ctx) {
@@ -782,7 +785,7 @@ function openList(ctx) {
     waitingAttention(c, waiting);
     const cancelDisabledReason = cancelCreationRefusal(c);
     return { url: pageOf(c), current: c === ctx, title: openBoardTitle(c),
-      active: folderOf(c), kind: boardKinds.boardKindFromState(c.state), brainstorm: !!c.state.brainstorm, workbench: !!c.state.workbench, research: !!c.state.research, analysis: !!c.state.analysis, started: !!c.logPath, working: !!c.screen.working,
+      active: folderOf(c), kind: boardKinds.boardKindFromState(c.state), brainstorm: boardKinds.boardKindFromState(c.state) === 'brainstorm', workbench: !!c.state.workbench, research: !!c.state.research, analysis: !!c.state.analysis, started: !!c.logPath, working: !!c.screen.working,
       workerBusy: hasWorkerTask(c), ongoing: isOngoing(c), ...(cancelDisabledReason && { cancelDisabledReason }), ...waiting };
   });
 }
@@ -1085,7 +1088,7 @@ export function ended(ctx, restarting = false) {
 
 // How long Quit room (and Shutdown, Restart) waits for the room's round in progress, or other
 // queued lines, before stopping its agents mid-turn. Without it a round could hold Quit for up to
-// 10 laps (20 in a brainstorm, 30 on a Deep research board) of 5-minute turns, plus its summary's turns, plus every line queued before Quit.
+// 10 laps (3 on the Porch, 20 in a brainstorm, 30 on a Deep research board) of 5-minute turns, plus its summary's turns, plus every line queued before Quit.
 export const QUIT_GRACE_MS = 30_000;
 
 // Stops every agent and worker program the room runs (SIGTERM, then SIGKILL after 5s); from then on
@@ -1150,12 +1153,12 @@ export async function stopRoom(ctx) {
 // /restart (the whole server): this process frees its port and a new agent-room process takes it
 // over with the same launch flags and every room, each with its current agents and worker, and the
 // discussion in use resumed (as /resume: from its checkpoint, or from its handoff without one; the
-// flag keeps its former name, --reopen), and each started brainstorm (as /resume brainstorms/<name>).
+// flag keeps its former name, --reopen), each started brainstorm (as /resume brainstorms/<name>) and the started Porch (/resume porch).
 // The first room is passed as --cwd (replicating, with --node, only if it is the launch
 // room); the others as --room. The new process writes where this one did (the terminal or the Dock
 // app's log) and runs on its own once this one exits.
 export function restartArgs(rooms, values, port) {
-  const reopen = (r) => (r.board ? (r.state?.brainstorm ? `${BRAINSTORMS}/` : '') + r.board.name : null);
+  const reopen = (r) => (r.board ? (r.state?.brainstorm && !r.state.porch ? `${BRAINSTORMS}/` : '') + r.board.name : null);
   // A folder's other open discussions and brainstorms come back too, each in its own context; empty
   // ones (a new brainstorm not started yet included) don't.
   const [first, ...rest] = rooms.filter((r) => !r.context || reopen(r));
@@ -1197,6 +1200,8 @@ export async function handleLine(line, ctx, staged, fromQueue = undefined) {
   }
   if (!line) return;
   if (line === '/docs') return showDocs(ctx);
+  const refusal = porchRefusal(ctx, line);
+  if (refusal) return note(ctx, `✗ ${refusal}`, true);
   // Commands that were removed: a hint, rather than a message to the agents.
   const removed = /^\/(pause|reopen|continue|autosummary)(?:\s+(.*))?$/.exec(line);
   if (removed) return note(ctx, removedHint(removed[1], (removed[2] ?? '').trim()));
@@ -1208,6 +1213,7 @@ export async function handleLine(line, ctx, staged, fromQueue = undefined) {
   const peek = /^\/peek(?:\s+(.*))?$/.exec(line);
   if (peek) return peekBoard(ctx, (peek[1] ?? '').trim());
   if (line === '/new') return multi(ctx) ? newSprintBeside(ctx) : newSprint(ctx);
+  if (line === '/porch') return openPorch(ctx);
   if (line === '/brainstorm') return multi(ctx) ? newBrainstormBeside(ctx) : newBrainstorm(ctx);
   if (line === '/workbench') return multi(ctx) ? newWorkbenchBeside(ctx) : newWorkbench(ctx);
   if (line === '/research') return multi(ctx) ? newResearchBeside(ctx) : newResearch(ctx);
@@ -1288,7 +1294,8 @@ async function handleMessage(line, ctx, staged, fromQueue) {
     if (known) {
       ctx.agentsStarted = true;
       if (staged) chooseResearchKind(ctx, staged.researchKind);
-      const newBoard = !ctx.board;
+      // The Porch's folder may hold files already, so its attachments are always added beside them.
+      const newBoard = !ctx.board && !ctx.state.porch;
       if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) {
         if (queueWaiter) rejectQueueWaiter(ctx, new Error('Could not open the board to record the opening message.'), { refused: true });
         return;
@@ -1467,7 +1474,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     const openingIndex = ctx.state.transcript.length;
     const kind = boardKinds.boardKindFromState(ctx.state);
     const queue = queueRoom(ctx);
-    const queueAtStart = !openingReturn && boardKinds.hasAgents(kind) && !boardKinds.allowsAutoSummary(kind)
+    const queueAtStart = !openingReturn && boardKinds.allowsManualSummary(kind) && !boardKinds.allowsAutoSummary(kind)
       ? boardQueue.queuedFileIds(queue) : null;
     const roundRes = await ctx.room.round(line, { speaker, beforeLap,
       onLapStart(lap) { if (boardKinds.boardKindFromState(ctx.state) === 'research' && ctx.board) recordResearchLap(ctx, lap); },
@@ -2063,7 +2070,7 @@ const boards = boardsModule.createBoards({
   catchUpWithBranch: (c, name, opts) => catchUpWithBranch(c, name, opts),
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, deliverQueuedReturn, runBoardReturnRound, waitingForParent } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, openPorch, porchRefusal, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, deliverQueuedReturn, runBoardReturnRound, waitingForParent } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({

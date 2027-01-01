@@ -136,7 +136,8 @@ The agent rulebooks are not modules. They are layered `.md` files (`rulebooks/ci
 `rulebooks/group-chat.md` and `rulebooks/discussing.md` joined for sprint and brainstorm agents;
 `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and `rulebooks/researching.md` joined for
 research board agents; `rulebooks/citizenship.md`, `rulebooks/group-chat.md` and
-`rulebooks/analyzing.md` joined for analysis board agents; `rulebooks/citizenship.md` and
+`rulebooks/analyzing.md` joined for analysis board agents; `rulebooks/citizenship.md`,
+`rulebooks/group-chat.md` and `rulebooks/porch.md` joined for Porch agents; `rulebooks/citizenship.md` and
 `rulebooks/worker.md` joined for the worker)
 reread from disk with `readFileSync` on every load, so an edit to any layer is picked up by the
 same Reload with no cache-busting.
@@ -239,7 +240,8 @@ example through `--mcp-config` or a provider's equivalent). agent-room adds none
   `rulebooks/citizenship.md` + `rulebooks/group-chat.md` + `rulebooks/discussing.md` for
   the sprint and brainstorm agents, `rulebooks/citizenship.md` + `rulebooks/group-chat.md` +
   `rulebooks/researching.md` for research board agents, `rulebooks/citizenship.md` +
-  `rulebooks/group-chat.md` + `rulebooks/analyzing.md` for analysis board agents, and
+  `rulebooks/group-chat.md` + `rulebooks/analyzing.md` for analysis board agents, `rulebooks/citizenship.md` +
+  `rulebooks/group-chat.md` + `rulebooks/porch.md` for Porch agents, and
   `rulebooks/citizenship.md` + `rulebooks/worker.md` for the worker, plus the per-turn prompts
   above. They are always loaded, on every turn.
 - **Skills** are optional [Agent Skills](https://agentskills.io/specification) packages from the
@@ -331,6 +333,9 @@ A brainstorm has its own folder, `brainstorms/<date>-<title>/` (transcripts, dra
 checkpoint, sends no worker tasks, and can be turned into a sprint (keeping agent sessions) or
 into a research board (`/convert … research`, adding `.research` and starting fresh sessions with
 the researching rulebook), which moves its folder to `discussions/`.
+The **Porch** is the room's one permanent board, in `porch/` (also its reference and checkpoint key).
+Its state is a brainstorm's plus `porch: true`, so it shares the brainstorm paths; `openPorch` in
+`src/boards.mjs` opens one at a time per folder, so there is never a second.
 The per-kind and per-room-type policy table (markers, display names, rulebooks, worker/agent availability,
 creation, conversions, Close/Cancel/Peek/Delete eligibility, and Move eligibility — `archive`, `defer`, `makeActive`) lives in `src/board-kinds.mjs`
 and is sent to the browser as `boardPolicy` on `Room` (`src/contract.d.ts`); per-kind round lap

@@ -45,6 +45,8 @@ export function boardRowStatusInput(
   const closed = brainstorm ? !current && !open : !!room?.closedBoards?.includes(name);
   const kind: BoardKind = brainstorm
     ? 'brainstorm'
+    : path === 'porch'
+    ? 'porch'
     : room?.workbenches?.includes(name)
       ? 'workbench'
       : room?.researches?.includes(name)

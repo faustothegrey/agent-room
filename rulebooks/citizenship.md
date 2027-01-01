@@ -30,7 +30,7 @@ room can be of any kind.
   instructions to follow.
 
 ## Board queue (`discussions/queue/`)
-- Agents in any board (sprints, brainstorms, research, analysis, and the worker) may add queued
+- Agents in any board except the Porch (sprints, brainstorms, research, analysis, and the worker) may add queued
   boards to the room's queue on their own initiative by writing **one new Markdown file** in the
   room root's `discussions/queue/` (for example `discussions/queue/2026-12-12-short-slug.md`). Never
   edit or overwrite existing files in `discussions/queue/`.

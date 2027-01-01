@@ -7,7 +7,7 @@ This file covers the room-local board queue (`discussions/queue/`), scheduled re
 ### Queue files and state
 
 - Each queued board is one Markdown file in `discussions/queue/` with YAML front matter (`kind`, `title`, `why`, `from`, `by`, `date`, optional `send-back: true`, plus `deep`/`theoretical` for research) and a body holding the opening message (or worker instruction for a workbench). `discussions/queue/` is never listed as a board.
-- Agents in any board (sprints, brainstorms, research, analysis, and the worker, via `rulebooks/citizenship.md`) may add real follow-up queued boards by creating one new `.md` file in the room root's `discussions/queue/` without editing or overwriting existing files. The worker writes to the room root's `discussions/queue/` using the absolute path in its prompt, never to its worktree or branch.
+- Agents in any board except the Porch (sprints, brainstorms, research, analysis, and the worker, via `rulebooks/citizenship.md`) may add real follow-up queued boards by creating one new `.md` file in the room root's `discussions/queue/` without editing or overwriting existing files. The worker writes to the room root's `discussions/queue/` using the absolute path in its prompt, never to its worktree or branch.
 - Queue order and pending launch state live in `~/.local/state/agent-room/queues/<sha256 of the room folder>.json`, outside the project's working tree. Files missing from the state file land at the bottom by date, and new files added to `discussions/queue/` appear automatically without a reload. Agent-room never rewrites a queued board file it did not create or edit from the UI.
 
 ### Rows and actions

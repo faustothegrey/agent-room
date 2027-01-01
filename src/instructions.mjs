@@ -10,12 +10,14 @@ export const RULEBOOKS = {
   discussing: 'discussing.md',
   researching: 'researching.md',
   analyzing: 'analyzing.md',
+  porch: 'porch.md',
   worker: 'worker.md',
 };
 export const RULEBOOK_LAYERS = {
   discussing: ['citizenship', 'group-chat', 'discussing'],
   researching: ['citizenship', 'group-chat', 'researching'],
   analyzing: ['citizenship', 'group-chat', 'analyzing'],
+  porch: ['citizenship', 'group-chat', 'porch'],
   worker: ['citizenship', 'worker'],
 };
 export const rulebookPath = (name) => new URL(`../rulebooks/${RULEBOOKS[name]}`, import.meta.url);
@@ -25,10 +27,11 @@ export const fill = (template, values) => template.replace(/\{([\w-]+)\}/g, (mat
 
 // ── Discussion / brainstorming / research / analysis agents ────────────────────────────────
 
-// `research`: false, 'analysis', or the research board's kind ({ deep, theoretical }; true or {} is Feasibility).
+// `research`: false, 'analysis', 'porch', or the research board's kind ({ deep, theoretical }; true or {} is Feasibility).
 export function intro(agent, agents, research = false) {
   const base = { name: agent.name, participants: agents.map((a) => a.name).join(', '), order: agents.map((a) => a.name).join(', then ') };
   if (research === 'analysis') return fill(ANALYSIS_INTRO, base);
+  if (research === 'porch') return fill(PORCH_INTRO, base);
   const kind = research === true ? {} : research || {};
   return fill(research ? RESEARCH_INTRO : INTRO, { ...base,
     kind: researchKindLabel(kind), effort: kind.deep ? 'Deep' : 'Feasibility', output: kind.theoretical ? 'Theoretical' : 'Feasibility' });
@@ -50,6 +53,11 @@ export const ANALYSIS_INTRO = `You are {name}, one of several AI agents in a gro
 Participants: the User, {participants}.
 After each User message, agents take turns in this order: {order}, until all of them pass in a row.
 You are an analyzing agent started by agent-room: your rulebooks are rulebooks/citizenship.md, rulebooks/group-chat.md and rulebooks/analyzing.md, in your system instructions.
+When you have nothing to add, reply exactly PASS.`;
+export const PORCH_INTRO = `You are {name}, one of several AI agents in a group conversation with a human user.
+Participants: the User, {participants}.
+After each User message, agents take turns in this order: {order}, until all of them pass in a row.
+You are on the room's Porch, started by agent-room: your rulebooks are rulebooks/citizenship.md, rulebooks/group-chat.md and rulebooks/porch.md, in your system instructions.
 When you have nothing to add, reply exactly PASS.`;
 
 export function summaryFormat(brainstorm) {
@@ -108,6 +116,8 @@ export const RESTORED = `agent-room restored this {what} from its checkpoint of 
 export const BRIEFING = `This is a new sprint. Its folder is {dir}: create, read and write this sprint's documents (notes, drawings) there. The room's root, {root}, holds the work itself.`;
 export const RESEARCH_BRIEFING = `This is a new research board. Its folder is {dir}: create, read and write this board's documents (quest.md, learnings.md, drawings) there. The room's root, {root}, holds the work itself.`;
 export const ANALYSIS_BRIEFING = `This is a new analysis board. Its folder is {dir}: create, read and write this board's documents there. The room's root, {root}, holds the source documents and the shared knowledge base in knowledge/.`;
+export const PORCH_BRIEFING = `This is the Porch, this room's one board for free conversation and growing ideas. Its folder is {dir}: write only map.md there, and drawings in drawings/. You may read the project in the room's root, {root}. Before replying, read {dir}/map.md.`;
+export const PORCH_CONTINUED = `This session continues the Porch from earlier ones. Their transcripts are in {dir}/transcripts/: open one only when a topic returns.`;
 
 // The closing statement: a one-off agent with the worker's provider and model (room.mjs).
 export function closingTask({ dir, workerReports = '' }) {
@@ -249,6 +259,17 @@ export const instructionSets = [
       { id: 'rulebook: analyzing', intent: 'Analysis board rules: agents do the analysis themselves, writing in the board folder and knowledge/ (verified source facts only, with source, date, ambiguity and status), no worker.', when: 'every turn (system instructions, layer 3)', ref: 'analyzing' },
       { id: 'intro', intent: 'Names the agent and the participants, gives the turn order, points at the analysis rulebooks, and states the PASS rule.', when: 'first turn only', content: ANALYSIS_INTRO },
       { id: 'briefing', intent: 'Whether it is a new or continued analysis board, its folder, and where to write (board folder and knowledge/); a continued session also gets the closing statement and any latest summary.', when: 'once, with the first prompt (after the folder exists)', content: ANALYSIS_BRIEFING },
+    ],
+  },
+  {
+    type: 'Porch agents',
+    pieces: [
+      { id: 'rulebook: citizenship', intent: 'Shared rules for every agent on the platform: purpose, usage line, never answering for the User, stating how you know a claim, and seeing files / the internet.', when: 'every turn (system instructions, layer 1)', ref: 'citizenship' },
+      { id: 'rulebook: group-chat', intent: 'Rules for agents in a room conversation: turns, PASS, @name, open disagreement, and pointable tables, diagrams and charts.', when: 'every turn (system instructions, layer 2)', ref: 'group-chat' },
+      { id: 'rulebook: porch', intent: 'Porch rules: new ideas and good conversation rather than plans, when to read and edit map.md, and how to raise old thoughts.', when: 'every turn (system instructions, layer 3)', ref: 'porch' },
+      { id: 'intro', intent: 'Names the agent and the participants, gives the turn order, points at the Porch rulebooks, and states the PASS rule.', when: 'first turn only', content: PORCH_INTRO },
+      { id: 'briefing', intent: 'The Porch\'s folder, what may be written there, and to read map.md first.', when: 'once, with the first prompt (after the folder exists)', content: PORCH_BRIEFING },
+      { id: 'briefing-continued', intent: 'Points fresh sessions at the earlier transcripts.', when: 'added to the briefing when the Porch has earlier sessions but no usable checkpoint', content: PORCH_CONTINUED },
     ],
   },
   {

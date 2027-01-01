@@ -41,7 +41,7 @@ import {
 } from '../src/board-kinds.mjs';
 
 test('board-kinds table defines marker, rulebook, worker, agents, summary, schedule and replication for every kind', () => {
-  assert.deepEqual([...BOARD_KINDS], ['sprint', 'brainstorm', 'workbench', 'research', 'analysis']);
+  assert.deepEqual([...BOARD_KINDS], ['sprint', 'brainstorm', 'workbench', 'research', 'analysis', 'porch']);
   assert.deepEqual([...ROOM_TYPES], ['app', 'data-analysis']);
 
   assert.equal(markerForKind('sprint'), null);
@@ -50,6 +50,9 @@ test('board-kinds table defines marker, rulebook, worker, agents, summary, sched
   assert.equal(markerForKind('research'), RESEARCH_MARKER);
   assert.equal(markerForKind('analysis'), ANALYSIS_MARKER);
 
+  assert.equal(markerForKind('porch'), null);
+
+  assert.equal(rulebookForKind('porch'), 'porch');
   assert.equal(rulebookForKind('sprint'), 'discussing');
   assert.equal(rulebookForKind('brainstorm'), 'discussing');
   assert.equal(rulebookForKind('workbench'), 'discussing');
@@ -58,7 +61,7 @@ test('board-kinds table defines marker, rulebook, worker, agents, summary, sched
   assert.equal(rulebookForKind('analysis'), 'analyzing');
 
   assert.deepEqual(BOARD_KINDS.filter(hasWorker), ['sprint', 'workbench']);
-  assert.deepEqual(BOARD_KINDS.filter(hasAgents), ['sprint', 'brainstorm', 'research', 'analysis']);
+  assert.deepEqual(BOARD_KINDS.filter(hasAgents), ['sprint', 'brainstorm', 'research', 'analysis', 'porch']);
   assert.deepEqual(BOARD_KINDS.filter(hasWorkerTab), ['sprint', 'brainstorm', 'workbench']);
   assert.deepEqual(BOARD_KINDS.filter(allowsAutoSummary), ['sprint']);
   assert.deepEqual(BOARD_KINDS.filter(allowsAutoDev), ['sprint']);
@@ -70,7 +73,7 @@ test('board-kinds table defines marker, rulebook, worker, agents, summary, sched
 test('a round is auto-summarized only on an auto-summary kind, after a reply or an auto dev decision, with no failed turn or early stop', () => {
   const round = { kind: 'sprint', spoke: true, deciding: false, turnFailed: false, stoppedEarly: false };
   assert.equal(shouldAutoSummarizeRound(round), true, 'a sprint round with a reply');
-  for (const kind of ['brainstorm', 'workbench', 'research', 'analysis']) {
+  for (const kind of ['brainstorm', 'workbench', 'research', 'analysis', 'porch']) {
     assert.equal(shouldAutoSummarizeRound({ ...round, kind }), false, `${kind} never auto-summarizes`);
     assert.equal(shouldAutoSummarizeRound({ ...round, kind, deciding: true }), false, `${kind} not even when deciding`);
   }
@@ -84,7 +87,7 @@ test('a round is auto-summarized only on an auto-summary kind, after a reply or 
 
 test('round-ended attention is shown only for an open agent-bearing board whose opening still matches and no round is ongoing', () => {
   const base = { kind: 'sprint', boardOpen: true, openingMatches: true, ongoing: false };
-  for (const kind of ['sprint', 'brainstorm', 'research', 'analysis']) {
+  for (const kind of ['sprint', 'brainstorm', 'research', 'analysis', 'porch']) {
     assert.equal(shouldShowRoundAttention({ ...base, kind }), true, `${kind} shows round-ended attention`);
   }
   assert.equal(shouldShowRoundAttention({ ...base, kind: 'workbench' }), false, 'workbench has no agents');
@@ -116,6 +119,8 @@ test('room-type table gates default kind, creation and conversions for app and d
     assert.deepEqual(allowedConversions('sprint', rt), []);
     assert.deepEqual(allowedConversions('workbench', rt), []);
     assert.deepEqual(allowedConversions('analysis', rt), []);
+    assert.deepEqual(allowedConversions('porch', rt), []);
+    assert.equal(canCreateKind('porch', rt), false);
   }
   assert.equal(canConvert('brainstorm', 'analysis', 'app'), false);
   assert.equal(canConvert('brainstorm', 'analysis', 'data-analysis'), true);
@@ -126,6 +131,7 @@ test('room-type table gates default kind, creation and conversions for app and d
 test('boardKindFromState resolves flags with deterministic priority', () => {
   assert.equal(boardKindFromState({}), 'sprint');
   assert.equal(boardKindFromState({ brainstorm: true }), 'brainstorm');
+  assert.equal(boardKindFromState({ brainstorm: true, porch: true }), 'porch');
   assert.equal(boardKindFromState({ workbench: true }), 'workbench');
   assert.equal(boardKindFromState({ research: true }), 'research');
   assert.equal(boardKindFromState({ analysis: true }), 'analysis');
@@ -175,6 +181,22 @@ test('Close, Cancel, Peek and Delete eligibility reflect board-kind rules and ap
   assert.deepEqual(closeRowEligibility({ kind: 'brainstorm', closed: false, archived: false, current: true, open: false }), { shown: true, disabled: false });
   assert.deepEqual(closeRowEligibility({ kind: 'sprint', closed: true, archived: false, current: false, open: false }), { shown: false, disabled: false });
   assert.deepEqual(closeRowEligibility({ kind: 'sprint', closed: false, archived: false, current: true, open: false }), { shown: true, disabled: false });
+});
+
+test('the Porch is permanent: no state offers Close, Cancel, Peek, Delete, Archive, Defer or a conversion', () => {
+  for (const roomType of ROOM_TYPES) for (const active of [false, true]) for (const openCount of [1, 2]) {
+    const { current } = boardPolicyFor({ kind: 'porch', roomType, active, multi: true, openCount });
+    assert.deepEqual([current.canClose, current.canCancel, current.canSummarize, current.hasWorker, current.conversions], [false, false, false, false, []]);
+  }
+  for (const closed of [false, true]) for (const open of [false, true]) for (const archived of [false, true]) {
+    const row = { kind: 'porch', closed, open, archived, current: false };
+    assert.equal(canPeekChatRow(row), false);
+    assert.equal(closeRowEligibility(row).shown, false);
+    assert.equal(deleteRowEligibility(row).shown, false);
+    assert.deepEqual(canMoveBoard({ ...row, to: 'archive' }), { allowed: false, code: 'permanent' });
+    const move = moveRowEligibility({ ...row, section: archived ? 'archive' : null });
+    assert.deepEqual([move.archive.shown, move.defer.shown, move.makeActive.shown], [false, false, false]);
+  }
 });
 
 test('boardPolicyFor builds serialized browser policy with server-computed per-row decisions', () => {
@@ -280,6 +302,8 @@ test('kind display names and possessives are defined in BOARD_KIND_TABLE and exp
   assert.equal(kindPossessive('research'), 'research board’s');
   assert.equal(kindLabel('analysis'), 'analysis board');
   assert.equal(kindPossessive('analysis'), 'analysis board’s');
+  assert.equal(kindLabel('porch'), 'Porch');
+  assert.equal(kindPossessive('porch'), 'Porch’s');
 
   const policy = boardPolicyFor({ kind: 'sprint', roomType: 'app', active: true, multi: true, openCount: 1 });
   for (const k of BOARD_KINDS) {

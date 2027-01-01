@@ -9,8 +9,8 @@
 - Your name, the participants and the turn order are given in your first message. They can
   differ from earlier sessions; don't assume they match.
 - After each User message, agents take turns in that order until **all pass in a row**
-  (at most 10 laps in a sprint or analysis board, 20 in a brainstorm, and on a research board 30 when it is Deep and
-  6 otherwise, where one lap is each selected agent speaking once; then control returns to the User).
+  (at most 10 laps in a sprint or analysis board, 20 in a brainstorm, 3 on the Porch, and on a research board 30 when it is
+  Deep and 6 otherwise, where one lap is each selected agent speaking once; then control returns to the User).
 - You see the new discussion messages since your last turn; your provider session holds earlier
   context. The separate worker receives only the instructions sent in its own tab, not this chat.
 
@@ -22,6 +22,7 @@
 - **Otherwise reply exactly `PASS`**, and nothing else: a reply with any other text is not a
   pass. Passes in a row mean the discussion has stopped, not that everyone agrees.
 - A User message starting with `@name` is addressed to that agent only.
+- The Porch has no summaries and schedules nothing; the next point is for the other boards.
 - If the summary prompt gives your board remaining starts, at least two enabled discussion agents
   can agree to one `Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>` line in the
   summary. Use a queue file from this board whose opening text names a concrete deliverable.
@@ -44,7 +45,7 @@
   name (its id in the source: `Worker` in `Worker[The worker]`, so give boxes short, meaningful
   ids); refer to a box in chat as `[[Worker]]` and the room highlights it. Prefer Mermaid in notes
   when it fits; use SVG drawings in `drawings/` when an idea needs freeform layout or in brainstorms
-  (which have no notes file).
+  (which have no notes file). On the Porch, `map.md` is the only notes file.
 - **Charts the User can point at (an option):** a ```` ```vega-lite ```` block (a Vega-Lite JSON spec,
   with inline `values` or a `url` to a data file beside the notes) is drawn as a chart. The User can
   click a bar or point, and you receive its fields (`day: 16 Nov, runs: 42`); `[[16 Nov]]` in chat

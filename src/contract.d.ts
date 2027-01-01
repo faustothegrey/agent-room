@@ -81,7 +81,7 @@ export interface StopWorkerRequest { mode: 'after' | 'now' }
 export interface Member { provider: AgentSettings['provider']; name: string; model: string; modelLabel: string; enabled: boolean }
 export interface CliSession { name: string; provider: string; id: string | null }
 export interface CliSessions { agents: CliSession[]; worker: CliSession | null }
-export type BoardKind = 'sprint' | 'brainstorm' | 'workbench' | 'research' | 'analysis';
+export type BoardKind = 'sprint' | 'brainstorm' | 'workbench' | 'research' | 'analysis' | 'porch';
 export type RoomType = 'app' | 'data-analysis';
 export interface BoardKindPolicy {
   hasWorker: boolean;
@@ -347,7 +347,7 @@ export type ScreenEvent = ResetEvent
   | { type: 'replica'; replica: Replica | null }
   | { type: 'note'; text: string; error?: boolean }
   | { type: 'busy'; on: boolean }
-  | { type: 'doc'; file: string | null }
+  | { type: 'doc'; file: string | null; background?: boolean } // background: don't bring the document pane forward
   | { type: 'moved'; from: string; to: string | null }
   | { type: 'goto'; url: string }
   | { type: 'reloaded'; page: string; webVersion: string | null }

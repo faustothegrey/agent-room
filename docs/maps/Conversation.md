@@ -28,6 +28,6 @@ flowchart LR
 
 ## What remains hard to draw
 
-- Per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 6/30 research) live in `src/room.mjs` rather than `src/board-kinds.mjs`.
+- Per-kind round lap limits (10 sprint/analysis, 20 brainstorm, 3 Porch, 6/30 research) live in `src/room.mjs` rather than `src/board-kinds.mjs`.
 
 Use the links below to navigate: [Top map](README.md) · [Boards](Boards.md) · [Worker](Worker.md) · Details in [docs/architecture.md](../architecture.md).

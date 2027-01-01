@@ -37,6 +37,8 @@ export function removeFromBoardOrder(folder: string, from: string): void {
 
 export function boardCreationTooltip(kind: BoardKind, room: Room): string {
   switch (kind) {
+    case 'porch':
+      return 'The room’s one place to talk freely and grow ideas. It is always here.';
     case 'sprint':
       return room.multi
         ? 'Open a new sprint beside this one, which stays open (click it in Boards to show it again).'
@@ -105,6 +107,7 @@ export interface BoardListProps {
   orderSync: number;
   boardTitle: (name: string, path: string, brainstorm: boolean) => string;
   renderMergeControls: (name: string) => ReactNode;
+  onOpenPorch: () => void;
   onOpenBoard: (target: BoardTarget) => void;
   onOpenBoardWorker: (target: BoardTarget, replyId?: string | null) => void;
   onBackToCurrent: () => void;
@@ -140,6 +143,7 @@ export function BoardList({
   orderSync,
   boardTitle,
   renderMergeControls,
+  onOpenPorch,
   onOpenBoard,
   onOpenBoardWorker,
   onBackToCurrent,
@@ -293,7 +297,7 @@ export function BoardList({
     </div>;
   };
 
-  const unstarted = (room?.open ?? []).filter((entry) => !entry.current && !entry.active);
+  const unstarted = (room?.open ?? []).filter((entry) => !entry.current && !entry.active && entry.kind !== 'porch'); // the Porch has its own row
   const unstartedOf = (section: 'sprints' | 'analysis' | 'research' | 'brainstorms') => unstarted.filter((entry) =>
     section === 'research' ? !!entry.research : section === 'analysis' ? !!entry.analysis : section === 'brainstorms' ? !!entry.brainstorm : !entry.research && !entry.analysis && !entry.brainstorm);
   const openUnstarted = (section: 'sprints' | 'analysis' | 'research' | 'brainstorms') => unstartedOf(section).map((entry) => {
@@ -320,7 +324,21 @@ export function BoardList({
   const researchHint = room?.research && !room.active && canAddBoards ? 'Your first message names this research board and saves it here.' : !boards.research.length && !unstartedOf('research').length ? 'No research boards yet: use the 🔬 icon in the header to start one.' : '';
   const brainstormsHint = room?.brainstorm && !room.active && canAddBoards ? 'Your first message names this brainstorm and saves it here.' : !orderedBrainstorms.length && !unstartedOf('brainstorms').length ? 'No brainstorms yet: use the 💡 icon in the header to start one.' : '';
 
+  // The Porch's row: always there, even before its first use; it has no actions.
+  const porchRow = () => {
+    const current = policy?.current.kind === 'porch';
+    const elsewhere = room?.open?.find((entry) => entry.kind === 'porch' && !entry.current);
+    const status = boardRowStatus(boardRowStatusInput(room, workerInfo, { name: 'porch', path: 'porch', brainstorm: false }));
+    const content = <>🪑 Porch</>;
+    return <div className={'board-row row discussion-row porch-row' + (current ? ' in-use' : '')}><div className="discussion-block">
+      {elsewhere ? <a className="entry porch" title={boardCreationTooltip('porch', room!)} href={elsewhere.url}>{content}</a>
+        : <button type="button" className="entry porch" title={boardCreationTooltip('porch', room!)} aria-current={current ? 'true' : undefined} disabled={!canRowAct} onClick={onOpenPorch}>{content}</button>}
+      <div className="local-label">{status.state === 'ongoing' ? status.text : 'talk freely, grow ideas'}</div>
+    </div></div>;
+  };
+
   return <div id="list-pane"><div id="board-list">
+    {policy?.kinds.porch && porchRow()}
     {(canCreate('sprint') || activeSprints.length + unstartedOf('sprints').length > 0 || (workerInfo?.pending?.some((item) => !activeSprints.includes(item.lane ?? '')) ?? false)) && <details className="list-section" open={openSections.has('sprints')} onToggle={(e) => onToggleSection('sprints', e.currentTarget.open)}><summary><span className="boards-header"><span>Sprints ({activeSprints.length + unstartedOf('sprints').length})</span>{room && canAddBoards && (canCreate('sprint') || canCreate('workbench')) && <span className="boards-new">{canCreate('sprint') && !!(room.active || policy?.current.kind !== 'sprint') && <button type="button" title={boardCreationTooltip('sprint', room)} aria-label="New sprint" className={armedCreation['/new'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onCreateBoard('/new'); }}>+🏃</button>}{canCreate('workbench') && <button type="button" title={boardCreationTooltip('workbench', room)} aria-label="New workbench" className={armedCreation['/workbench'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onCreateBoard('/workbench'); }}>+🔧</button>}</span>}</span>{(armedCreation['/new'] || armedCreation['/workbench']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('sprints')}{workerInfo?.pending?.filter((item) => !activeSprints.includes(item.lane ?? '')).map((item) => <div className="worker-pending" key={item.branch}>⚠ {item.branch}: {[item.ahead && `${item.ahead} ${item.ahead === 1 ? 'commit' : 'commits'} not merged into main`, item.dirty && 'uncommitted changes'].filter(Boolean).join(' · ')}</div>)}{activeSprints.map((name) => boardRow(name, 'discussions/' + name, false, false, canOrder ? { kind: 'sprints', names: activeSprints } : undefined))}{sprintsHint && <span className="hint">{sprintsHint}</span>}</details>}
     {(canCreate('analysis') || boards.analysis.length + unstartedOf('analysis').length > 0) && <details className="list-section" open={openSections.has('analysis')} onToggle={(e) => onToggleSection('analysis', e.currentTarget.open)}><summary><span className="boards-header"><span>Analysis ({boards.analysis.length + unstartedOf('analysis').length})</span>{room && canAddBoards && canCreate('analysis') && <span className="boards-new"><button type="button" title={boardCreationTooltip('analysis', room)} aria-label="New analysis" className={armedCreation['/analysis'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onCreateBoard('/analysis'); }}>+📊</button></span>}</span>{(armedCreation['/analysis']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('analysis')}{boards.analysis.map((name) => boardRow(name, 'discussions/' + name, false))}{analysisHint && <span className="hint">{analysisHint}</span>}</details>}
     <details className="list-section" open={openSections.has('research')} onToggle={(e) => onToggleSection('research', e.currentTarget.open)}><summary><span className="boards-header"><span>Research ({boards.research.length + unstartedOf('research').length})</span>{room && canAddBoards && canCreate('research') && <span className="boards-new"><button type="button" title={boardCreationTooltip('research', room)} aria-label="New research" className={armedCreation['/research'] ? 'armed' : undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onCreateBoard('/research'); }}>+🔬</button></span>}</span>{(armedCreation['/research']) && <span className="boards-creation-warning">Click again: this session ends and the chat clears</span>}</summary>{openUnstarted('research')}{boards.research.map((name) => boardRow(name, 'discussions/' + name, false))}{researchHint && <span className="hint">{researchHint}</span>}</details>

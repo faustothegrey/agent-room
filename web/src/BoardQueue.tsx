@@ -7,6 +7,7 @@ const KIND_ICON: Record<BoardKind, string> = {
   analysis: '📊',
   research: '🔬',
   brainstorm: '💡',
+  porch: '🪑',
 };
 
 const KIND_NAME: Record<BoardKind, string> = {
@@ -15,6 +16,7 @@ const KIND_NAME: Record<BoardKind, string> = {
   analysis: 'Analysis board',
   research: 'Research board',
   brainstorm: 'Brainstorm',
+  porch: 'Porch',
 };
 
 function formatSource(from: string): string {
