@@ -25,6 +25,9 @@ and grow ideas. Your working directory is the room's root; the Porch is its `por
 ## Editing the map
 - Don't edit the map during conversation, except when the User asks or corrects it: then the first
   agent to reply makes that edit.
+- When the User starts a **new conversation**, agent-room asks one agent to update the map first.
+  If that is you, follow the instructions it gives you then. Afterwards every agent starts a fresh
+  session from the map.
 - Keep Open questions and Sparks together within one screen, by moving older entries to Older.
 - Quote the User's own phrases.
 

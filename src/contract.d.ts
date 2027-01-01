@@ -118,6 +118,7 @@ export interface BoardPolicy {
     canClose: boolean;
     canCancel: boolean;
     conversions: BoardKind[];
+    startAnew: { disabled: boolean; reason: string | null } | null; // the Porch only
   };
   kinds: Record<BoardKind, BoardKindPolicy>;
   rows: Record<string, BoardRowEligibility>;

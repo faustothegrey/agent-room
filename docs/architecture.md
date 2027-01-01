@@ -335,7 +335,10 @@ into a research board (`/convert … research`, adding `.research` and starting 
 the researching rulebook), which moves its folder to `discussions/`.
 The **Porch** is the room's one permanent board, in `porch/` (also its reference and checkpoint key).
 Its state is a brainstorm's plus `porch: true`, so it shares the brainstorm paths; `openPorch` in
-`src/boards.mjs` opens one at a time per folder, so there is never a second.
+`src/boards.mjs` opens one at a time per folder, so there is never a second. New conversation
+(`/fresh porch`) keeps map and chat in step through that one checkpoint file: during the map update it
+also holds the map's earlier text (`mapBefore`), put back if the update fails or is cut off, and
+replacing it with a `fresh` checkpoint is what makes the new conversation exist.
 The per-kind and per-room-type policy table (markers, display names, rulebooks, worker/agent availability,
 creation, conversions, Close/Cancel/Peek/Delete eligibility, and Move eligibility — `archive`, `defer`, `makeActive`) lives in `src/board-kinds.mjs`
 and is sent to the browser as `boardPolicy` on `Room` (`src/contract.d.ts`); per-kind round lap

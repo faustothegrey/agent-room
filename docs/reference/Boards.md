@@ -76,10 +76,21 @@ Your first message asks Claude for a short title (using no tools or saved sessio
 Every room, of either type, has exactly one **Porch** (🪑): a permanent board for free conversation and growing ideas. Its row is always first in **Boards**. Click it, or use `/porch`, to open the Porch or switch to it if it is already open.
 
 - **Files:** it lives in `porch/` in the room root, created at the first message (which does not name the board): `map.md`, `transcripts/`, `drawings/`, and `files/`. Opening the Porch without writing anything leaves no files.
-- **Map:** `porch/map.md` starts with the headings **Open questions**, **Sparks**, **Older**, and **Not an interest**, and an existing one is never overwritten. It shows in the **Document** tab beside the chat, unless you choose another document. Agents edit it only when you ask or correct it.
+- **Map:** `porch/map.md` starts with the headings **Open questions**, **Sparks**, **Older**, and **Not an interest**, and an existing one is never overwritten. It shows in the **Document** tab beside the chat, unless you choose another document. Agents edit it when you ask or correct it, and when you start a new conversation.
 - **Conversation:** it uses the room's discussion agents, turns, and `PASS` rules, with at most 3 laps per message and its own rulebook, `rulebooks/porch.md`. It has no worker, auto dev, summaries, or follow-up scheduling, and is not replicated.
-- **Permanent:** it can't be closed, archived, deferred, deleted, converted, or started fresh. Those actions are not shown, and the matching commands are refused.
-- **Continuing:** its chat and agent sessions survive switching boards, Quit room, and Restart, through its checkpoint (key `porch`). If that checkpoint can't be used, the next message starts fresh agent sessions, pointed at `map.md` and `transcripts/`. There is no way yet to start a new conversation on purpose, so its context keeps growing.
+- **Permanent:** it can't be closed, archived, deferred, deleted, or converted. Those actions are not shown, and the matching commands are refused.
+- **Continuing:** its chat and agent sessions survive switching boards, Quit room, and Restart, through its checkpoint (key `porch`). If that checkpoint can't be used, the next message starts fresh agent sessions, pointed at `map.md` and `transcripts/`.
+
+#### New conversation
+
+**New conversation** in **Actions ▾** (two clicks), or `/fresh porch`, ends the Porch's current conversation and starts another from its map. It is available when the Porch is idle and you have written at least one message in the current conversation; otherwise the button is disabled and the command refused, with the reason.
+
+1. The first enabled agent, in its current session, updates `porch/map.md` from the conversation: one line per entry, quoting you, with the date and a link to the transcript. Adding nothing is fine. Its short account shows in the chat.
+2. The chat clears and every agent gets a new session. The new chat starts with one line holding that account and the path of the old transcript, which stays readable. The next message opens a new transcript, and agents are briefed from the map. The same agents take part, and any you switched off stay off.
+
+- **If the update fails** (the agent fails or is stopped, the map ends up missing or without one of its four headings, or the checkpoint can't be saved), the map goes back as it was, the conversation and its sessions continue, and the chat says what happened. What the update had written is kept in the transcript.
+- **Restart** during the update brings back the old conversation and map. Restart after it keeps the new conversation, even before you write in it.
+- **Messages sent during the update** wait, then go in order to the new conversation, or to the current one if the update fails.
 
 ### Brainstorms, workbenches and conversions
 

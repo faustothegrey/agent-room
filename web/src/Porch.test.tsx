@@ -55,8 +55,21 @@ for (const roomType of ['app', 'data-analysis']) {
     await waitFor(() => expect([...document.querySelectorAll('iframe')].some((f) => f.getAttribute('src')?.includes('porch/map.md'))).toBe(true));
     expect(document.title).toContain('Porch · map.md');
 
+    // New conversation takes a second click, then the chat starts over with a link to the old one.
+    const user = userEvent.setup();
+    expect(screen.getByPlaceholderText(/Message to the agents/).getAttribute('placeholder')).not.toContain('/summary');
+    await user.click(screen.getByRole('button', { name: 'New conversation' }));
+    expect(sent).not.toContain('/fresh porch');
+    await user.click(screen.getByRole('button', { name: /^Click again: the map is updated/ }));
+    await waitFor(() => expect(screen.queryByText('hello there')).toBeNull());
+    expect(sent.at(-1)).toBe('/fresh porch');
+    await waitFor(() => expect(screen.getByLabelText('Conversation').querySelector('a.mention')?.getAttribute('data-file')).toMatch(/^porch\/transcripts\/session-/));
+    const again = screen.getByRole('button', { name: 'New conversation', hidden: true }) as HTMLButtonElement;
+    expect([again.disabled, again.title]).toEqual([true, expect.stringContaining('have not written')]);
+
     // From another board the row is a link to the open Porch, and the Porch is listed nowhere else.
     await act(() => say('/brainstorm'));
+    expect(screen.queryByRole('button', { name: 'New conversation', hidden: true })).toBeNull();
     const link = within(list).getByRole('link', { name: '🪑 Porch' });
     expect(link.getAttribute('href')).toMatch(/^\/r\/.*\/__room$/);
     expect(within(list).getAllByText(/Porch/).length).toBe(1);

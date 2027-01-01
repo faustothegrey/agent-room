@@ -362,6 +362,11 @@ function wire(ctx) {
       autoDevInput(ctx, 'you sent a message');
       if (!staged) chooseResearchKind(ctx, researchKind);
     }
+    // Refused as it arrives, not queued: by its turn the conversation would be another one.
+    if (ctx.state.porch && /^\/fresh\s+porch\/?$/.test(line.trim())) {
+      const refusal = newConversationRefusal(ctx, { arriving: true });
+      if (refusal) return refusal;
+    }
     // Quit room closes every discussion open in this folder.
     if (line.trim() === '/quit') for (const c of siblings(ctx)) if (c !== ctx) c.say?.('/quit');
     return ctx.say(line, confirmed, staged && { ...staged, researchKind }, fromQueue);
@@ -470,7 +475,7 @@ function header(ctx) {
     return { path: b.path, kind: b.kind, archived: b.archived, section: b.section, current: isCurrent, open: isOpen, closed: isClosed };
   });
   const assemble = ctx.docs?.roomView ?? ((r) => r);
-  return assemble({ folder: ctx.cwd, primary: isPrimaryRoom(ctx), roomType, previewCommand: readPreviewCommand(ctx.cwd), boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, boards: rows }),
+  return assemble({ folder: ctx.cwd, primary: isPrimaryRoom(ctx), roomType, previewCommand: readPreviewCommand(ctx.cwd), boardPolicy: boardKinds.boardPolicyFor({ kind, roomType, active: !!active, multi: isMulti, openCount: open.length, newConversationRefusal: newConversationRefusal(ctx), boards: rows }),
     ownCheckout: real(ctx.cwd) === real(dirname(dirname(fileURLToPath(import.meta.url)))), agents: ctx.room.agents.map((a) => a.name), worker: ctx.worker.name,
     workerModel: workerSpec ? modelLabel(workerSpec.provider, workerSpec.model) : null, // for the Worker tab's title
     cliSessions: sessionView(ctx),
@@ -2070,7 +2075,7 @@ const boards = boardsModule.createBoards({
   catchUpWithBranch: (c, name, opts) => catchUpWithBranch(c, name, opts),
 });
 export const { WORKBENCH_MARKER, isWorkbenchDir, RESEARCH_MARKER, isResearchDir, ANALYSIS_MARKER, isAnalysisDir, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, createBoardFolder, createSessionFile, cancelClose, opensBeside, runsAtOnce, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns } = boards;
-const { SECTIONS, DATED, BRAINSTORMS, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, openPorch, porchRefusal, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, deliverQueuedReturn, runBoardReturnRound, waitingForParent } = boards;
+const { SECTIONS, DATED, BRAINSTORMS, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchName, workbenchNames, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, analysisNames, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, openPorch, porchRefusal, newConversationRefusal, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, closeNamedBoard, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, deliverQueuedReturn, runBoardReturnRound, waitingForParent } = boards;
 
 // Workshop callbacks refer to the current room code; lane operations are resolved when called.
 const workshop = workshopModule.createWorkshop({

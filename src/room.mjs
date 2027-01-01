@@ -153,6 +153,8 @@ export function createRoom(agents, state = { transcript: [], seen: new Map() }, 
     transcript,
     agents,
     promptFor,
+    // One turn of `agent` outside a round, with a `task` (the Porch's map update). Resolves to its entry.
+    turn: takeTurn,
     // Rejects on an unknown @name, before anything is recorded or sent. `speaker`: who the round's
     // first message is from (auto dev's "Worker report", or "Scheduler", sent to every agent), the User by default.
     // `beforeLap`: optional async hook called with the 0-based lap number before each lap after the first;

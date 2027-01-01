@@ -1913,7 +1913,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const canClose = !!(canAct && policy?.current.canClose);
   const canCancel = !!(canAct && policy?.current.canCancel);
   const currentConversions = canAct ? (policy?.current.conversions ?? []) : [];
-  const hasBoardActions = canSummary || (!!room?.active && currentConversions.length > 0) || canClose;
+  const startAnew = canAct ? policy?.current.startAnew ?? null : null;
+  const messageHint = `Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, ${onPorch ? '' : '/summary, '}/usage, /reload, /quit, /shutdown`;
+  const hasBoardActions = canSummary || !!startAnew || (!!room?.active && currentConversions.length > 0) || canClose;
   const creationActions = canAct ? BOARD_CREATION_ACTIONS.filter(([kind]) => canCreate(kind)) : [];
   const hasCreationActions = creationActions.length > 0;
   const showTalkTab = peek ? !!policy?.kinds[peek.kind]?.hasAgents : !!policy?.current.hasAgents;
@@ -2346,6 +2348,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
+        {startAnew && <button type="button" disabled={startAnew.disabled} title={startAnew.reason ?? 'One agent updates the map from this conversation; then the chat clears and every agent starts fresh from the map. This conversation stays in its transcript.'} onClick={() => runAction('new-conversation', '/fresh porch', true)}>{armedActions['new-conversation'] && !startAnew.disabled ? 'Click again: the map is updated, then this chat clears' : 'New conversation'}</button>}
         {room?.active && currentConversions.map((target) => target === 'analysis'
           ? <button key={target} type="button" title={room.research ? 'Keep the folder and start fresh analysis sessions; linked recurring tasks are turned off.' : 'Move it to discussions/ with a .analysis marker: the same agents start fresh sessions with the analyzing rulebook, briefed from its transcripts and latest summary.'} onClick={() => runAction('convert-analysis', '/convert ' + room.active + ' analysis', true)}>{armedActions['convert-analysis'] ? room.research ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/ as an analysis board' : 'Turn into an analysis board'}</button>
           : target === 'research'
@@ -2469,7 +2472,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       {!remote && <div className="composer-row">
         <AttachButton compact setFiles={setFiles} sending={sending} disabled={ended || !!peek || !room || !!room.workbench} />
         <textarea ref={boxRef} className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
-          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage && onPorch ? 'Write your first message…' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
+          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage && onPorch ? 'Write your first message…' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : messageHint}
           onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
         <VoiceInputButton compact id="talk-voice" disabled={ended} boardKey={voiceBoardKey} onInsert={(spoken) => insertIntoBox(boxRef.current, setText, spoken)} />
         <button type="button" className="send-btn" id="send" disabled={discSendDisabled} onClick={() => void send()}>Send</button>
@@ -2477,7 +2480,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </> : <>
       {!remote && <div className="composer-input">
         <textarea ref={boxRef} className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
-          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage && onPorch ? 'Write your first message…' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
+          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage && onPorch ? 'Write your first message…' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : messageHint}
           onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
         <VoiceInputButton id="talk-voice" disabled={ended} boardKey={voiceBoardKey} onInsert={(spoken) => insertIntoBox(boxRef.current, setText, spoken)} />
       </div>}

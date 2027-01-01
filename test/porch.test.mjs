@@ -1,10 +1,10 @@
 import { test } from './helpers/test.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { handleLine, load, reloaded, restartArgs, roomId, route, readBoardStarts } from '../src/ui.mjs';
 import { createRoom, maxLaps } from '../src/room.mjs';
 import { rulebookPath } from '../src/instructions.mjs';
@@ -225,7 +225,6 @@ test('porch: commands that would close, move, convert, delete or summarize it ar
     await refused(ctx, '/move porch archive', /archived/);
     await refused(ctx, '/move porch deferred', /deferred/);
     await refused(ctx, '/delete porch', /deleted/);
-    await refused(ctx, '/fresh porch', /fresh/);
     await refused(ctx, '/peek porch', /\/porch/);
     for (const to of ['', ' research', ' analysis']) await refused(ctx, `/convert porch${to}`, /another board/);
   }
@@ -290,4 +289,211 @@ test('porch: porch/ is a board folder in the document list and served even where
   const res = await fetch(`http://127.0.0.1:${server.address().port}/r/${first.id}/porch/map.md`);
   assert.equal(res.status, 200);
   assert.match(await res.text(), /Open questions/);
+});
+
+// ── New conversation (/fresh porch) ──
+// A Porch with one conversation; `update(file, prompt)` is the turn that updates the map, by the
+// agent asked to. `sent` holds every prompt as [agent, prompt].
+async function talkedPorch(t, update = () => 'PASS', { cwd = roomFolder(t) } = {}) {
+  const r = await rig(cwd);
+  await handleLine('/porch', r.first);
+  const porch = r.first, file = join(cwd, 'porch/map.md'), sent = [];
+  for (const a of porch.room.agents) a.turn = async (p) => {
+    sent.push([a.name, p]);
+    porch.sessions.get(a.name).started = true;
+    return /starting a new conversation on the Porch/.test(p) ? update(file, p) : 'PASS';
+  };
+  await handleLine('the sea again', porch);
+  return { ...r, cwd, porch, file, sent, ids: () => porch.room.agents.map((a) => porch.sessions.get(a.name).id) };
+}
+const edited = (file) => { writeFileSync(file, MAP.replace('## Sparks\n', '## Sparks\n- "the sea again" (2027-01-01)\n')); return 'Added the sea to Sparks.'; };
+const texts = (ctx) => ctx.state.transcript.map((m) => m.text);
+const transcripts = (cwd) => readdirSync(join(cwd, 'porch/transcripts')).sort();
+// Its checkpoint's folder, for a write that fails (as a full disk would) while an update runs.
+const lockCheckpoints = (t, cwd) => {
+  const dir = dirname(checkpointFile(cwd, 'porch'));
+  chmodSync(dir, 0o500);
+  t.after(() => chmodSync(dir, 0o700));
+  return () => chmodSync(dir, 0o700);
+};
+async function stillTheSame(r, was) {
+  assert.deepEqual(r.ids(), was.ids);
+  assert.equal(readFileSync(r.file, 'utf8'), was.map);
+  assert.equal(r.porch.logPath, was.logPath);
+  assert.equal(r.porch.busy, false);
+  assert.equal(texts(r.porch)[0], 'the sea again');
+  assert.match(texts(r.porch).at(-1), /^The new conversation didn't start: /);
+}
+const snapshot = (r) => ({ ids: r.ids(), map: readFileSync(r.file, 'utf8'), logPath: r.porch.logPath });
+
+test('porch: New conversation updates the map in the current session, then clears the chat and starts every agent fresh from it, with a link to the old transcript', async (t) => {
+  const r = await talkedPorch(t, edited);
+  const { porch, cwd, sent } = r, before = r.ids(), old = transcripts(cwd)[0];
+  assert.deepEqual(porch.screen.room.boardPolicy.current.startAnew, { disabled: false, reason: null });
+  porch.events.length = sent.length = 0;
+  await handleLine('/fresh porch', porch);
+
+  assert.equal(sent.length, 1);
+  assert.match(sent[0][1], new RegExp(`update \\S*/porch/map\\.md[\\s\\S]*\\(\\d{4}-\\d\\d-\\d\\d\\)[\\s\\S]*\\[transcript\\]\\(transcripts/${old}\\)`));
+  assert.ok(porch.events.some((e) => e.type === 'thinking' && e.name === 'A (updating the map)'));
+  const events = porch.events.map((e) => (e.type === 'message' ? e.message.speaker : e.type));
+  assert.ok(events.indexOf('A') > 0 && events.indexOf('A') < events.indexOf('reset'), 'the account shows before the chat clears');
+
+  assert.deepEqual(texts(porch), [`New conversation. A updated the map first: Added the sea to Sparks.\n\nThe previous conversation is in porch/transcripts/${old}.`]);
+  assert.deepEqual(porch.events.findLast((e) => e.type === 'reset').messages.map((m) => m.speaker), ['agent-room'], 'open pages start over with that line');
+  assert.match(readFileSync(r.file, 'utf8'), /"the sea again"/);
+  assert.ok(r.ids().every((id, i) => id !== before[i]));
+  assert.deepEqual([porch.screen.room.active, porch.screen.room.board, porch.screen.doc], ['porch', 'Porch', 'porch/map.md']);
+  assert.match(readFileSync(join(cwd, 'porch/transcripts', old), 'utf8'), /\*\*A\*\* — map update[\s\S]*Added the sea/);
+  assert.deepEqual(transcripts(cwd), [old], 'no new transcript until the next message');
+
+  await handleLine('good morning', porch);
+  const files = transcripts(cwd).filter((f) => f !== old);
+  assert.equal(files.length, 1);
+  const text = readFileSync(join(cwd, 'porch/transcripts', files[0]), 'utf8');
+  assert.ok(text.includes(old) && text.includes('good morning'));
+  assert.match(sent.at(-1)[1], /read \S*\/porch\/map\.md[\s\S]*continues the Porch[\s\S]*The previous conversation is in/);
+  assert.doesNotMatch(sent.at(-1)[1], /the sea again/);
+});
+
+const failures = {
+  'the agent changes the map, then fails': [(file) => { edited(file); throw new Error('out of quota'); }, /A failed: out of quota/],
+  'the agent is stopped': [() => { throw new Error('claude was stopped'); }, /A failed: claude was stopped/],
+  'the map is missing afterwards': [(file) => { rmSync(file); return 'Tidied up.'; }, /missing after the update/],
+  'the map loses a heading': [(file) => { writeFileSync(file, MAP.replace('## Older\n', '')); return 'Tidied up.'; }, /had lost "Older"/],
+};
+for (const [what, [update, why]] of Object.entries(failures)) {
+  test(`porch: New conversation changes nothing when ${what}`, async (t) => {
+    const r = await talkedPorch(t, update);
+    writeFileSync(r.file, MAP + '- the User\'s own line\n');
+    const was = snapshot(r);
+    await handleLine('/fresh porch', r.porch);
+    await stillTheSame(r, was);
+    assert.match(texts(r.porch).at(-1), why);
+    // The conversation goes on, also after Restart, which finds no update to undo.
+    await handleLine('still here', r.porch);
+    writeFileSync(r.file, MAP + '- edited later\n');
+    const next = await rig(r.cwd);
+    await handleLine('/porch', next.first);
+    assert.deepEqual(texts(next.first), texts(r.porch));
+    assert.match(readFileSync(r.file, 'utf8'), /edited later/);
+  });
+}
+
+test('porch: New conversation changes nothing when its checkpoint cannot be written, before or after the update', async (t) => {
+  let unlock, during = false;
+  const r = await talkedPorch(t, (file) => { if (during) unlock = lockCheckpoints(t, r.cwd); return edited(file); });
+  const was = snapshot(r);
+  unlock = lockCheckpoints(t, r.cwd);
+  const turns = r.sent.length;
+  await handleLine('/fresh porch', r.porch);
+  assert.equal(r.sent.length, turns, 'no agent was asked');
+  await stillTheSame(r, was);
+  unlock();
+  during = true;
+  await handleLine('/fresh porch', r.porch);
+  assert.equal(r.sent.length, turns + 1);
+  await stillTheSame(r, was);
+  assert.match(texts(r.porch).at(-1), /EACCES/);
+  assert.match(readFileSync(r.porch.logPath, 'utf8'), /not kept[\s\S]*"the sea again" \(2027/, 'what the update wrote is in the transcript');
+  unlock();
+  const next = await rig(r.cwd); // what was on disk all along
+  await handleLine('/porch', next.first);
+  assert.equal(texts(next.first)[0], 'the sea again');
+  assert.equal(readFileSync(r.file, 'utf8'), was.map);
+});
+
+test('porch: a Restart during the map update brings back the old conversation and map', async (t) => {
+  let reached;
+  const updating = new Promise((ok) => { reached = ok; });
+  const r = await talkedPorch(t, (file) => { edited(file); reached(); return new Promise(() => {}); }); // killed there
+  const was = snapshot(r);
+  handleLine('/fresh porch', r.porch);
+  await updating;
+  const next = await rig(r.cwd);
+  await next.hub.addRoom(r.cwd, { context: 'd1', reopen: 'porch' });
+  const [back] = next.porches();
+  assert.equal(readFileSync(r.file, 'utf8'), was.map);
+  assert.deepEqual(back.room.agents.map((a) => back.sessions.get(a.name).id), was.ids);
+  assert.equal(texts(back)[0], 'the sea again');
+  assert.match(texts(back).at(-1), /stopped during the map update[\s\S]*back as it was/);
+  // Undone once: a later edit survives the next Restart.
+  writeFileSync(r.file, MAP + '- later\n');
+  const again = await rig(r.cwd);
+  await handleLine('/porch', again.first);
+  assert.match(readFileSync(r.file, 'utf8'), /later/);
+  assert.equal(texts(again.first).length, texts(back).length);
+});
+
+test('porch: a Restart after New conversation, before the next message, keeps the new one, its agents and who is switched off', async (t) => {
+  const r = await talkedPorch(t, edited);
+  const { setAgentEnabled } = r.porch.screen;
+  setAgentEnabled('A', false, true);
+  await handleLine('/fresh porch', r.porch);
+  assert.equal(r.sent.at(-1)[0], 'B', 'an enabled agent updates the map');
+  assert.deepEqual(r.porch.state.disabledAgents, ['A']);
+  const args = restartArgs(r.contexts(), {}, 5566);
+  assert.equal(args.at(-1), 'porch');
+  for (const off of [['A'], ['B']]) {
+    if (off[0] === 'B') { setAgentEnabled('A', true, true); setAgentEnabled('B', false, true); } // saved though nothing was said yet
+    const next = await rig(r.cwd);
+    await handleLine('/resume porch', next.first);
+    assert.deepEqual(texts(next.first), texts(r.porch));
+    assert.deepEqual(next.first.state.disabledAgents, off);
+    assert.match(readFileSync(r.file, 'utf8'), /"the sea again"/);
+    assert.equal(transcripts(r.cwd).length, 1);
+    assert.equal(next.first.screen.room.boardPolicy.current.startAnew.disabled, true);
+  }
+});
+
+test('porch: messages sent during the map update wait, and go in order to the new conversation, or to this one if it fails', async (t) => {
+  for (const ok of [true, false]) {
+    const lines = ['/fresh porch'];
+    const r = await talkedPorch(t, (file) => { lines.push('first', 'second'); if (!ok) throw new Error('no'); return edited(file); });
+    while (lines.length) await handleLine(lines.shift(), r.porch); // the room's input loop (cli.mjs runRoom)
+    const users = r.porch.state.transcript.filter((m) => m.speaker === 'User').map((m) => m.text);
+    assert.deepEqual(users, ok ? ['first', 'second'] : ['the sea again', 'first', 'second']);
+    assert.equal(transcripts(r.cwd).length, ok ? 2 : 1);
+  }
+});
+
+test('porch: New conversation is refused with its reason when there is nothing to end, while the Porch is busy, or with messages waiting', async (t) => {
+  const cwd = roomFolder(t);
+  const { first, hub } = await rig(cwd);
+  script(first);
+  await handleLine('a sprint', first);
+  await handleLine('/fresh porch', first);
+  assert.match(notes(first).at(-1), /✗ The Porch has no conversation to end yet/);
+  const { ctx: porch } = await hub.addRoom(cwd, { context: 'p' });
+  const said = [];
+  porch.say = (line) => { said.push(line); };
+  await handleLine('/porch', porch);
+  const why = () => porch.screen.room.boardPolicy.current.startAnew;
+  assert.equal(why().disabled, true);
+  assert.match(porch.screen.say('/fresh porch'), /have not written/);
+  await handleLine('/fresh porch', porch);
+  assert.match(notes(porch).at(-1), /✗ .*have not written/);
+  assert.ok(!existsSync(join(cwd, 'porch')));
+
+  let during;
+  for (const a of porch.room.agents) a.turn = async () => {
+    during ??= [porch.screen.say('/fresh porch'), why()];
+    await handleLine('/fresh porch', first); // from another board too
+    return 'PASS';
+  };
+  await handleLine('hello', porch);
+  assert.match(during[0], /busy/);
+  assert.deepEqual([during[1].disabled, /busy/.test(during[1].reason)], [true, true]);
+  assert.match(notes(first).at(-1), /✗ .*busy/);
+  assert.equal(why().disabled, false);
+  porch.input = { pending: 1 };
+  assert.match(porch.screen.say('/fresh porch'), /busy/);
+  porch.input = { pending: 0 };
+  assert.deepEqual(said, []);
+
+  // Idle again: accepted, and from another board it runs on the Porch, which is then shown.
+  assert.equal(porch.screen.say('/fresh porch'), undefined);
+  await handleLine('/fresh porch', first);
+  assert.deepEqual(said, ['/fresh porch', '/fresh porch']);
+  assert.equal(lastGoto(first), pageOf(porch));
 });

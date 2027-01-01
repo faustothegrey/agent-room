@@ -706,15 +706,19 @@ const logSize = (ctx) => { try { return statSync(ctx.logPath).size; } catch { re
 // without them, couldn't be resumed).
 const saveable = (ctx) => !!ctx.board && !!ctx.logPath && !!ctx.agentSpecs && !!ctx.workerSpec;
 // At the end of a round, and of /summary: the discussion part, copied, then saved.
-function captureRound(ctx) {
-  if (!saveable(ctx)) { showHeader(ctx); return; }
+function captureRound(ctx, { rethrow = false } = {}) {
+  if (!saveable(ctx)) {
+    if (ctx.porchFresh && !ctx.logPath) savePorchFresh(ctx);
+    showHeader(ctx);
+    return;
+  }
   ctx.logBytes = logSize(ctx);
   const agents = new Set(ctx.room.agents.map((a) => a.name));
   ctx.lastRound = JSON.parse(JSON.stringify({
     sessions: [...ctx.sessions].filter(([key]) => agents.has(key)),
     state: { ...ctx.state, seen: [...ctx.state.seen] }, totals: ctx.totals ?? {}, doc: ctx.screen.doc ?? null,
   }));
-  saveCheckpoint(ctx);
+  saveCheckpoint(ctx, { rethrow });
   showHeader(ctx);
 }
 // The latest round's copy and the worker's current session and briefing. Nothing before the first
@@ -729,7 +733,7 @@ function saveCheckpoint(ctx, { rethrow = false } = {}) {
   const base = { version: 1, root: realpathSync(ctx.cwd), at: new Date().toISOString(), discussion: d, agentSpecs: ctx.agentSpecs };
   const rest = { state: r.state, logPath: ctx.logPath, totals: r.totals, doc: r.doc, logBytes: ctx.logBytes };
   try {
-    writeCheckpoint(ctx, keyOf(ctx), ctx.state.brainstorm ? { ...base, brainstorm: true, ...(ctx.state.porch && { porch: true }), sessions: r.sessions, ...rest } : {
+    writeCheckpoint(ctx, keyOf(ctx), ctx.state.brainstorm ? { ...base, brainstorm: true, ...(ctx.state.porch && { porch: true, mapBefore: ctx.mapBefore }), sessions: r.sessions, ...rest } : {
       ...base, ...(ctx.state.workbench && { workbench: true }), ...(ctx.state.research && { research: true }), ...(ctx.state.analysis && { analysis: true }), workerSpec: ctx.workerSpec,
       sessions: [...r.sessions, [worker, ctx.sessions.get(worker) ?? {}]], ...rest,
       worker: boardsWorkshop.workerLog(ctx, { origin: originLabel(ctx) }),
@@ -1207,13 +1211,15 @@ async function openPorch(ctx) {
     opened();
   }
 }
-// Makes the Porch the board in use: from its checkpoint, or, with no usable one, for fresh agent
-// sessions at the next message, which are pointed at its map and transcripts (see briefing).
+// Makes the Porch the board in use: from its checkpoint (a conversation, or the new one New
+// conversation left), or, with no usable one, for fresh agent sessions at the next message, which
+// are pointed at its map and transcripts (see briefing). An interrupted map update is undone.
 async function enterPorch(ctx) {
   const dir = join(ctx.cwd, PORCH), transcripts = join(dir, 'transcripts');
   const saved = readCheckpoint(ctx, PORCH);
+  const fresh = saved?.fresh && saved.version === 1 && saved.root === realpathSync(ctx.cwd) && saved.porch && typeof saved.opening === 'string' ? saved : null;
   let unusable = null;
-  if (saved) {
+  if (saved && !fresh) {
     try { await continueFrom(ctx, saved, PORCH, true); }
     catch (err) { unusable = err.message; }
     if (!unusable) {
@@ -1221,26 +1227,181 @@ async function enterPorch(ctx) {
         showPorchMap(ctx);
         toScreen(ctx, { type: 'doc', file: ctx.screen.doc ?? null, background: true });
       }
+      undoInterruptedUpdate(ctx, saved);
       return;
     }
   }
   await leaveSession(ctx, 'opening the Porch');
-  Object.assign(ctx.state, { brainstorm: true, porch: true, brainstormId: randomBytes(12).toString('hex') });
-  await defaultsForNew(ctx, { reloadAgents: true });
+  Object.assign(ctx.state, PORCH_STATE());
+  try { await defaultsForNew(ctx, { reloadAgents: true, agents: fresh?.agentSpecs }); }
+  catch (err) {
+    if (!fresh) throw err;
+    note(ctx, `✗ The Porch's agents couldn't be loaded, so it uses the room's: ${err.message}`, true);
+    await defaultsForNew(ctx, { reloadAgents: true });
+  }
   ctx.pendingLog = '';
+  if (fresh) {
+    beginPorchConversation(ctx, fresh);
+    return note(ctx, 'Opened the Porch: your next message starts its new conversation, from its map.');
+  }
   showPorchMap(ctx);
   const continued = existsSync(transcripts) && readdirSync(transcripts).some((name) => name.endsWith('.md'));
   switchTo(ctx, continued ? { name: PORCH, dir, title: 'Porch', continued } : null);
   if (unusable) note(ctx, `✗ The Porch's saved sessions can't continue: ${unusable}`, true);
   note(ctx, continued ? 'Opened the Porch: your next message starts fresh agent sessions there, from its map and transcripts.'
     : `Opened the Porch: your first message starts it, in ${PORCH}/.`);
+  if (saved) undoInterruptedUpdate(ctx, saved);
 }
+const PORCH_STATE = () => ({ brainstorm: true, porch: true, brainstormId: randomBytes(12).toString('hex') });
+
+// ── New conversation on the Porch (/fresh porch) ──
+// One agent updates the map in its current session; then every agent starts a fresh one. A single
+// checkpoint file keeps map and chat in step: during the update it is the conversation's own, with
+// the map's earlier text (mapBefore); replacing it with a fresh one is the moment the new
+// conversation exists. Anything that fails before that puts the map back and changes nothing else.
+
+// Why one can't start now, or null. `arriving`: the command was just sent, so lines still queued count.
+function newConversationRefusal(ctx, { arriving = false } = {}) {
+  if (!ctx.state.porch) return null;
+  if (ctx.busy || (arriving && (ctx.input?.pending ?? 0) > 0)) return 'The Porch is busy: start a new conversation when it is your turn.';
+  if (!ctx.state.transcript.some((m) => m.speaker === 'User')) return 'This is already a new conversation: you have not written in it yet.';
+  return null;
+}
+async function newPorchConversation(ctx) {
+  const findPorch = () => siblings(ctx).find((c) => !c.stopped && c.state?.porch);
+  let porch = findPorch();
+  if (porch !== ctx) { // from another board: it runs there
+    if (!porch) {
+      const kept = readCheckpoint(ctx, PORCH)?.state?.transcript;
+      if (!Array.isArray(kept) || !kept.some((m) => m.speaker === 'User')) return note(ctx, '✗ The Porch has no conversation to end yet.', true);
+      await openPorch(ctx);
+      porch = findPorch();
+    }
+    if (porch && porch !== ctx) {
+      const refusal = newConversationRefusal(porch, { arriving: true });
+      if (refusal) return note(ctx, `✗ ${refusal}`, true);
+      porch.say?.(`/fresh ${PORCH}`);
+      return goto(ctx, porch);
+    }
+  }
+  const refusal = newConversationRefusal(ctx);
+  if (refusal) return note(ctx, `✗ ${refusal}`, true);
+
+  const disabledAgents = ctx.state.disabledAgents ?? [];
+  const agent = ctx.room.agents.find((a) => !disabledAgents.includes(a.name));
+  const file = join(ctx.cwd, PORCH, PORCH_MAP);
+  let fresh, failure = null;
+  ctx.busy = true;
+  try {
+    preparePorch(ctx);
+    log(ctx, `_(new conversation: ${agent.name} updates the map first)_\n\n`);
+    ctx.mapBefore = readFileSync(file, 'utf8');
+    captureRound(ctx, { rethrow: true });
+    note(ctx, `New conversation: ${agent.name} is updating the map first. Messages you send meanwhile wait.`);
+    const account = await porchMapTurn(ctx, agent);
+    const missing = missingMapHeadings(file);
+    if (missing) throw new Error(missing);
+    const transcript = relative(ctx.cwd, ctx.logPath).split(sep).join('/');
+    fresh = { version: 1, root: realpathSync(ctx.cwd), at: new Date().toISOString(), discussion: { name: PORCH, title: 'Porch' },
+      brainstorm: true, porch: true, fresh: true, summary: null, agentSpecs: ctx.agentSpecs, disabledAgents,
+      opening: `New conversation. ${agent.name} updated the map first: ${account}\n\nThe previous conversation is in ${transcript}.` };
+    writeCheckpoint(ctx, PORCH, fresh);
+  } catch (err) { failure = err.message; }
+  finally { ctx.busy = false; }
+
+  const before = ctx.mapBefore;
+  delete ctx.mapBefore;
+  if (failure) {
+    porchSays(ctx, `The new conversation didn't start: ${failure}\n\n${before === undefined ? '' : `${putMapBack(ctx, before)} `}This conversation continues.`);
+    return captureRound(ctx);
+  }
+  ctx.lastRound = null; // or ending the session would save the old conversation over the new checkpoint
+  endSession(ctx, 'new conversation');
+  Object.assign(ctx.state, PORCH_STATE());
+  beginPorchConversation(ctx, fresh);
+  note(ctx, 'New conversation: your next message starts it, from the map.');
+}
+// The update itself: resolves to the agent's short account; throws if its turn fails.
+async function porchMapTurn(ctx, agent) {
+  const instr = ctx.instructions ?? defaultInstructions;
+  const label = `${agent.name} (updating the map)`, t0 = Date.now();
+  const task = instr.fill(instr.PORCH_MAP_TASK, { map: join(ctx.cwd, PORCH, PORCH_MAP), date: day(new Date()), transcript: `transcripts/${basename(ctx.logPath)}` });
+  startThinking(ctx, label);
+  setScreenThinking(ctx, label);
+  let m;
+  try { m = await ctx.room.turn(agent, task); }
+  finally { stopThinking(ctx); setScreenThinking(ctx, null); }
+  if (m.usage) ctx.totals[m.speaker] = ctx.usage.addUsage(ctx.totals[m.speaker], m.usage);
+  const tokens = m.usage ? ` · ${ctx.usage.formatUsage(m.usage)}` : '';
+  log(ctx, `**${m.speaker}** — map update${m.error ? ', failed' : ''} (${Math.round((Date.now() - t0) / 1000)}s${tokens})\n\n${m.text}\n\n`);
+  toScreen(ctx, { type: 'message', message: ctx.docs.messageView(m) });
+  if (m.error) throw new Error(`${agent.name} failed: ${m.text}`);
+  return m.pass ? 'it changed nothing.' : m.text.trim();
+}
+function missingMapHeadings(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) { return err.code === 'ENOENT' ? 'the map was missing after the update.' : `the map can't be read after the update: ${err.message}.`; }
+  const missing = [...PORCH_MAP_TEMPLATE.matchAll(/^## (.+)$/gm)].map(([, name]) => name).filter((name) => !new RegExp(`^## +${name}\\s*$`, 'm').test(text));
+  return missing.length ? `the updated map had lost ${missing.map((name) => `"${name}"`).join(', ')}.` : null;
+}
+// Restores the map's earlier text, and says so. What the update left goes to the transcript, in
+// case it held someone's own edit; so does the earlier text if it can't be restored.
+function putMapBack(ctx, before) {
+  const file = join(ctx.cwd, PORCH, PORCH_MAP);
+  const keep = (what, text) => log(ctx, `_(${what})_\n\n${text.replace(/^/gm, '    ')}\n\n`);
+  let left = null;
+  try { left = readFileSync(file, 'utf8'); } catch {}
+  if (left === before) return 'The map is as it was.';
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, before);
+  } catch (err) {
+    keep('the map before the update', before);
+    return `The map couldn't be put back as it was (${err.message}): its earlier text is in this conversation's transcript.`;
+  }
+  if (left !== null) keep('the map as the unfinished update left it, not kept', left);
+  return 'The map is back as it was.';
+}
+// Restart (or a crash) cut an update off: its checkpoint still holds the map's earlier text.
+function undoInterruptedUpdate(ctx, saved) {
+  if (typeof saved.mapBefore !== 'string') return;
+  porchSays(ctx, `The new conversation didn't start: the room stopped during the map update.\n\n${putMapBack(ctx, saved.mapBefore)}`);
+  if (ctx.logPath) return captureRound(ctx);
+  try { writeCheckpoint(ctx, PORCH, { ...saved, mapBefore: undefined }); }
+  catch (err) { note(ctx, `✗ Couldn't save the Porch's checkpoint: ${err.message}`, true); }
+}
+// A line from agent-room in the chat and transcript, which the agents see too.
+function porchSays(ctx, text) {
+  const m = { speaker: 'agent-room', text };
+  ctx.state.transcript.push(m);
+  log(ctx, `**${m.speaker}**\n\n${text}\n\n`);
+  out(ctx, text);
+  toScreen(ctx, { type: 'message', message: ctx.docs.messageView(m) });
+}
+// The new conversation, in a context whose agents have fresh sessions: its chat starts with one
+// line, and its transcript at the next message. Until then its checkpoint is `fresh`.
+function beginPorchConversation(ctx, fresh) {
+  ctx.porchFresh = fresh;
+  const disabled = (fresh.disabledAgents ?? []).filter((name) => ctx.room.agents.some((a) => a.name === name));
+  if (disabled.length && disabled.length < ctx.room.agents.length) ctx.state.disabledAgents = disabled;
+  ctx.screen.transcript = ctx.state.transcript;
+  porchSays(ctx, fresh.opening);
+  showPorchMap(ctx);
+  switchTo(ctx, { name: PORCH, dir: join(ctx.cwd, PORCH), title: 'Porch', continued: true });
+}
+// An agent switched on or off before the next message.
+function savePorchFresh(ctx) {
+  ctx.porchFresh = { ...ctx.porchFresh, disabledAgents: ctx.state.disabledAgents ?? [] };
+  try { writeCheckpoint(ctx, PORCH, ctx.porchFresh); }
+  catch (err) { note(ctx, `✗ Couldn't save the Porch's checkpoint: ${err.message}`, true); }
+}
+
 // The Porch is always there: commands that would end, move, change or summarize it are refused here,
 // before any of them runs. Returns the reason, or null when `line` is not such a command for it.
 const PORCH_REFUSALS = {
   close: 'can’t be closed', cancel: 'can’t be closed', delete: 'can’t be deleted',
   move: 'can’t be archived, deferred or moved', convert: 'can’t be turned into another board',
-  fresh: 'can’t be started fresh', peek: 'is never closed: open it with /porch',
+  peek: 'is never closed: open it with /porch',
   rollback: 'has no worker, so there is nothing to roll back', 'archive-rollback': 'can’t be archived',
   summary: 'has no summaries: its map does that job', autodev: 'has no auto dev',
 };
@@ -1259,6 +1420,7 @@ function porchRefusal(ctx, line) {
 async function startFresh(ctx, ref) {
   const parent = join(ctx.cwd, 'discussions');
   if (!ref) return note(ctx, '✗ Name the sprint to start afresh: /fresh <name> (its folder\'s name).', true);
+  if (ref.replace(/\/+$/, '') === PORCH) return newPorchConversation(ctx);
   if (ref.startsWith(`${BRAINSTORMS}/`)) return freshBrainstorm(ctx, ref);
   const d = boardRef(parent, ref);
   if (!d) return note(ctx, `✗ No sprint "${ref}" in ${parent} (sprints are folders named <date>-<title>).`, true);
@@ -1455,6 +1617,7 @@ function endSession(ctx, why, onReset = null) {
   state.briefing = null;
   state.brainstorm = false;
   delete state.porch;
+  delete ctx.porchFresh;
   state.workbench = false;
   state.research = false;
   state.analysis = false;
@@ -1489,10 +1652,10 @@ function switchTo(ctx, next) {
 // created until then. A running task keeps its target, log and session; the new discussion uses
 // this folder’s launch defaults.
 // A new terminal discussion or brainstorm starts with this folder’s launch defaults.
-async function defaultsForNew(ctx, { reloadAgents = false } = {}) {
+async function defaultsForNew(ctx, { reloadAgents = false, agents = null } = {}) {
   if (!ctx.agentSpecs || !ctx.workerSpec) return; // a room built directly with in-memory agents
   const launch = roomDefaults(ctx);
-  const workerSpec = launch.worker, agentSpecs = launch.agents;
+  const workerSpec = launch.worker, agentSpecs = agents ?? launch.agents;
   const worker = parseSpec(workerSpec, true);
   if (!reloadAgents && workerSpec === ctx.workerSpec && agentSpecs === ctx.agentSpecs) return;
   const sessions = new Map();
@@ -2273,5 +2436,5 @@ const { cancelClose, closeNamedBoard } = createBoardClose({
   },
 });
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, openPorch, porchRefusal, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, boardStartIdentity, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, openPorch, porchRefusal, newConversationRefusal, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelCreationRefusal, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, boardStartIdentity, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
 }

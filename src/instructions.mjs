@@ -118,6 +118,14 @@ export const RESEARCH_BRIEFING = `This is a new research board. Its folder is {d
 export const ANALYSIS_BRIEFING = `This is a new analysis board. Its folder is {dir}: create, read and write this board's documents there. The room's root, {root}, holds the source documents and the shared knowledge base in knowledge/.`;
 export const PORCH_BRIEFING = `This is the Porch, this room's one board for free conversation and growing ideas. Its folder is {dir}: write only map.md there, and drawings in drawings/. You may read the project in the room's root, {root}. Before replying, read {dir}/map.md.`;
 export const PORCH_CONTINUED = `This session continues the Porch from earlier ones. Their transcripts are in {dir}/transcripts/: open one only when a topic returns.`;
+// The one turn before a new conversation on the Porch (boards.mjs newPorchConversation).
+export const PORCH_MAP_TASK = `The User is starting a new conversation on the Porch. Before this one ends, don't answer the messages above: update {map} from this conversation.
+- Add only questions the User keeps returning to and ideas the User reacted to. Adding nothing is a fine result.
+- Write one line per entry, quoting the User's own phrase, with the date ({date}) and a link to this conversation: [transcript]({transcript}).
+- Keep Open questions and Sparks together to about 12 lines, by moving the least recently touched entries to Older. Never delete entries from Older or Not an interest.
+- Put a topic under Not an interest only if the User said so. Respect the User's own edits to the map.
+- Keep the map's four headings: Open questions, Sparks, Older, Not an interest.
+Change only map.md. Then reply with one or two sentences on what you changed.`;
 
 // The closing statement: a one-off agent with the worker's provider and model (room.mjs).
 export function closingTask({ dir, workerReports = '' }) {
@@ -269,7 +277,8 @@ export const instructionSets = [
       { id: 'rulebook: porch', intent: 'Porch rules: new ideas and good conversation rather than plans, when to read and edit map.md, and how to raise old thoughts.', when: 'every turn (system instructions, layer 3)', ref: 'porch' },
       { id: 'intro', intent: 'Names the agent and the participants, gives the turn order, points at the Porch rulebooks, and states the PASS rule.', when: 'first turn only', content: PORCH_INTRO },
       { id: 'briefing', intent: 'The Porch\'s folder, what may be written there, and to read map.md first.', when: 'once, with the first prompt (after the folder exists)', content: PORCH_BRIEFING },
-      { id: 'briefing-continued', intent: 'Points fresh sessions at the earlier transcripts.', when: 'added to the briefing when the Porch has earlier sessions but no usable checkpoint', content: PORCH_CONTINUED },
+      { id: 'briefing-continued', intent: 'Points fresh sessions at the earlier transcripts.', when: 'added to the briefing after New conversation, or when the Porch has earlier sessions but no usable checkpoint', content: PORCH_CONTINUED },
+      { id: 'map-update', intent: 'Asks one agent, in its current session, to update map.md from the conversation that is ending.', when: 'once, when the User starts a new conversation on the Porch', content: PORCH_MAP_TASK },
     ],
   },
   {

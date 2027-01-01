@@ -485,11 +485,12 @@ export function boardRowEligibility({ kind, roomType, archived, section, current
  *   active: boolean;
  *   multi: boolean;
  *   openCount: number;
+ *   newConversationRefusal?: string | null;
  *   boards?: { path: string; kind: BoardKind; archived: boolean; section?: 'archive' | 'deferred' | null; current: boolean; open: boolean; closed: boolean }[];
  * }} opts
  * @returns {BoardPolicy}
  */
-export function boardPolicyFor({ kind, roomType, active, multi, openCount, boards = [] }) {
+export function boardPolicyFor({ kind, roomType, active, multi, openCount, newConversationRefusal = null, boards = [] }) {
   const rt = normalizeRoomType(roomType);
   const spec = kindSpec(kind);
   /** @type {Record<BoardKind, BoardKindPolicy>} */
@@ -522,6 +523,7 @@ export function boardPolicyFor({ kind, roomType, active, multi, openCount, board
       canClose: canCloseCurrent({ kind, roomType: rt, active, multi, openCount }),
       canCancel: canCancelCurrent({ kind, roomType: rt, active, multi, openCount }),
       conversions: active ? allowedConversions(kind, rt) : [],
+      startAnew: kind === 'porch' ? { disabled: !!newConversationRefusal, reason: newConversationRefusal } : null,
     },
     kinds,
     rows,
