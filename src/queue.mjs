@@ -229,23 +229,29 @@ export function createQueue({
     return join(queueDir(room), id);
   }
 
+  // Snapshot file names before parsing: repairing an existing queue file is still an edit.
+  function queuedFileIds(room) {
+    const dir = queueDir(room);
+    try {
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && SAFE_QUEUED_BOARD_ID_RE.test(entry.name))
+        .map((entry) => entry.name);
+    } catch (err) {
+      // A missing directory is an empty queue. Other errors leave the snapshot unknown.
+      return err.code === 'ENOENT' ? [] : null;
+    }
+  }
+
   function readQueuedBoardFiles(room) {
     const dir = queueDir(room);
-    if (!existsSync(dir)) return new Map();
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return new Map();
-    }
     const queuedBoards = new Map();
-    for (const entry of entries) {
-      const check = checkQueuedBoardFile(dir, entry.name);
+    for (const id of queuedFileIds(room) ?? []) {
+      const check = checkQueuedBoardFile(dir, id);
       if (!check.eligible) continue;
       try {
         const raw = readFileSync(check.path, 'utf8');
-        const parsed = parseQueuedBoardMarkdown(raw, { id: entry.name, mtimeMs: check.stat.mtimeMs, boardKinds });
-        queuedBoards.set(entry.name, parsed);
+        const parsed = parseQueuedBoardMarkdown(raw, { id, mtimeMs: check.stat.mtimeMs, boardKinds });
+        queuedBoards.set(id, parsed);
       } catch {
         // Ignore transiently unreadable or removed files.
       }
@@ -423,6 +429,18 @@ export function createQueue({
     } catch {
       return null;
     }
+  }
+
+  function hasUnscheduledFollowUp(room, ids, fromMatches) {
+    const roomType = boards?.roomType ? boards.roomType(room) : 'app';
+    return ids.some((id) => {
+      const board = inspectQueuedBoard(room, id);
+      if (!board?.body || !boardKinds.canCreateKind(board.kind, roomType) || !fromMatches(board.from)) return false;
+      if (board.kind !== 'workbench' && board.body.startsWith('/')) return false;
+      if (board.starting || ['sending', 'accepted'].includes(board.pendingStatus)) return false;
+      return !board.schedule?.running
+        && !['scheduled', 'waiting', 'running', 'needs-reapproval', 'needs-review'].includes(board.schedule?.state);
+    });
   }
 
   function setPendingStatus(room, id, boardRef, kind, status, sendBack) {
@@ -634,6 +652,8 @@ export function createQueue({
     readState,
     writeState,
     listQueuedBoards,
+    queuedFileIds,
+    hasUnscheduledFollowUp,
     inspectQueuedBoard,
     getQueue,
     saveQueue,

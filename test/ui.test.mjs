@@ -191,6 +191,160 @@ test('/summary hands an agreed Schedule line to Schedule: it books when unchange
   assert.equal(readBoardStarts(ctx), 2);
 });
 
+async function followUpRoom(t, kind) {
+  const { rmSync } = await import('node:fs');
+  const ui = await import('../src/ui.mjs');
+  const ctx = await freshSession([], async () => ({ title: 'Follow-up source' }));
+  t.after(() => rmSync(ctx.cwd, { recursive: true, force: true }));
+  ctx.scheduleFile = `${ctx.cwd}/schedule.json`;
+  ctx.queueStateFile = `${ctx.cwd}/queue.json`;
+  ctx.agentSpecs = 'claude:A,claude:B';
+  ctx.testPrompt = async () => ({ outcome: 'ok' });
+  ctx.usage = { ...ctx.usage, fetchQuota: async () => freshQuota(), checkQuotaFloor: () => ({ ok: true }) };
+  if (kind === 'analysis') ui.writeRoomFile(ctx.cwd, 'data-analysis');
+  if (kind !== 'sprint') await handleLine(`/${kind}`, ctx);
+  return { ctx, ui };
+}
+
+async function writeRoundFollowUp(ctx, fields = {}) {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { serializeQueuedBoardMarkdown } = await import('../src/queue.mjs');
+  const dir = `${ctx.cwd}/discussions/queue`;
+  mkdirSync(dir, { recursive: true });
+  const from = `${ctx.state.brainstorm ? 'brainstorms' : 'discussions'}/${ctx.board.name}`;
+  writeFileSync(`${dir}/round-follow-up.md`, serializeQueuedBoardMarkdown({
+    kind: 'research', title: 'Round follow-up', from, body: 'Deliver a comparison table.', ...fields,
+  }));
+}
+
+function scriptFollowUpRound(ctx, { queue, book = false, lap = false, failed = false, speak = false } = {}) {
+  const summary = ctx.room.summary.bind(ctx.room);
+  const prompts = [];
+  let summaries = 0, turns = 0;
+  ctx.room.summary = async (options) => { summaries++; return summary(options); };
+  for (const agent of ctx.room.agents) agent.turn = async (prompt) => {
+    if (prompt.includes('asked for a summary of the discussion')) {
+      prompts.push(prompt);
+      return '**Agreed**\n- A comparison table is useful.'
+        + (book ? '\n\nSchedule: discussions/queue/round-follow-up.md at now' : '');
+    }
+    if (prompt.includes('asked for a summary. The latest')) return 'PASS';
+    if (++turns === 1) {
+      await queue?.();
+      if (failed) throw new Error('test round failure');
+      if (speak) return 'Here is an opening finding.';
+    }
+    return lap ? 'Continue the investigation.' : 'PASS';
+  };
+  return { count: () => summaries, prompts };
+}
+
+for (const kind of ['brainstorm', 'research', 'analysis']) {
+  test(`a new queue file triggers one summary after a User round on the ${kind} board`, async (t) => {
+    const { ctx, ui } = await followUpRoom(t, kind);
+    ui.saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+    const book = kind !== 'analysis';
+    const round = scriptFollowUpRound(ctx, {
+      queue: () => writeRoundFollowUp(ctx, { kind: kind === 'brainstorm' ? 'workbench' : 'research' }),
+      book, lap: kind === 'research',
+    });
+    const result = await handleLine('Investigate a new question.', ctx);
+    assert.equal(result.ending, kind === 'research' ? 'lap cap reached' : 'all passed');
+    assert.equal(round.count(), 1);
+    assert.match(round.prompts[0], /Remaining starts for this board: 3/);
+    assert.equal(ctx.state.transcript.at(-1).outcome, 'agreed');
+    assert.deepEqual(ui.getSchedule(ctx).queued.map(({ id }) => id), book ? ['round-follow-up.md'] : []);
+    assert.equal(ui.readBoardStarts(ctx), book ? 2 : 3);
+    await handleLine('Consider the same question again.', ctx);
+    assert.equal(round.count(), 1, 'a later round cannot use the same file to trigger a summary');
+  });
+}
+
+for (const scenario of ['no file', 'existing file', 'edited file', 'repaired file', 'other board', 'invalid kind',
+  'empty opening', 'command opening', 'scheduled', 'starting', 'switch off', 'switch turned off during the round', 'one enabled agent', 'failed turn']) {
+  test(`a research round skips the scheduling summary with ${scenario}`, async (t) => {
+    const { ctx, ui } = await followUpRoom(t, 'research');
+    await handleLine('Open the source board.', ctx);
+    const preexisting = ['existing file', 'edited file', 'repaired file'].includes(scenario);
+    if (preexisting) await writeRoundFollowUp(ctx, scenario === 'repaired file' ? { body: '' } : {});
+    if (scenario !== 'switch off') ui.saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+    if (scenario === 'one enabled agent') ctx.state.disabledAgents = ['B'];
+    const queue = async () => {
+      if (scenario === 'no file' || scenario === 'existing file') return;
+      const fields = {
+        'other board': { from: 'discussions/another-board' },
+        'invalid kind': { kind: 'unknown' },
+        'empty opening': { body: '' },
+        'command opening': { body: '/summary' },
+        'edited file': { body: 'Deliver an updated comparison.' },
+      }[scenario];
+      await writeRoundFollowUp(ctx, fields);
+      if (scenario === 'scheduled') {
+        const { id, title, kind, from, body } = ui.getQueue(ctx).queuedBoards[0];
+        ui.saveSchedule(ctx, { action: 'scheduleQueue', queueId: id, title, approved: { kind, from, body }, startAt: new Date().toISOString() });
+      }
+      if (scenario === 'switch turned off during the round') ui.saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: false });
+      if (scenario === 'starting') ctx.shop.queueStarting = new Set(['round-follow-up.md']);
+    };
+    const round = scriptFollowUpRound(ctx, { queue, failed: scenario === 'failed turn' });
+    const result = await handleLine('Check the next question.', ctx);
+    assert.equal(result.ending, scenario === 'failed turn' ? 'A failed' : 'all passed');
+    if (scenario === 'starting') assert.equal(ui.getQueue(ctx).queuedBoards[0].starting, true);
+    assert.equal(round.count(), 0);
+    assert.equal(ui.readBoardStarts(ctx), 3);
+    assert.equal(ui.getSchedule(ctx).queued.length, scenario === 'scheduled' ? 1 : 0);
+  });
+}
+
+for (const stop of [null, 'zero starts', 'quota stop']) {
+  test(`a scheduled research round ${stop ? 'skips its scheduling summary after ' + stop : 'runs its scheduling summary'}`, async (t) => {
+    const { ctx, ui } = await followUpRoom(t, 'research');
+    await handleLine('Open the source board.', ctx);
+    const { writeFileSync } = await import('node:fs');
+    ui.saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+    if (stop === 'zero starts') {
+      for (const remaining of [2, 1, 0]) assert.equal(ui.useBoardStart(ctx), remaining);
+    }
+    let quotaOK = true;
+    ctx.usage.checkQuotaFloor = () => quotaOK ? { ok: true } : { ok: false, reason: 'Quota below floor' };
+    const round = scriptFollowUpRound(ctx, {
+      queue: async () => { await writeRoundFollowUp(ctx); if (stop === 'quota stop') quotaOK = false; },
+      lap: stop === 'quota stop',
+      book: true,
+    });
+    const { tasks: [task] } = ui.saveSchedule(ctx, { action: 'add', kind: 'recurring', time: '10:00', prompt: 'Investigate again.' });
+    // The scheduler saves this link after a recurring task's first run.
+    const schedule = ui.readSchedule(ctx);
+    schedule.tasks[0].board = ctx.board.name;
+    writeFileSync(ctx.scheduleFile, JSON.stringify(schedule));
+    assert.equal((await ui.runScheduledTask(ctx, task.id)).status, stop === 'quota stop' ? 'stopped' : 'ran');
+    assert.equal(ctx.state.transcript.find(({ speaker }) => speaker === 'Scheduler').text, 'Investigate again.');
+    assert.equal(round.count(), stop ? 0 : 1);
+    assert.equal(ui.getSchedule(ctx).queued.length, stop ? 0 : 1);
+    assert.equal(ui.readBoardStarts(ctx), stop === 'zero starts' ? 0 : stop ? 3 : 2);
+  });
+}
+
+test('a sprint keeps its usual auto-summary when it adds a follow-up, and skips a round of only passes', async (t) => {
+  const { ctx, ui } = await followUpRoom(t, 'sprint');
+  ui.saveSchedule(ctx, { action: 'agentsMayStartBoards', enabled: true });
+  const quiet = scriptFollowUpRound(ctx, { queue: () => writeRoundFollowUp(ctx) });
+  await handleLine('Start with a quiet round.', ctx);
+  assert.equal(quiet.count(), 0);
+  const speaking = scriptFollowUpRound(ctx, {
+    queue: async () => {
+      const { renameSync } = await import('node:fs');
+      const dir = `${ctx.cwd}/discussions/queue`;
+      renameSync(`${dir}/round-follow-up.md`, `${dir}/earlier.md`);
+      await writeRoundFollowUp(ctx);
+    },
+    speak: true, book: true,
+  });
+  await handleLine('Discuss the follow-up now.', ctx);
+  assert.equal(speaking.count(), 1);
+  assert.equal(ui.getSchedule(ctx).queued.length, 1);
+});
+
 // ── Discussions ──
 const tmp = async (prefix) => {
   const { mkdtempSync } = await import('node:fs');
@@ -2674,7 +2828,7 @@ async function multiRoom({ worker } = {}) {
 }
 
 async function delegatedOpening(t, kind, {
-  delegated = true, sendBack = true, manual = false, round = 'passed', summary = 'agreed', hold = null, worker, prepareParent, beforeOpening,
+  delegated = true, sendBack = true, manual = false, round = 'passed', summary = 'agreed', hold = null, worker, prepareParent, beforeOpening, parentKind = 'sprint', onOpeningTurn, openingSchedule = false,
 } = {}) {
   const { readFileSync, rmSync } = await import('node:fs');
   const ui = await import('../src/ui.mjs');
@@ -2697,10 +2851,11 @@ async function delegatedOpening(t, kind, {
   };
   configure(first);
   for (const name of ['A', 'B', 'worker:W']) first.sessions.set(name, { id: crypto.randomUUID(), started: true });
+  if (parentKind !== 'sprint') await handleLine(`/${parentKind}`, first);
   await handleLine('Parent board', first);
   if (prepareParent) await prepareParent(first);
   if (kind === 'analysis') ui.writeRoomFile(first.cwd, 'data-analysis');
-  const from = `discussions/${first.board.name}`;
+  const from = first.screen.room.active;
   const title = `Opening ${kind}`;
   const body = 'Complete the delegated opening task.';
   const { id } = await ui.saveQueue(first, { action: 'add', kind, title, body, from, sendBack });
@@ -2716,7 +2871,8 @@ async function delegatedOpening(t, kind, {
   }
   if (!manual) assert.equal(ui.getSchedule(first).queued[0]?.state, 'scheduled');
 
-  const summaryText = '**Agreed**\n- Use the evidence.\n\n**Open**\n- Check the second source.\n\n**Disputed**\n- The first estimate.';
+  const summaryText = '**Agreed**\n- Use the evidence.\n\n**Open**\n- Check the second source.\n\n**Disputed**\n- The first estimate.'
+    + (openingSchedule ? '\n\nSchedule: discussions/queue/round-follow-up.md at now' : '');
   let summaryCalls = 0, release, work;
   const holdHere = (phase) => hold === phase ? new Promise((resolve, reject) => {
     release = (error) => error ? reject(error) : resolve();
@@ -2743,6 +2899,7 @@ async function delegatedOpening(t, kind, {
         if (prompt.includes('asked for a summary of the discussion')) return summary === 'empty' ? 'PASS' : summaryText;
         if (prompt.includes('asked for a summary. The latest')) return summary === 'not agreed' ? summaryText : 'PASS';
         turns++;
+        if (turns === 1) await onOpeningTurn?.(child);
         if (turns === 1 && hold === 'round') await holdHere('round');
         if ((round === 'failed' || round === 'failed then lap') && turns === 1) throw new Error('opening agent failed');
         if (round === 'lap' || round === 'quota') return 'Continue investigating.';
@@ -2836,6 +2993,45 @@ for (const kind of ['research', 'analysis', 'brainstorm', 'sprint']) {
     }
   });
 }
+
+test('a returned result can open a brainstorm round that books a new follow-up', async (t) => {
+  const f = await delegatedOpening(t, 'research', { parentKind: 'brainstorm' });
+  assert.equal((await f.running)[0].status, 'ran');
+  const { first, ui } = f;
+  const round = scriptFollowUpRound(first, { queue: () => writeRoundFollowUp(first), book: true });
+  assert.equal(first.queued.shift(), ui.BOARD_RETURN_ROUND);
+  assert.equal(await handleLine(ui.BOARD_RETURN_ROUND, first), true);
+  assert.equal(round.count(), 1);
+  assert.equal(ui.readBoardStarts(first), 1, 'returned input did not reset the starts before booking');
+  assert.equal(ui.getSchedule(first).queued.find(({ id }) => id === 'round-follow-up.md').delegated.board, first.screen.room.active);
+});
+
+test('a User-scheduled queue opening can summarize and book a new follow-up', async (t) => {
+  const f = await delegatedOpening(t, 'analysis', {
+    delegated: false, sendBack: false, openingSchedule: true,
+    prepareParent: (parent) => import('../src/ui.mjs').then(({ saveSchedule }) => saveSchedule(parent, { action: 'agentsMayStartBoards', enabled: true })),
+    onOpeningTurn: (child) => writeRoundFollowUp(child),
+  });
+  assert.equal((await f.running)[0].status, 'ran');
+  assert.equal(f.summaryCalls(), 1);
+  assert.equal(f.ui.readBoardStarts(f.child()), 2);
+  assert.equal(f.ui.getSchedule(f.first).queued.find(({ id }) => id === 'round-follow-up.md').delegated.board, f.child().screen.room.active);
+});
+
+test('a delegated opening with its own summary adds a queue file, summarizes once and cannot spend a start', async (t) => {
+  const f = await delegatedOpening(t, 'research', {
+    openingSchedule: true,
+    onOpeningTurn: (child) => writeRoundFollowUp(child),
+  });
+  assert.equal((await f.running)[0].status, 'ran');
+  const child = f.child();
+  assert.equal(f.summaryCalls(), 1);
+  assert.equal(f.ui.readBoardStarts(child), 0);
+  assert.ok(child.notes.includes('Ignored Schedule line in summary: This board has no starts left until the User writes here.'));
+  assert.equal(f.ui.getSchedule(f.first).queued.some(({ id }) => id === 'round-follow-up.md'), false);
+  assert.ok(f.ui.getQueue(child).queuedBoards.some(({ id }) => id === 'round-follow-up.md'));
+  assert.equal(f.returns().length, 1);
+});
 
 for (const [kind, sendBack] of [['sprint', true], ['brainstorm', false], ['research', true], ['analysis', false]]) {
   test(`a delegated ${kind} starts at zero with send-back ${sendBack ? 'on' : 'off'} and resets on accepted human input`, async (t) => {

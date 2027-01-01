@@ -22,7 +22,7 @@ flowchart LR
 
 ## Source files
 
-- `src/ui.mjs` — room setup and reload adoption, command and HTTP routing, attention aggregation, schedule/queue timer wiring and room-state publication. It connects a delegated launch's opening round and summary or first worker task to Boards before resolving the scheduled run. It passes the summary participants and the approved queue snapshot to Schedule for delegated bookings.
+- `src/ui.mjs` — room setup and reload adoption, command and HTTP routing, attention aggregation, schedule/queue timer wiring and room-state publication. It connects a delegated launch's opening round and summary or first worker task to Boards before resolving the scheduled run. It compares queue filenames around eligible discussion rounds and asks Queue and Schedule whether a new follow-up should trigger a summary. It passes the summary participants and the approved queue snapshot to Schedule for delegated bookings.
 - `src/cli.mjs` and `src/ui.mjs` carry the queued opening's origin through the input loop. The opening-message callback resets Schedule's board count when it records accepted human input.
 
 ## What remains hard to draw

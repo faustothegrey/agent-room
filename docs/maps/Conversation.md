@@ -24,6 +24,7 @@ flowchart LR
 - `src/room.mjs` — discussion rounds, summary agreement, closing statements, unseen-message tracking, lap caps and transcript appends.
 - `src/instructions.mjs` — prompt builders, rulebook layering and the read-only catalog shown in the Instructions panel.
 - `rulebooks/*.md` — layered role instructions per agent role and board kind.
+- `src/ui.mjs` — the shared end-of-round path invokes one summary when the normal sprint rule, delegated opening return, or queued follow-up rule applies.
 
 ## What remains hard to draw
 

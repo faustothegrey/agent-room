@@ -709,6 +709,10 @@ const enabledDiscussionAgents = (ctx) => ctx.room.agents
   .filter(({ name }) => !(ctx.state.disabledAgents ?? []).includes(name))
   .map(({ name }) => name);
 
+function canSummarizeFollowUp(ctx, policy = scheduler.agentStartPolicy(scheduleRoom(ctx))) {
+  return policy.enabled && policy.remaining > 0 && enabledDiscussionAgents(ctx).length >= 2;
+}
+
 // Schedule validates and books an agreed summary using the same snapshot shown to its reviewers.
 export function applyDelegatedSchedule(ctx, { result, snapshot = null, policy, participants = [], now = null } = {}) {
   const room = scheduleRoom(ctx);
@@ -1369,7 +1373,7 @@ async function runSummary(ctx, auto = false, extra, { deciding = false, onResult
   if (paused) extra = pausedTask(paused);
   const autoDevMode = paused ? 'paused' : (extra && ctx.autoDev?.status === 'running' ? 'running' : null);
   const schedulePolicy = scheduler.agentStartPolicy(scheduleRoom(ctx));
-  const summaryExtra = schedulePolicy.enabled && schedulePolicy.remaining > 0 && enabledDiscussionAgents(ctx).length >= 2
+  const summaryExtra = canSummarizeFollowUp(ctx, schedulePolicy)
     ? [extra, defaultInstructions.fill(ctx.instructions?.SUMMARY_AGENT_STARTS ?? defaultInstructions.SUMMARY_AGENT_STARTS, { remaining: schedulePolicy.remaining })].filter(Boolean).join('\n')
     : extra;
   const participants = new Set();
@@ -1459,6 +1463,10 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     showHeader(ctx);
     workNotice(ctx);
     const openingIndex = ctx.state.transcript.length;
+    const kind = boardKinds.boardKindFromState(ctx.state);
+    const queue = queueRoom(ctx);
+    const queueAtStart = !openingReturn && boardKinds.hasAgents(kind) && !boardKinds.allowsAutoSummary(kind)
+      ? boardQueue.queuedFileIds(queue) : null;
     const roundRes = await ctx.room.round(line, { speaker, beforeLap,
       onLapStart(lap) { if (boardKinds.boardKindFromState(ctx.state) === 'research' && ctx.board) recordResearchLap(ctx, lap); },
       onTurnStart(agent) {
@@ -1508,6 +1516,11 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
       ending = 'stopped early';
       ctx.state.transcript.push({ speaker, text: stoppedReason });
     }
+    let addedQueueIds = [];
+    if (queueAtStart && !failedError && !stoppedReason && ['all passed', 'lap cap reached'].includes(ending)) {
+      const existingIds = new Set(queueAtStart);
+      addedQueueIds = (boardQueue.queuedFileIds(queue) ?? []).filter((id) => !existingIds.has(id));
+    }
     // Scheduler rounds are represented by the task's lastRun, even if the task later runs again.
     const opening = ctx.state.transcript[openingIndex];
     if (speaker !== 'Scheduler' && !suppressRoundAttention && opening && !stoppedReason && !failedError) {
@@ -1516,7 +1529,12 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     }
     const secs = Math.round((Date.now() - roundStart) / 1000);
     const providers = [...new Set(ctx.room.agents.map((a) => a.provider))];
-    const quota = ctx.usage.quotaSummary(await refreshQuota(ctx).catch(() => null), providers);
+    // Keep scheduled runs from interleaving while this round may still need its summary.
+    if (addedQueueIds.length) ctx.busy = true;
+    const quotaReadings = await refreshQuota(ctx).catch(() => null).finally(() => {
+      if (addedQueueIds.length) ctx.busy = false;
+    });
+    const quota = ctx.usage.quotaSummary(quotaReadings, providers);
     const parts = [ending, `${turns} agent turn${turns === 1 ? '' : 's'}`, `${secs}s`, ctx.usage.formatUsage(roundUsage), quota];
     // A failed turn pauses auto dev (Workshop's round rule); otherwise its round is always summarized, to decide what's next.
     const turnFailed = ending.endsWith('failed') || !!(openingReturn && failedError);
@@ -1524,11 +1542,12 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     if (pauses) pauseAutoDev(ctx, ending);
     // Auto-summarize when board-kinds' round rule says so. Its own end line is then the
     // "your turn" one; this round's line is just a note.
-    const kind = boardKinds.boardKindFromState(ctx.state);
     const result = { ending, stoppedReason, failedError, turns, spoke };
     const summarizeOpening = !turnFailed && !stoppedReason && openingReturn?.needsSummary();
     const autoSummary = boardKinds.shouldAutoSummarizeRound({ kind, spoke: spoke > 0, deciding, turnFailed, stoppedEarly: !!stoppedReason });
-    if ((autoSummary || summarizeOpening) && !(openingReturn && ctx.stopped)) {
+    const summarizeFollowUp = !ctx.stopped && addedQueueIds.length > 0
+      && canSummarizeFollowUp(ctx) && boardQueue.hasUnscheduledFollowUp(queue, addedQueueIds, (from) => fromNamesBoard(ctx, from));
+    if ((autoSummary || summarizeOpening || summarizeFollowUp) && !(openingReturn && ctx.stopped)) {
       out(ctx, dim(`── round over · ${parts.filter(Boolean).join(' · ')} · summarizing ──`));
       toScreen(ctx, { type: 'note', text: `round over · ${parts.filter(Boolean).join(' · ')} · summarizing` });
       const beforeBoard = ctx.board;

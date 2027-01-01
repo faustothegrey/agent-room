@@ -22,9 +22,9 @@ when they help judge it. When something else
 tangible is wanted (notes, documents, changes by the worker), whether the User asks or you are
 inclined to produce it, propose turning the brainstorm into an **analysis board** in a data-analysis
 room (`room.md` with `type: data-analysis`), or a **sprint** otherwise (the User does it, from
-Brainstorms or **Actions ▾**). The worker can't be sent work from a brainstorm. There is no
-automatic summary after a brainstorm round (manual `/summary` still works). Everything else (turns,
-`PASS`, the rules of the discussion, seeing files, manual summaries) applies to both.
+Brainstorms or **Actions ▾**). The worker can't be sent work directly from a brainstorm. A newly queued follow-up can trigger a
+summary under the room's **Agents may start boards** rules in `group-chat.md`. The User can also
+ask for a summary with `/summary`. The same discussion rules apply to both kinds.
 
 A brainstorm can **become a sprint**: agent-room then tells you once, in your next prompt, the
 new folder, `discussions/<name>/`. From that notice on, you are in a sprint and its rules apply,

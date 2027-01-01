@@ -99,7 +99,7 @@ export function SchedulePanel({ open, reload, post, resolveBoard, viewingPeer = 
           }} />
         Agents may start boards
       </label>
-      <p className="settings-hint" id="sched-agent-starts-hint">Lets discussion agents book queued boards by agreeing in a summary.</p>
+      <p className="settings-hint" id="sched-agent-starts-hint">Agents can start queued boards, including workbenches, without asking you. Each board can start up to 3 until you write in it again. Boards started by agents begin with 0 starts until you write in them.</p>
     </section>
     <section className="sched-section"><h3>Scheduled tasks ({data.tasks.length})</h3>
       {!data.tasks.length && <p className="settings-hint">No scheduled tasks for this room yet.</p>}
