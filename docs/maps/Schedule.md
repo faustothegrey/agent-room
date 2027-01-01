@@ -5,11 +5,13 @@
 ```mermaid
 flowchart LR
   ScheduleStore["ScheduleStore<br/>Reads & validates schedule.json"]
+  SummaryBooking["SummaryBooking<br/>Checks room switch, agreement and board count"]
   DueCheck["DueCheck<br/>Matches local time & prevents catch-up"]
   QuotaGuard["QuotaGuard<br/>Checks prompt health & quota floor"]
-  TaskRunner["TaskRunner<br/>Requests research run via Boards"]
+  TaskRunner["TaskRunner<br/>Starts scheduled boards and recovers interrupted appointments"]
   OutcomeLog["OutcomeLog<br/>Records lastRun & notifies screens"]
 
+  SummaryBooking -->|saves appointment and spends a start together| ScheduleStore
   ScheduleStore -->|lists due tasks for| DueCheck
   DueCheck -->|triggers| TaskRunner
   TaskRunner -->|checks before & between laps| QuotaGuard
@@ -19,7 +21,7 @@ flowchart LR
 
 ## Source files
 
-- `src/scheduler.mjs` — schedule storage, due checks, quota guard, scheduled run execution, attention items and delegated follow-up decisions.
+- `src/scheduler.mjs` — schedule storage, due checks, quota guard, scheduled run execution, attention items and delegated follow-up decisions. It stores the room's agent-start switch, each board's remaining starts, and the summaries already booked. Disabling the switch removes unstarted delegated appointments, including during preflight. It waits for the opening round and summary or the first worker task, and asks Boards to recover a delegated return when it finds an interrupted appointment.
 
 ## What remains hard to draw
 

@@ -26,8 +26,9 @@ Send messages to the discussion agents in the **Discussion** tab: `Enter` sends;
 
 ### Brainstorm summaries
 
-In a brainstorm (where agents write no notes), manual summaries work the same way, except the prompt omits `pending-instructions.md`: any worker instruction lives only in the chat and its transcript until the brainstorm becomes a sprint.
+In a brainstorm (where agents write no notes), summaries work the same way, except the prompt omits `pending-instructions.md`: any worker instruction lives only in the chat and its transcript until the brainstorm becomes a sprint.
 
 ### Auto-summarize
 
-**Auto-summarize** is always on in sprints (not in brainstorms, where manual **Summarize** / `/summary` still works). After a discussion round where at least one agent spoke and none failed, it runs the same summary procedure (adding up to three turns per agent). It does not run after a round of only passes.
+- In sprints, **Auto-summarize** runs after a round in which at least one agent spoke and none failed, using the same summary procedure (up to three turns per agent). A round of only passes skips it.
+- In brainstorms, research, and analysis, a round opened by the User, a returned result, or a scheduled run can end with one [summary for a queued follow-up](QueueAndSchedule.md#delegated-follow-up-scheduling). It requires an eligible new queue file and at least one start left. **Summarize** and `/summary` also work between rounds.

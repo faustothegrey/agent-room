@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import * as boardKinds from '../src/board-kinds.mjs';
 import * as checkpointsStore from '../src/checkpoints.mjs';
+import { createBoardReturns } from '../src/board-returns.mjs';
 import { createBoards } from '../src/boards.mjs';
 import { createLaneActions, ensureWorktree, workerPlace } from '../src/lanes.mjs';
 import { createQueue, parseQueuedBoardMarkdown, serializeQueuedBoardMarkdown } from '../src/queue.mjs';
@@ -139,7 +140,7 @@ function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost
     hasBoardTask: () => false,
   };
 
-  const boards = createBoards({
+  const ports = {
     boardKinds,
     checkpointsStore,
     workerFacts: {
@@ -221,9 +222,268 @@ function makeHarness(root, { pendingWorkFn = async () => null, failWorkbenchPost
     ...(waitForCloseLock ? { waitForCloseLock } : {}),
     ...(inspectReturnCatchUp ? { inspectReturnCatchUp } : {}),
     ...(catchUpWithBranch ? { catchUpWithBranch } : {}),
+  };
+  const boards = createBoards(ports);
+  const makeReturnTracker = () => createBoardReturns({
+    ...ports,
+    resolveSourceBoard: boards.resolveSourceBoard,
+    earliestTranscriptName: () => 'session-2026-12-31-1000.md',
+    readCheckpoint: boards.readCheckpoint,
+    writeCheckpoint: boards.writeCheckpoint,
+    checkpointSummary: () => null,
+    closedBoards: boards.closedBoards,
+    isClosing: boards.isClosing,
+    saveable: (ctx) => !!ctx.logPath,
+    keyOf: boards.refOf,
+    showsBoard: (ctx, owner) => ports.ownerOf(ctx) === owner,
+    captureRound: boards.captureRound,
+    saveCheckpoint: boards.saveCheckpoint,
+    returnRoundPrompt: 'Discuss the returned report.',
   });
 
-  return { boards, makeCtx, notes, screenEvents, workerLog, contexts, queuedLines };
+  return { boards, makeCtx, makeReturnTracker, notes, screenEvents, workerLog, contexts, queuedLines };
+}
+
+function earlyReportFixture(t, ports, { workbench = false } = {}) {
+  const { root } = makeGitRoom(t);
+  const h = makeHarness(root, ports);
+  const parentRef = 'discussions/2026-12-31-parent';
+  const childRef = 'discussions/2026-12-31-child';
+  const parentDir = makeBoardDir(root, parentRef, { workbench });
+  const childDir = makeBoardDir(root, childRef);
+  const parent = h.makeCtx({ dir: parentDir, title: 'Parent', workbench });
+  const child = h.makeCtx({ dir: childDir, title: 'Child' });
+  const returns = h.makeReturnTracker();
+  const { id } = returns.registerReturn(parent, { parentRef, childRef, childDir });
+  h.boards.captureRound(parent);
+  const early = (allowRound) => returns.recordEarlyReport(child, { childDir, text: 'Work report.', allowRound });
+  const final = () => returns.onBoardClosed(child, { dir: childDir, ref: childRef });
+  const record = () => returns.readRecords(root)[0];
+  return { ...h, root, parent, child, childDir, childRef, parentRef, returns, id, early, final, record };
+}
+
+test('an early report can share the merged final result’s round without claiming its catch-up', async (t) => {
+  let rounds = 0;
+  let catchUps = 0;
+  const f = earlyReportFixture(t, {
+    runRoundFn: async () => { rounds++; },
+    inspectReturnCatchUp: async () => ({ needsCatchUp: true, canCatchUp: true, branch: 'worker/parent', targetBranch: 'main' }),
+    catchUpWithBranch: async (_ctx, _name, { onDone }) => { catchUps++; onDone({ reply: 'Tests passed.' }); },
+  });
+  assert.equal(f.early(true), true);
+  assert.equal(f.returns.onBoardMerged(f.child, f.child.board.name, { commit: 'abc123' }), true);
+  await waitFor(() => catchUps === 1);
+  assert.equal(await f.returns.runBoardReturnRound(f.parent), true);
+  assert.equal(rounds, 1);
+  assert.ok(f.record().catchUpStartedAt);
+  assert.ok(f.record().roundStartedAt);
+  assert.equal(f.record().early.catchUpStartedAt, null);
+  assert.ok(f.record().early.roundStartedAt);
+});
+
+test('the quota floor blocks an early report’s round without blocking delivery', async (t) => {
+  const f = earlyReportFixture(t, {
+    runRoundFn: async () => assert.fail('quota must block the round'),
+    checkReturnQuota: async () => ({ ok: false, reason: 'Quota below floor' }),
+  });
+  f.parent.autoDev = { status: 'paused', reason: 'paused by the User' };
+  assert.equal(f.early(true), true);
+  assert.equal(await f.returns.runBoardReturnRound(f.parent), false);
+  assert.equal(f.record().early.roundStartedAt, null);
+  assert.equal(f.record().early.status, 'delivered');
+  assert.equal(f.record().status, 'waiting');
+  assert.equal(f.parent.autoDev.status, 'paused');
+  assert.ok(f.notes.some((notice) => /Quota below floor/.test(notice.text)));
+});
+
+for (const allowRound of [true, false]) {
+  test(`early report ${allowRound ? 'allows' : 'skips'} the parent round and leaves the parent waiting for the final result`, async (t) => {
+    let rounds = 0;
+    let catchUps = 0;
+    const f = earlyReportFixture(t, {
+      runRoundFn: async () => { rounds++; },
+      inspectReturnCatchUp: async () => ({ needsCatchUp: true, canCatchUp: true, branch: 'worker/parent', targetBranch: 'main' }),
+      catchUpWithBranch: async (_ctx, _name, { onDone }) => { catchUps++; onDone({ reply: 'Tests passed.' }); },
+    });
+    const { parent, child, returns } = f;
+    assert.equal(f.early(allowRound), true);
+    assert.equal(f.early(allowRound), false, 'retry leaves the original delivery in place');
+    const earlyId = f.record().early.id;
+    assert.notEqual(earlyId, f.id);
+    assert.equal(f.record().status, 'waiting');
+    assert.equal(f.record().early.status, 'delivered');
+    assert.deepEqual(returns.waitingForParent(parent).map((w) => w.id), [f.id]);
+    assert.match(parent.state.transcript[0].text, /Early report from \*\*Child\*\*[\s\S]*Work report\./);
+    assert.equal(await returns.runBoardReturnRound(parent), allowRound);
+    assert.equal(rounds, Number(allowRound));
+    assert.equal(!!f.record().early.roundStartedAt, allowRound);
+    assert.equal(catchUps, 0);
+
+    assert.equal(returns.onBoardMerged(child, child.board.name, { commit: 'abc123', targetBranch: 'main' }), true);
+    await waitFor(() => catchUps === 1);
+    assert.deepEqual(returns.waitingForParent(parent), []);
+    assert.equal(await returns.runBoardReturnRound(parent), true);
+    assert.equal(rounds, Number(allowRound) + 1);
+    assert.equal(f.record().early.catchUpStartedAt, null);
+    assert.ok(f.record().catchUpStartedAt);
+    assert.ok(f.record().roundStartedAt);
+    assert.deepEqual(parent.state.transcript.map((m) => m.returnId), [earlyId, f.id]);
+    assert.equal(f.final(), false, 'close after merge delivers no further result');
+  });
+}
+
+test('a final result recorded before the early report prevents it even while final delivery is pending', (t) => {
+  const f = earlyReportFixture(t);
+  f.parent.busy = true;
+  assert.equal(f.final(), true);
+  assert.equal(f.record().status, 'pending-delivery');
+  assert.equal(f.early(true), false);
+  assert.equal(f.record().early, undefined);
+  f.parent.busy = false;
+  assert.equal(f.returns.deliverQueuedReturn(f.parent), true);
+  assert.deepEqual(f.parent.state.transcript.map((m) => m.returnId), [f.id]);
+});
+
+test('a final result supersedes an unseen early report on a busy or paused parent', (t) => {
+  const f = earlyReportFixture(t);
+  const { parent, returns } = f;
+  parent.busy = true;
+  assert.equal(f.early(true), true);
+  assert.equal(f.record().early.status, 'pending-delivery');
+  assert.equal(f.final(), true);
+  assert.equal(f.record().early, undefined);
+  parent.busy = false;
+  assert.equal(returns.deliverQueuedReturn(parent), false, 'the superseded sentinel does nothing');
+  assert.equal(returns.deliverQueuedReturn(parent), true);
+  assert.deepEqual(parent.state.transcript.map((m) => m.returnId), [f.id]);
+
+  const anotherRef = 'discussions/2026-12-31-another-child';
+  const anotherDir = makeBoardDir(f.root, anotherRef);
+  const another = f.makeCtx({ dir: anotherDir });
+  const paused = returns.registerReturn(parent, { parentRef: f.parentRef, childDir: anotherDir, childRef: anotherRef });
+  parent.stopped = true;
+  assert.equal(returns.recordEarlyReport(another, { childDir: anotherDir, text: 'Waiting to be delivered.' }), true);
+  assert.equal(returns.onBoardClosed(another, { dir: anotherDir, ref: anotherRef }), true);
+  parent.stopped = false;
+  assert.equal(returns.deliverPendingReturns(parent), 1);
+  assert.deepEqual(parent.state.transcript.map((m) => m.returnId), [f.id, paused.id]);
+});
+
+for (const workbench of [false, true]) {
+  test(`restart recognizes the saved early ID in the ${workbench ? 'workbench log' : 'parent transcript'} and delivers the final ID once`, async (t) => {
+    const f = earlyReportFixture(t, {}, { workbench });
+    assert.equal(f.early(true), true);
+    const earlyId = f.record().early.id;
+    const file = f.returns.returnsFile(f.root);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    // The parent's checkpoint reached disk before the delivery acknowledgement did.
+    saved.records[0].early.status = 'pending-delivery';
+    saved.records[0].early.deliveredAt = null;
+    writeFileSync(file, JSON.stringify(saved));
+
+    const restarted = makeHarness(f.root);
+    const returns = restarted.makeReturnTracker();
+    const child = restarted.makeCtx({ dir: f.childDir, title: 'Child' });
+    assert.equal(returns.onBoardClosed(child, { dir: f.childDir, ref: f.childRef }), true);
+    assert.equal(f.record().early.id, earlyId, 'the saved early report is kept even before the parent resumes');
+    const resumed = restarted.makeCtx();
+    await restarted.boards.resumeBoard(resumed, f.parent.board.name);
+    const history = workbench ? restarted.workerLog : resumed.state.transcript;
+    assert.equal(returns.deliverPendingReturns(resumed), 0);
+    assert.deepEqual(history.map((m) => m.returnId), [earlyId, f.id]);
+    assert.equal(f.record().early.status, 'delivered');
+    assert.equal(f.record().status, 'delivered');
+    assert.equal(restarted.queuedLines.get(resumed), undefined);
+  });
+}
+
+test('cancel drops pending early delivery and the later final result', (t) => {
+  const f = earlyReportFixture(t);
+  f.parent.busy = true;
+  assert.equal(f.early(true), true);
+  assert.equal(f.returns.cancelReturn(f.parent, f.id), true);
+  assert.deepEqual(f.returns.readRecords(f.root), []);
+  f.parent.busy = false;
+  assert.equal(f.returns.deliverQueuedReturn(f.parent), false);
+  assert.equal(f.final(), false);
+  assert.equal(f.early(true), false);
+  assert.deepEqual(f.parent.state.transcript, []);
+});
+
+test('legacy waiting and pending records keep the final ID and deduplicate against the checkpoint', async (t) => {
+  const f = earlyReportFixture(t);
+  assert.equal(f.record().early, undefined);
+  assert.equal(f.final(), true);
+  const file = f.returns.returnsFile(f.root);
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  saved.records[0].status = 'pending-delivery';
+  saved.records[0].deliveredAt = null;
+  writeFileSync(file, JSON.stringify(saved));
+
+  const restarted = makeHarness(f.root);
+  const resumed = restarted.makeCtx();
+  await restarted.boards.resumeBoard(resumed, f.parent.board.name);
+  assert.deepEqual(resumed.state.transcript.map((m) => m.returnId), [f.id]);
+  assert.equal(f.record().status, 'delivered');
+  assert.equal(f.record().early, undefined);
+  assert.equal(f.returns.readRecords(f.root).length, 1);
+});
+
+for (const delegated of [false, true]) {
+  test(delegated ? 'a delegated launch retry keeps the original return' : 'explicit Send again with send-back opens a fresh wait after a previous result', async (t) => {
+    const { root, stateDir } = makeGitRoom(t);
+    const h = makeHarness(root);
+    const parentRef = 'discussions/2026-12-31-parent';
+    const childRef = 'discussions/2026-12-31-child';
+    const parent = h.makeCtx({ dir: makeBoardDir(root, parentRef) });
+    const child = h.makeCtx({ dir: makeBoardDir(root, childRef) });
+    h.boards.captureRound(parent);
+    const tracker = h.makeReturnTracker();
+    const qRoom = { root, queueStateFile: join(stateDir, 'queue.json') };
+    const appointmentId = 'opening-appointment';
+    const original = tracker.registerReturn(parent, {
+      parentRef, childRef, childDir: child.board.dir,
+      ...(delegated && { delegated: { appointmentId, kind: 'sprint' } }),
+    });
+    assert.equal(tracker.onBoardClosed(child, { dir: child.board.dir, ref: childRef }), true);
+    assert.equal(parent.state.transcript[0].returnId, original.id);
+
+    let sends = 0;
+    const q = createQueue({
+      boardKinds,
+      boards: {
+        roomType: () => 'app',
+        startQueuedBoard: (_room, req) => h.boards.startQueueBoard(parent, {
+          ...req,
+          sendToBoard: async (target, _qb, { onAccepted, openingReturn }) => {
+            assert.equal(target, child);
+            assert.equal(openingReturn, null);
+            sends++;
+            onAccepted();
+          },
+        }),
+      },
+    });
+    const body = 'Retry the task.';
+    const approved = { kind: 'sprint', from: parentRef, body, sendBack: true };
+    const { id } = await q.saveQueue(qRoom, { action: 'add', title: 'Retry child', ...approved });
+    const state = q.readState(qRoom);
+    state.pending[id] = { boardRef: childRef, kind: 'sprint', status: delegated ? 'created' : 'sending', sendBack: true };
+    writeFileSync(qRoom.queueStateFile, JSON.stringify(state));
+    if (delegated) {
+      await q.startQueuedBoard(qRoom, id, body, { scheduled: true, expectedApproved: approved, delegatedAppointmentId: appointmentId });
+      assert.deepEqual(tracker.readRecords(root).map((r) => [r.id, r.status]), [[original.id, 'delivered']]);
+      assert.equal(tracker.waitingForParent(parent).length, 0);
+    } else {
+      await q.saveQueue(qRoom, { action: 'start', id, expectedBody: body, forceResend: true, sendBack: true });
+      const [wait] = tracker.waitingForParent(parent);
+      assert.ok(wait);
+      assert.notEqual(wait.id, original.id);
+      assert.equal(tracker.onBoardClosed(child, { dir: child.board.dir, ref: childRef }), true);
+      assert.deepEqual(parent.state.transcript.map((m) => m.returnId), [original.id, wait.id]);
+    }
+    assert.equal(sends, 1);
+  });
 }
 
 test('queue parses, serializes, adds and edits send-back: true, and scheduled start follows approved send-back', async (t) => {
@@ -1701,6 +1961,7 @@ test('Step 4: scheduled and delegated starts with/without send-back, approval dr
       inspectResearchBoard: () => ({ exists: true, isResearch: true, busy: false, agents: [] }),
       inspectQueuedBoard: () => ({ agents: [{ name: 'Claude', provider: 'claude', model: '' }] }),
       currentBoard: () => ({ ref: `discussions/${parentName}`, title: 'Sched Parent' }),
+      boardStartIdentity: (_room, ref, transcript) => h.boards.boardStartIdentity(parentCtx, ref, transcript),
       fromNamesCurrentBoard: (_r, fromRef) => fromRef === `discussions/${parentName}`,
       resolveSource: (_r, from) => {
         const res = h.boards.resolveSourceBoard(root, from);
@@ -1800,7 +2061,7 @@ test('Step 4: scheduled and delegated starts with/without send-back, approval dr
   await sched.checkSchedule(sRoom);
   assert.equal(sched.getSchedule(sRoom).queued.find((x) => x.id === q3.id).state, 'needs-reapproval');
 
-  // 4. Delegated follow-up snapshot includes sendBack: drift between draft and agreement is ignored; matching launches with sendBack and grants no new permission.
+  // 4. Delegated follow-up snapshot includes sendBack: drift between draft and agreement is ignored; matching launches with sendBack and the child starts with no available starts.
   const q4 = await q.saveQueue(qRoom, {
     action: 'add',
     kind: 'sprint',
@@ -1809,24 +2070,24 @@ test('Step 4: scheduled and delegated starts with/without send-back, approval dr
     sendBack: true,
     body: 'Delegated body',
   });
-  sched.setFollowUpGrant(sRoom, `discussions/${parentName}`, true, 'grant-1');
+  sched.saveSchedule(sRoom, { action: 'agentsMayStartBoards', enabled: true });
   const draftLine = `Schedule: discussions/queue/${q4.id} at now`;
   const snap = sched.nextDraftSnapshot(sRoom, null, draftLine);
   assert.equal(snap.approved.sendBack, true);
 
   // Flip send-back between draft and agreement -> ignored as changed since draft!
   await q.saveQueue(qRoom, { action: 'edit', id: q4.id, kind: 'sprint', title: 'Delegated Child', from: `discussions/${parentName}`, sendBack: false, body: 'Delegated body' });
-  const driftCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, grantId: 'grant-1', currentGrantId: 'grant-1' });
+  const driftCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, enabledAgents: ['Claude', 'Codex'], participants: ['Claude', 'Codex'] });
   assert.equal(driftCheck.ignored, true);
   assert.equal(driftCheck.reason, 'changed since draft');
 
-  // Restore send-back: true -> accepted, spends grant, launches with return, and no new permission is granted.
+  // Restore send-back: true -> accepted, spends one start, and launches with a return.
   await q.saveQueue(qRoom, { action: 'edit', id: q4.id, kind: 'sprint', title: 'Delegated Child', from: `discussions/${parentName}`, sendBack: true, body: 'Delegated body' });
-  const okCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, grantId: 'grant-1', currentGrantId: 'grant-1', now: new Date('2026-12-31T11:00:00Z') });
+  const okCheck = sched.delegatedScheduleRequest(sRoom, { result: { outcome: 'agreed', text: draftLine }, snapshot: snap, enabledAgents: ['Claude', 'Codex'], participants: ['Claude', 'Codex'], now: new Date('2026-12-31T11:00:00Z') });
   assert.ok(okCheck.request);
   assert.equal(okCheck.request.approved.sendBack, true);
   sched.scheduleDelegatedQueue(sRoom, okCheck.request);
-  assert.equal(sched.getFollowUpGrant(sRoom, `discussions/${parentName}`), null, 'single-use grant spent');
+  assert.equal(sched.readBoardStarts(sRoom, `discussions/${parentName}`), 2);
   await sched.checkSchedule(sRoom);
   assert.equal(h.boards.readBoardReturns(root).length, 2);
 

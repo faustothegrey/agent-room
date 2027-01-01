@@ -54,13 +54,14 @@ type SchedulePost = (path: '__schedule', body: ScheduleRequest) => Promise<Respo
 type ScheduleBoardTarget = { path: string; open: () => void; openWorker?: (replyId?: string | null) => void };
 // The Schedule page: quota floor, research tasks, and last-run results. reload changes when the
 // room sends a schedule event while it is shown.
-export function SchedulePanel({ open, reload, post, resolveBoard }: { open: boolean; reload: number; post: SchedulePost; resolveBoard?: (boardRef: string) => ScheduleBoardTarget | null }) {
+export function SchedulePanel({ open, reload, post, resolveBoard, viewingPeer = false }: { open: boolean; reload: number; post: SchedulePost; resolveBoard?: (boardRef: string) => ScheduleBoardTarget | null; viewingPeer?: boolean }) {
   const [data, setData] = useState<ScheduleData | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ text: string; error: boolean }>({ text: '', error: false });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
   const [floor, setFloor] = useState('');
+  const [savingAgentStarts, setSavingAgentStarts] = useState(false);
   const blank = { kind: 'research' as ScheduleTask['kind'], title: '', date: '', time: '03:00', prompt: '', enabled: true, deep: false, theoretical: false };
   const [form, setForm] = useState(blank);
   const show = (next: ScheduleData, text = '', isError = false) => { setData(next); setError(''); setNotice({ text, error: isError }); setFloor(next.quotaFloor == null ? '' : String(next.quotaFloor)); };
@@ -88,6 +89,17 @@ export function SchedulePanel({ open, reload, post, resolveBoard }: { open: bool
       <div className="sched-floor-row"><label>Minimum quota remaining (% for all providers): <input type="number" min="0" max="100" step="1" value={floor} onChange={(e) => setFloor(e.target.value)} /></label>
         <button type="button" onClick={() => void mutate({ action: 'floor', quotaFloor: Number(floor) }, 'Quota floor saved (' + floor + '%).')}>Save floor</button></div>
       <p className="settings-hint">Checked before each scheduled run and before each lap across every agent’s 5-hour and weekly windows, and before auto dev cycle 2+ and automatic catch-up merges. Missing or stale meter readings skip, stop, or pause the run. Scheduled research runs happen only at their exact time while agent-room is open (no catch-up); scheduled queued boards wait and start at or after their time.</p>
+      <label className="sched-agent-starts">
+        <input type="checkbox" checked={!!data.agentsMayStartBoards} disabled={savingAgentStarts || viewingPeer} aria-describedby="sched-agent-starts-hint"
+          onChange={async (event) => {
+            const enabled = event.target.checked;
+            setSavingAgentStarts(true);
+            try { await mutate({ action: 'agentsMayStartBoards', enabled }, enabled ? 'Agent board starts enabled.' : 'Agent board starts disabled.'); }
+            finally { setSavingAgentStarts(false); }
+          }} />
+        Agents may start boards
+      </label>
+      <p className="settings-hint" id="sched-agent-starts-hint">Agents can start queued boards, including workbenches, without asking you. Each board can start up to 3 until you write in it again. Boards started by agents begin with 0 starts until you write in them.</p>
     </section>
     <section className="sched-section"><h3>Scheduled tasks ({data.tasks.length})</h3>
       {!data.tasks.length && <p className="settings-hint">No scheduled tasks for this room yet.</p>}

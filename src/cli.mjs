@@ -157,7 +157,7 @@ async function addRoom(folder, { launch = false, agents, worker, reopen, context
       // room then ends after its round in progress), Quit room can't wait indefinitely, and creating
       // a board beside this one doesn't wait for the round in progress. Reusing an empty, idle board
       // in place stays queued so a first message waits for its setup to finish.
-      ctx.say = (line, confirmed = false, staged) => {
+      ctx.say = (line, confirmed = false, staged, fromQueue = false) => {
         if (staged && (hub.ending || ctx.stopped || ctx.input.closed)) return 'This room is ending.';
         const command = line.trim();
         if (command === '/restart' || command === '/shutdown') return endServer(command.slice(1), confirmed);
@@ -171,7 +171,7 @@ async function addRoom(folder, { launch = false, agents, worker, reopen, context
           })();
           return;
         }
-        ctx.input.push(staged ? { line, staged } : line);
+        ctx.input.push(staged || fromQueue ? { line, staged, fromQueue } : line);
       };
     }
     await ui.start(ctx);
@@ -216,7 +216,7 @@ async function runRoom(ctx) {
     if (line === '/reload') await reloadAll(ctx);
     else {
       // A bug in the loaded code must not end the room: report it, so it can be fixed and reloaded.
-      try { await ctx.ui.handleLine(line, ctx, raw.staged); } catch (err) { report(ctx, `✗ ${err.stack}\n`); }
+      try { await ctx.ui.handleLine(line, ctx, raw.staged, raw.fromQueue === true); } catch (err) { report(ctx, `✗ ${err.stack}\n`); }
     }
     if (ctx.commands && line.startsWith('/')) { ctx.commands--; showBusy(ctx); }
     ctx.prompt();

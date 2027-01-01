@@ -45,7 +45,10 @@ room can be of any kind.
   - `send-back: true` (optional): set this only when your board needs the queued board's result to continue.
   - For `research` boards only, optional `deep: true` and/or `theoretical: true` (omit both for Feasibility).
   - Body (after the closing `---`): the exact opening message (or worker instruction) to send when
-    the User starts the queued board.
+    the queued board starts.
+- When the room's **Agents may start boards** setting is on, discussion agents may book a queued
+  board by agreeing in a summary within the room's scheduling limits. The worker may only queue
+  boards.
 - Queue only real follow-ups you would otherwise record under **Later** or open questions; avoid
   low-priority nice-to-haves. The worker writes queued board files into the room root's
   `discussions/queue/` (not its worktree, and never committed on its branch).

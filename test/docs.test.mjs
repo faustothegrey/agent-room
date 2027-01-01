@@ -901,14 +901,18 @@ test('Schedule Control bar button, page view, and /__schedule GET/POST endpoints
   const calls = [];
   const screen = {
     clients: new Set(), transcript: [], worker: [],
-    getSchedule: () => ({ quotaFloor: 50, tasks: [] }),
-    saveSchedule: (body) => { calls.push(body); return { quotaFloor: body.quotaFloor ?? 50, tasks: [] }; },
+    isViewing: (client) => client === 'peer-view',
+    getSchedule: () => ({ quotaFloor: 50, agentsMayStartBoards: false, tasks: [] }),
+    saveSchedule: (body) => {
+      calls.push(body);
+      return { quotaFloor: body.quotaFloor ?? 50, agentsMayStartBoards: body.enabled ?? false, tasks: [] };
+    },
   };
   const s = await serve(dir, screen);
   try {
     const getRes = await s.get('/__schedule');
     assert.equal(getRes.status, 200);
-    assert.equal((await getRes.json()).quotaFloor, 50);
+    assert.deepEqual(await getRes.json(), { quotaFloor: 50, agentsMayStartBoards: false, tasks: [] });
     // POST from a foreign Origin is refused
     const badRes = await fetch(`${s.base}/__schedule`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://evil.example' }, body: JSON.stringify({ action: 'floor', quotaFloor: 60 }) });
     assert.equal(badRes.status, 403);
@@ -916,7 +920,14 @@ test('Schedule Control bar button, page view, and /__schedule GET/POST endpoints
     const okRes = await postFrom(s, '/__schedule', { action: 'floor', quotaFloor: 60 });
     assert.equal(okRes.status, 200);
     assert.equal((await okRes.json()).quotaFloor, 60);
+    const toggle = { action: 'agentsMayStartBoards', enabled: true };
+    const peer = await postFrom(s, '/__schedule', toggle, { 'x-view-client': 'peer-view' });
+    assert.equal(peer.status, 409);
     assert.deepEqual(calls, [{ action: 'floor', quotaFloor: 60 }]);
+    const local = await postFrom(s, '/__schedule', toggle, { 'x-view-client': 'local-view' });
+    assert.equal(local.status, 200);
+    assert.equal((await local.json()).agentsMayStartBoards, true);
+    assert.deepEqual(calls, [{ action: 'floor', quotaFloor: 60 }, toggle]);
   } finally {
     s.close();
   }

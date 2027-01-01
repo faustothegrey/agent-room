@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -891,6 +892,8 @@ const SOURCE = 'discussions/2026-12-12-source';
 const delegatedBoards = {
   currentBoard: () => ({ ref: SOURCE, title: 'Source' }),
   fromNamesCurrentBoard: (_room, ref) => ref === SOURCE,
+  boardStartIdentity: (room, ref) => ref === SOURCE
+    ? { ref, dir: join(room.root, ref), transcript: 'session-2026-12-12-1000.md' } : null,
 };
 const approvedOf = (body = 'Start the follow-up work.', fields = {}) => ({ kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: SOURCE, body, ...fields });
 
@@ -923,20 +926,31 @@ test('delegated scheduling: the draft snapshot keeps the first of consecutive sa
   assert.equal(scheduler.nextDraftSnapshot(room, retimed, ''), null);
 });
 
-test('delegated scheduling: an agreed Schedule line is accepted only with an unchanged active grant, a valid line, an eligible file from this board, and unchanged launch details', (t) => {
+const agreement = { enabledAgents: ['Claude', 'Codex'], participants: ['Claude', 'Codex'] };
+const setAgentStarts = ({ room, scheduler }, enabled) => scheduler.saveSchedule(room, { action: 'agentsMayStartBoards', enabled });
+const proposedBooking = ({ room, scheduler }, id, opts = {}) => scheduler.delegatedScheduleRequest(room, {
+  result: { outcome: 'agreed', text: `**Agreed**\n- Go.\n\nSchedule: discussions/queue/${id} at now` },
+  snapshot: { queueId: id, approved: approvedOf() },
+  now: new Date(2026, 11, 14, 8),
+  ...agreement,
+  ...opts,
+});
+
+test('delegated scheduling: an agreed Schedule line is accepted only with the room switch on, a valid line, an eligible file from this board, and unchanged launch details', (t) => {
   const { room, scheduler, writeQueueFile } = makeQueuedFixture(t, { boards: delegatedBoards });
   writeQueueFile('follow.md', {});
   const text = (line) => `**Agreed**\n- Go.\n\n${line}`;
   const summaryText = text('Schedule: discussions/queue/follow.md at 2026-12-20 09:30');
   const snap = { queueId: 'follow.md', approved: approvedOf() };
-  const grant = scheduler.setFollowUpGrant(room, SOURCE, true);
-  const ask = (opts) => scheduler.delegatedScheduleRequest(room, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap, currentGrantId: grant, ...opts });
+  setAgentStarts({ room, scheduler }, true);
+  const ask = (opts) => scheduler.delegatedScheduleRequest(room, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap, ...agreement, ...opts });
 
   assert.deepEqual(ask({ result: { outcome: 'not agreed', text: summaryText } }), { scheduled: false, reason: 'not agreed' });
   assert.deepEqual(ask({ result: { outcome: 'agreed', text: '**Agreed**\n- Just notes.' } }), { scheduled: false, reason: 'no schedule line' });
   const ignored = (reason, message) => ({ scheduled: false, ignored: true, reason, message: `Ignored Schedule line in summary: ${message}` });
-  assert.deepEqual(ask({ currentGrantId: null }), ignored('permission off', 'Allow one scheduled follow-up is not enabled for this board.'));
-  assert.deepEqual(ask({ grantId: 'old-grant' }), ignored('grant changed', 'follow-up permission changed during the summary.'));
+  for (const opts of [{ enabledAgents: ['Claude'] }, { participants: ['Claude', 'Claude'] }, { participants: ['Claude', 'Other'] }]) {
+    assert.deepEqual(ask(opts), ignored('fewer than two agents', 'At least two enabled discussion agents must participate and agree.'));
+  }
   assert.deepEqual(ask({ result: { outcome: 'agreed', text: text('Schedule: follow.md tomorrow') } }),
     ignored('invalid format', 'invalid format (Schedule: follow.md tomorrow). Expected "Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>".'));
   assert.deepEqual(ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/missing.md at now') }, snapshot: { queueId: 'missing.md', approved: snap.approved } }),
@@ -952,317 +966,178 @@ test('delegated scheduling: an agreed Schedule line is accepted only with an unc
   assert.deepEqual(ask({ snapshot: { queueId: 'follow.md', approved: null } }), changed, 'the file was missing at the draft');
   assert.deepEqual(ask({ snapshot: null }), changed, 'no snapshot');
   assert.equal(scheduler.getSchedule(room).queued.length, 0, 'deciding books nothing');
-  assert.equal(scheduler.getFollowUpGrant(room, SOURCE), grant, 'deciding spends nothing');
+  assert.equal(scheduler.agentStartPolicy(room).remaining, 3, 'deciding spends nothing');
 
-  // Accepted: the request scheduleDelegatedQueue books, bound to the grant captured at the start.
-  const accepted = ask({ grantId: grant });
+  const accepted = ask();
   assert.equal(accepted.message, undefined);
   assert.deepEqual(accepted.request, {
     queueId: 'follow.md', title: 'Follow-up', date: '2026-12-20', time: '09:30', approved: snap.approved,
-    delegated: { board: SOURCE, boardTitle: 'Source', grantId: grant, summaryId: accepted.summaryId },
+    revision: scheduler.agentStartPolicy(room).revision,
+    delegated: { board: SOURCE, boardTitle: 'Source', summaryId: accepted.summaryId },
   });
-  assert.deepEqual([accepted.queueId, accepted.title, accepted.when, accepted.grantId], ['follow.md', 'Follow-up', '2026-12-20 09:30', grant]);
+  assert.deepEqual([accepted.queueId, accepted.title, accepted.when], ['follow.md', 'Follow-up', '2026-12-20 09:30']);
   const now = new Date(2026, 11, 14, 8, 0);
   const nowReq = ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/follow.md at now') }, now }).request;
   assert.equal(nowReq.startAt, now.toISOString());
 
-  // Booked, the grant is spent: replaying the same summary with its original grant (as after a
-  // restart, when no grant is active) is recognized as a duplicate, not refused.
-  scheduler.scheduleDelegatedQueue(room, accepted.request);
-  assert.equal(scheduler.getFollowUpGrant(room, SOURCE), null);
-  assert.deepEqual(scheduler.delegatedScheduleRequest(room, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap, grantId: grant, currentGrantId: null }),
-    { scheduled: false, duplicate: true });
+  assert.deepEqual(scheduler.scheduleDelegatedQueue(room, accepted.request), { duplicate: false, remaining: 2 });
+  assert.deepEqual(ask(), { scheduled: false, duplicate: true });
   assert.equal(scheduler.getSchedule(room).queued.length, 1);
-  // Another summary with the spent grant is refused as a changed grant.
-  assert.equal(ask({ result: { outcome: 'agreed', text: text('Schedule: discussions/queue/follow.md at now') }, grantId: grant, currentGrantId: null }).reason, 'grant changed');
 });
 
-test('delegated scheduling: a grant replaced during agreement leaves the summary unbooked and the new grant unspent', (t) => {
-  const { room, scheduler, writeQueueFile } = makeQueuedFixture(t, { boards: delegatedBoards });
-  writeQueueFile('toggle-test.md', { body: 'Toggle body.' });
-  const grantBefore = scheduler.setFollowUpGrant(room, SOURCE, true);
-  scheduler.setFollowUpGrant(room, SOURCE, false);
-  const grantAfter = scheduler.setFollowUpGrant(room, SOURCE, true);
-  assert.ok(grantAfter && grantAfter !== grantBefore);
-  const stale = scheduler.delegatedScheduleRequest(room, {
-    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/toggle-test.md at now' },
-    snapshot: { queueId: 'toggle-test.md', approved: approvedOf('Toggle body.') },
-    grantId: grantBefore,
-    currentGrantId: scheduler.getFollowUpGrant(room, SOURCE),
-  });
-  assert.equal(stale.scheduled, false);
-  assert.equal(stale.ignored, true);
-  assert.equal(stale.reason, 'grant changed');
-  assert.equal(scheduler.getSchedule(room).queued.find((q) => q.id === 'toggle-test.md'), undefined);
-  assert.equal(scheduler.getFollowUpGrant(room, SOURCE), grantAfter, 'new grant must remain unspent');
+test('delegated scheduling: turning the switch off invalidates requests and summaries in progress, even after re-enabling', (t) => {
+  const f = makeQueuedFixture(t, { boards: delegatedBoards });
+  const { room, scheduler } = f;
+  f.writeQueueFile('follow.md', {});
+  assert.equal(proposedBooking(f, 'follow.md').reason, 'switch off');
+  setAgentStarts(f, true);
+  const policy = scheduler.agentStartPolicy(room);
+  const { request } = proposedBooking(f, 'follow.md', { policy });
+  setAgentStarts(f, false);
+  assert.equal(proposedBooking(f, 'follow.md', { policy }).reason, 'switch off');
+  assert.throws(() => scheduler.scheduleDelegatedQueue(room, request), /is off/);
+  setAgentStarts(f, true);
+  assert.equal(proposedBooking(f, 'follow.md', { policy }).reason, 'switch changed');
+  assert.throws(() => scheduler.scheduleDelegatedQueue(room, request), /turned off during the summary/);
+  assert.equal(scheduler.agentStartPolicy(room).remaining, 3);
+  assert.deepEqual(scheduler.getSchedule(room).queued, []);
 });
 
-test('delegated scheduling: agreed summary schedules follow-up, spends permission atomically across restart/cancel, and ignores it without permission', async (t) => {
-  const ui = await import('../src/ui.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'delegated-sched-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
-  const boardName = '2026-12-13-origin-sprint';
-  const boardDir = join(root, 'discussions', boardName);
-  mkdirSync(boardDir, { recursive: true });
-  const otherBoardDir = join(root, 'discussions', '2026-12-13-other-sprint');
-  mkdirSync(otherBoardDir, { recursive: true });
-
-  const notes = [];
-  const makeCtx = (overrides = {}) => ({
-    cwd: root,
-    scheduleFile: join(root, 'schedule.json'),
-    queueStateFile: join(root, 'queue.json'),
-    board: { name: boardName, dir: boardDir, title: 'Origin Sprint' },
-    state: { transcript: [], seen: new Map() },
-    room: { agents: [{ name: 'Claude', provider: 'claude' }, { name: 'Codex', provider: 'codex' }] },
-    worker: { name: 'Worker', provider: 'codex' },
-    screen: { clients: new Set() },
-    docs: { broadcast: (_screen, ev) => { if (ev?.type === 'note') notes.push(ev.text); } },
-    noScreen: true,
-    ...overrides,
+test('delegated scheduling: an atomic write and a second count check guard the last start, and replay stays spent after Cancel and Restart', (t) => {
+  const f = makeQueuedFixture(t, { boards: delegatedBoards });
+  const { room, scheduler } = f;
+  setAgentStarts(f, true);
+  for (const id of ['first.md', 'second.md', 'third.md', 'fourth.md']) f.writeQueueFile(id, {});
+  const book = (id) => scheduler.scheduleDelegatedQueue(room, proposedBooking(f, id).request);
+  assert.equal(book('first.md').remaining, 2);
+  assert.equal(book('second.md').remaining, 1);
+  const third = proposedBooking(f, 'third.md').request;
+  const fourth = proposedBooking(f, 'fourth.md').request;
+  const saved = readFileSync(room.scheduleFile, 'utf8');
+  const rename = fs.renameSync;
+  const failSave = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === room.scheduleFile) throw new Error('test write failure');
+    return rename(from, to);
   });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => scheduler.scheduleDelegatedQueue(room, third), /test write failure/);
+  } finally {
+    failSave.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(readFileSync(room.scheduleFile, 'utf8'), saved);
+  assert.equal(scheduler.scheduleDelegatedQueue(room, third).remaining, 0);
+  assert.throws(() => scheduler.scheduleDelegatedQueue(room, fourth), /no starts left/);
+  assert.equal(proposedBooking(f, 'fourth.md').reason, 'no starts left');
+  assert.equal(scheduler.getSchedule(room).queued.length, 3);
 
-  const writeQ = (id, fields) => {
-    const dir = join(root, 'discussions', 'queue');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, id), serializeQueuedBoardMarkdown({
-      kind: 'workbench',
-      title: 'Follow-up fix',
-      why: 'Clean up',
-      from: `discussions/${boardName}`,
-      by: 'Claude',
-      date: '2026-12-13',
-      body: 'Fix the edge case.',
-      ...fields,
-    }));
-  };
-
-  const ctx = makeCtx();
-  // Workbench cannot enable permission.
-  assert.throws(() => ui.setFollowUpPermission(makeCtx({ state: { workbench: true, transcript: [], seen: new Map() } }), true), /Workbenches cannot schedule/);
-
-  writeQ('follow.md', {});
-  const summaryText = `**Agreed**\n- Ready for follow-up.\n\nSchedule: discussions/queue/follow.md at 2026-12-20 09:30`;
-  const snap = { queueId: 'follow.md', approved: { kind: 'workbench', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Fix the edge case.' } };
-  // Permission off: ignored with its note, nothing booked (each ignore reason is tested at the Schedule boundary).
-  const noPerm = ui.applyDelegatedSchedule(ctx, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap });
-  assert.equal(noPerm.scheduled, false);
-  assert.equal(noPerm.reason, 'permission off');
-  assert.equal(notes.at(-1), 'Ignored Schedule line in summary: Allow one scheduled follow-up is not enabled for this board.');
-  assert.equal(ui.getSchedule(ctx).queued.length, 0);
-
-  // Enable permission and verify it persists in schedule.json across a fresh ctx (restart),
-  // with NO file written inside the board folder.
-  assert.equal(ui.setFollowUpPermission(ctx, true), true);
-  assert.deepEqual(readdirSync(boardDir), []);
-  assert.equal(ui.isFollowUpAllowed(makeCtx()), true);
-
-  // Agreed summary schedules the follow-up, records delegated metadata, and spends permission.
-  const scheduled = ui.applyDelegatedSchedule(ctx, { result: { outcome: 'agreed', text: summaryText }, snapshot: snap });
-  assert.equal(scheduled.scheduled, true);
-  assert.equal(ui.isFollowUpAllowed(ctx), false);
-  const appts = ui.getSchedule(ctx).queued;
-  assert.equal(appts.length, 1);
-  assert.equal(appts[0].id, 'follow.md');
-  assert.deepEqual(appts[0].delegated, { board: `discussions/${boardName}`, boardTitle: 'Origin Sprint' });
-  assert.equal(notes.at(-1), 'Scheduled follow-up queued board by agreement: Follow-up fix (2026-12-20 09:30).');
-
-  // Replaying the same agreed summary after a restart (with its original grantId) leaves
-  // exactly one appointment and the permission spent!
-  const restartedCtx = makeCtx();
-  assert.equal(ui.isFollowUpAllowed(restartedCtx), false);
-  const replayed = ui.applyDelegatedSchedule(restartedCtx, {
-    result: { outcome: 'agreed', text: summaryText },
-    snapshot: snap,
-    grantId: scheduled.grantId,
-  });
-  assert.equal(replayed.scheduled, false);
-  assert.equal(replayed.duplicate, true);
-  assert.equal(ui.getSchedule(restartedCtx).queued.length, 1);
-  assert.equal(ui.isFollowUpAllowed(restartedCtx), false);
-
-  // Cancelling / removing the appointment does NOT return the spent permission.
-  ui.saveSchedule(ctx, { action: 'cancelQueued', queueId: 'follow.md' });
-  assert.equal(ui.getSchedule(ctx).queued.length, 0);
-  assert.equal(ui.isFollowUpAllowed(makeCtx()), false);
-
-  // A new board started from the appointment gets no permission of its own.
-  const childDir = join(root, 'discussions', '2026-12-13-follow-up-fix');
-  mkdirSync(childDir, { recursive: true });
-  const childCtx = makeCtx({ board: { name: '2026-12-13-follow-up-fix', dir: childDir, title: 'Follow-up fix' } });
-  assert.equal(ui.isFollowUpAllowed(childCtx), false);
+  scheduler.saveSchedule(room, { action: 'cancelQueued', queueId: 'first.md' });
+  const restarted = createScheduler({ boards: delegatedBoards, queue: f.queue });
+  assert.deepEqual(restarted.agentStartPolicy(room), { enabled: true, remaining: 0, revision: 1 });
+  assert.deepEqual(proposedBooking({ room, scheduler: restarted }, 'first.md'), { scheduled: false, duplicate: true });
+  assert.equal(restarted.getSchedule(room).queued.length, 2);
 });
 
-test('delegated scheduling: preserves existing active appointment, and blocks spoofed delegated on manual scheduleQueue', async (t) => {
-  const ui = await import('../src/ui.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'delegated-guards-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
-  const boardName = '2026-12-13-guard-sprint';
-  const boardDir = join(root, 'discussions', boardName);
-  mkdirSync(boardDir, { recursive: true });
-
-  const notes = [];
-  const makeCtx = () => ({
-    cwd: root,
-    scheduleFile: join(root, 'schedule.json'),
-    queueStateFile: join(root, 'queue.json'),
-    board: { name: boardName, dir: boardDir, title: 'Guard Sprint' },
-    state: { transcript: [], seen: new Map() },
-    room: { agents: [{ name: 'Claude', provider: 'claude' }, { name: 'Codex', provider: 'codex' }] },
-    worker: { name: 'Worker', provider: 'codex' },
-    screen: { clients: new Set() },
-    docs: { broadcast: (_screen, ev) => { if (ev?.type === 'note') notes.push(ev.text); } },
-    noScreen: true,
+test('delegated scheduling: preserves an active User appointment and ignores spoofed provenance on manual scheduleQueue', (t) => {
+  const f = makeQueuedFixture(t, { boards: delegatedBoards });
+  const { room, scheduler } = f;
+  f.writeQueueFile('existing.md', {});
+  setAgentStarts(f, true);
+  const startAt = new Date(2026, 11, 25, 10).toISOString();
+  scheduler.saveSchedule(room, {
+    action: 'scheduleQueue', queueId: 'existing.md', startAt, approved: approvedOf(),
+    delegated: { board: SOURCE, boardTitle: 'Spoofed', summaryId: 'spoof' },
   });
-
-  const qDir = join(root, 'discussions', 'queue');
-  mkdirSync(qDir, { recursive: true });
-  writeFileSync(join(qDir, 'existing.md'), serializeQueuedBoardMarkdown({
-    kind: 'sprint',
-    title: 'Already scheduled',
-    why: 'Keep existing',
-    from: `discussions/${boardName}`,
-    by: 'Claude',
-    date: '2026-12-13',
-    body: 'Existing body.',
-  }));
-
-  const ctx = makeCtx();
-  const manualStartAt = new Date(2026, 11, 25, 10, 0, 0).toISOString();
-
-  // Grant permission; confirm no file is created in the board folder.
-  ui.setFollowUpPermission(ctx, true);
-  assert.deepEqual(readdirSync(boardDir), []);
-  const grantBefore = ui.readSchedule(ctx).followUpGrants[`discussions/${boardName}`];
-  assert.ok(grantBefore);
-
-  // 1. Manual scheduleQueue ignores client-supplied `delegated` and never spends the grant.
-  ui.saveSchedule(ctx, {
-    action: 'scheduleQueue',
-    queueId: 'existing.md',
-    title: 'Already scheduled',
-    startAt: manualStartAt,
-    approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Existing body.' },
-    delegated: { board: `discussions/${boardName}`, boardTitle: 'Spoofed', grantId: grantBefore, summaryId: 'spoof' },
-  });
-  const manualAppt = ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md');
-  assert.equal(manualAppt.delegated, null);
-  assert.equal(manualAppt.startAt, manualStartAt);
-  assert.equal(ui.isFollowUpAllowed(ctx), true, 'manual scheduleQueue must not spend the board grant');
-
-  // 2. Delegated summary targeting an already-scheduled queue file keeps the existing appointment untouched and leaves permission unspent.
-  const collideRes = ui.applyDelegatedSchedule(ctx, {
-    result: { outcome: 'agreed', text: '**Agreed**\n- Go.\n\nSchedule: discussions/queue/existing.md at 2026-12-20 08:00' },
-    snapshot: { queueId: 'existing.md', approved: { kind: 'sprint', researchKind: { deep: false, theoretical: false }, from: `discussions/${boardName}`, body: 'Existing body.' } },
-    grantId: grantBefore,
-  });
-  assert.equal(collideRes.scheduled, false);
-  assert.equal(collideRes.ignored, true);
-  assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md').startAt, manualStartAt);
-  assert.equal(ui.getSchedule(ctx).queued.find((q) => q.id === 'existing.md').delegated, null);
-  assert.equal(ui.isFollowUpAllowed(ctx), true, 'permission must stay unspent when an active appointment already exists');
+  const [manual] = scheduler.getSchedule(room).queued;
+  assert.equal(manual.delegated, null);
+  assert.equal(manual.startAt, startAt);
+  assert.equal(scheduler.agentStartPolicy(room).remaining, 3);
+  assert.throws(() => scheduler.scheduleDelegatedQueue(room, proposedBooking(f, 'existing.md').request), /already has an active scheduled start/);
+  assert.deepEqual(scheduler.getSchedule(room).queued, [manual]);
+  assert.equal(scheduler.agentStartPolicy(room).remaining, 3);
 });
 
-test('openBoard clears stale follow-up grant on reused board path and preserves explicit pre-first-message grant', async (t) => {
-  const { createBoards } = await import('../src/boards.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'reused-board-grant-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const room = { root, scheduleFile: join(root, 'schedule.json') };
-  const scheduler = createScheduler({ boardKinds });
+for (const duringPreflight of [false, true]) {
+  test(`delegated scheduling: disabling ${duringPreflight ? 'during preflight' : 'before a due start'} keeps the queue file and the User booking`, async (t) => {
+    let releasePrompt;
+    let enteredPrompt;
+    const startedPrompt = new Promise((resolve) => { enteredPrompt = resolve; });
+    const f = makeQueuedFixture(t, {
+      boards: delegatedBoards,
+      providers: { testPrompt: async () => {
+        if (duringPreflight && !releasePrompt) {
+          await new Promise((resolve) => { releasePrompt = resolve; enteredPrompt(); });
+        }
+        return { outcome: 'ok' };
+      } },
+    });
+    const { room, scheduler, startCalls } = f;
+    const now = new Date(2026, 11, 14, 8);
+    const later = new Date(2026, 11, 15, 8);
+    for (const id of ['delegated.md', 'manual.md']) f.writeQueueFile(id, {});
+    setAgentStarts(f, true);
+    scheduler.scheduleDelegatedQueue(room, proposedBooking(f, 'delegated.md').request);
+    scheduler.saveSchedule(room, { action: 'scheduleQueue', queueId: 'manual.md', startAt: later.toISOString(), approved: approvedOf() });
+    let preflight;
+    if (duringPreflight) {
+      preflight = scheduler.checkSchedule(room, now);
+      await startedPrompt;
+      assert.equal(scheduler.getSchedule(room).queued.find((q) => q.id === 'delegated.md').running, false);
+    }
+    setAgentStarts(f, false);
+    releasePrompt?.();
+    await (preflight ?? scheduler.checkSchedule(room, now));
+    assert.deepEqual(startCalls, []);
+    assert.deepEqual(scheduler.getSchedule(room).queued.map((q) => q.id), ['manual.md']);
+    assert.equal(scheduler.agentStartPolicy(room).remaining, 2);
+    assert.ok(existsSync(join(room.root, 'discussions', 'queue', 'delegated.md')));
+    await scheduler.checkSchedule(room, later);
+    assert.deepEqual(startCalls.map(({ queuedBoard }) => queuedBoard.id), ['manual.md']);
+  });
+}
 
-  const pad = (n) => String(n).padStart(2, '0');
-  const boards = createBoards({
-    boardKinds,
-    checkpointsStore: { checkpoints: () => [], readCheckpoint: () => null, writeCheckpoint: () => {}, clearMerged: () => {} },
-    workerFacts: {},
-    day: () => '2026-12-13',
-    hhmm: () => '1000',
-    pad,
-    slug: (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
-    SCHEDULE_TIME_RE: /^(?:[01]\d|2[0-3]):[0-5]\d$/,
-    readSchedule: () => scheduler.readSchedule(room),
-    siblings: (c) => [c],
-    multi: () => false,
-    fresh: () => true,
-    ownerOf: () => 'o',
-    originLabel: () => 'o',
-    baseKey: () => root,
-    roomPath: () => '/r/test/',
-    roomDefaults: () => ({ agents: 'claude', worker: 'claude' }),
-    parseSpec: () => ({ name: 'A', provider: 'claude', model: '' }),
-    specFor: () => 'claude',
-    load: async () => ({}),
-    wire: () => {},
-    note: () => {},
-    out: () => {},
-    red: (s) => s,
-    dim: (s) => s,
-    bold: (s) => s,
-    log: () => {},
-    toScreen: () => {},
-    showHeader: () => {},
-    runRound: async () => ({}),
-    refreshWorker: async () => {},
-    laneOf: () => null,
-    boardsWorkshop: idleBoardsWorkshop(),
-    plural: (n, s) => `${n} ${s}`,
-    cleanupMergedOnClose: async () => {},
-    refreshQuota: async () => {},
-    pushReplica: async () => {},
-    startThinking: () => {},
-    stopThinking: () => {},
-    setScreenThinking: () => {},
-    when: () => '2026-12-13 10:00',
-    describe: () => 'Claude',
-    writeSchedule: (_c, d) => scheduler.writeSchedule(room, d),
-    broadcastSchedule: () => scheduler.broadcastSchedule(room),
-    persistFollowUpGrant: (c, boardRef, grantId) => {
-      c.state.allowScheduledFollowUp = null;
-      scheduler.setFollowUpGrant(room, boardRef, !!grantId, grantId || null);
+test('delegated scheduling: an old booked appointment still launches with the room switch defaulting off and a running board continues', async (t) => {
+  let complete;
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const f = makeQueuedFixture(t, {
+    boards: delegatedBoards,
+    startQueuedBoard: async (_room, req) => {
+      const boardRef = 'discussions/2026-12-14-legacy';
+      req.onBoardCreated(boardRef);
+      req.onBeforeSend(boardRef);
+      req.onAccepted(boardRef);
+      req.onFirstTurn({ boardName: boardRef, boardTitle: 'Legacy' });
+      const completion = new Promise((resolve) => {
+        complete = () => resolve({ status: 'ran', boardName: boardRef, boardTitle: 'Legacy' });
+      });
+      entered();
+      return { boardRef, completion };
     },
-    pageOf: () => '/r/test/__room',
-    modelLabel: () => '',
-    currentSettings: () => ({}),
-    saveClosed: () => {},
   });
-
-  const makeNewCtx = (preGrant = null) => ({
-    cwd: root,
-    board: null,
-    logPath: null,
-    state: { transcript: [], seen: new Map(), ...(preGrant ? { allowScheduledFollowUp: preGrant } : {}) },
-    room: { agents: [{ name: 'Claude', provider: 'claude' }] },
-    worker: { name: 'Worker', provider: 'codex' },
-    suggestTitle: async () => ({ title: 'Same Title' }),
-    noScreen: true,
-  });
-
-  // 1. Create board, grant permission, then delete its folder (leaving stale grant in schedule.json).
-  const ctx1 = makeNewCtx();
-  assert.equal(await boards.openBoard(ctx1, 'First message'), true);
-  const reusedRef = boards.folderOf(ctx1);
-  assert.equal(reusedRef, 'discussions/2026-12-13-same-title');
-  const staleGrant = scheduler.setFollowUpGrant(room, reusedRef, true);
-  assert.equal(scheduler.getFollowUpGrant(room, reusedRef), staleGrant);
-  rmSync(ctx1.board.dir, { recursive: true, force: true });
-
-  // 2. Create a new board at the same path without pre-first-message permission -> stale grant is cleared.
-  const ctx2 = makeNewCtx();
-  assert.equal(await boards.openBoard(ctx2, 'Second message'), true);
-  assert.equal(boards.folderOf(ctx2), reusedRef);
-  assert.equal(scheduler.getFollowUpGrant(room, reusedRef), null);
-
-  // 3. Grant permission again, delete folder, then create a new board at the same path WITH an explicit pre-first-message grant -> keeps the new grant.
-  const oldGrant2 = scheduler.setFollowUpGrant(room, reusedRef, true);
-  rmSync(ctx2.board.dir, { recursive: true, force: true });
-  const explicitGrant = 'explicit12345678';
-  const ctx3 = makeNewCtx(explicitGrant);
-  assert.equal(await boards.openBoard(ctx3, 'Third message'), true);
-  assert.equal(boards.folderOf(ctx3), reusedRef);
-  assert.notEqual(explicitGrant, oldGrant2);
-  assert.equal(scheduler.getFollowUpGrant(room, reusedRef), explicitGrant);
+  const { room, scheduler } = f;
+  const now = new Date(2026, 11, 14, 8);
+  f.writeQueueFile('legacy.md', {});
+  writeFileSync(room.scheduleFile, JSON.stringify({
+    version: 1, quotaFloor: 42, tasks: [], followUpGrants: { [SOURCE]: 'old-grant' }, spentGrants: {},
+    queued: { 'legacy.md': {
+      appointmentId: 'old-appointment', startAt: now.toISOString(), title: 'Legacy', approved: approvedOf(), state: 'scheduled',
+      delegated: { board: SOURCE, boardTitle: 'Source', grantId: 'old-grant', summaryId: 'old-summary' },
+    } },
+  }));
+  assert.equal(scheduler.getSchedule(room).agentsMayStartBoards, false);
+  assert.equal(scheduler.getSchedule(room).quotaFloor, 42);
+  const check = scheduler.checkSchedule(room, now);
+  await started;
+  setAgentStarts(f, true);
+  setAgentStarts(f, false);
+  assert.equal(scheduler.getSchedule(room).queued[0].state, 'running');
+  assert.equal(f.startCalls[0].delegatedAppointmentId, 'old-appointment');
+  complete();
+  await check;
+  assert.equal(scheduler.getSchedule(room).queued[0].state, 'done');
+  assert.doesNotMatch(readFileSync(room.scheduleFile, 'utf8'), /followUpGrants|spentGrants|grantId/);
 });
 
 test('scheduled queued workbench: keeps its recorded test failure after a later passing catch-up, and omits tested when no Tested: line was accepted', async (t) => {
@@ -1330,26 +1205,6 @@ test('scheduled queued workbench: keeps its recorded test failure after a later 
   const secondRun = scheduler.getSchedule(room).queued.find((q) => q.id === 'wb-no-tested.md');
   assert.equal(secondRun.lastRun.status, 'ran');
   assert.equal(secondRun.lastRun.tested, undefined);
-});
-
-test('activeFollowUpGrant checks agent-bearing kind, stored board grants, and unspent pending grants', (t) => {
-  const { room, scheduler } = makeQueuedFixture(t);
-  const boardRef = 'discussions/2026-12-16-source';
-  const stored = scheduler.setFollowUpGrant(room, boardRef, true);
-
-  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: false, boardRef, pendingGrant: 'pending1' }), null);
-  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef, pendingGrant: 'pending1' }), stored);
-  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: 'discussions/2026-12-16-other', pendingGrant: 'pending1' }), null);
-  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: null, pendingGrant: 'pending1' }), 'pending1');
-  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: null, pendingGrant: null }), null);
-
-  const data = scheduler.readSchedule(room);
-  data.spentGrants.pending1 = { board: boardRef, summaryId: 's1', queueId: 'q.md', at: '2026-12-16T00:00:00.000Z' };
-  data.spentGrants[stored] = { board: boardRef, summaryId: 's2', queueId: 'q2.md', at: '2026-12-16T00:01:00.000Z' };
-  scheduler.writeSchedule(room, data);
-
-  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef, pendingGrant: 'pending1' }), null);
-  assert.equal(scheduler.activeFollowUpGrant(room, { hasAgents: true, boardRef: null, pendingGrant: 'pending1' }), null);
 });
 
 test('scheduledAttention maps tasks before queued boards with status, identity, board refs and fallback titles', (t) => {

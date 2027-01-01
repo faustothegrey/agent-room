@@ -31,7 +31,7 @@ flowchart LR
 - `src/screen-events.mjs` — typed room/message view shaping and live SSE broadcast helpers.
 - `src/docs.mjs`, `src/docs-routes.mjs`, `src/docs-http.mjs`, `src/docs-next.mjs` — reloadable HTTP facade, room input routes, file serving and Vite asset serving.
 - `src/docs-files.mjs` — file listing, Markdown diffs, CSV formulas, Mermaid/Vega-Lite rendering and reviewed-version storage.
-- `web/src/` — React room page (`App.tsx`), sidebar board list (`BoardList.tsx`, `BoardQueue.tsx`, `boardRowStatus.ts`), hold-to-talk voice input (`VoiceInputButton.tsx`) and service panes reading server-computed `boardPolicy`.
+- `web/src/` — React room page (`App.tsx`), sidebar board list (`BoardList.tsx`, `BoardQueue.tsx`, `boardRowStatus.ts`), hold-to-talk voice input (`VoiceInputButton.tsx`) and service panes reading server-computed `boardPolicy`. Schedule renders and saves the room’s Agents may start boards switch in `Services.tsx`.
 
 ## What remains hard to draw
 

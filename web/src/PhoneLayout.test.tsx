@@ -261,11 +261,10 @@ it('restores desktop Boards open state when Providers was opened on desktop, swi
   expect(app.classList.contains('list-collapsed')).toBe(false);
 });
 
-it('keeps phone title row to one status+autodev line, hides follow-up pill, and moves Continued from into Actions', () => {
+it('keeps phone title row to one status+autodev line, and moves Continued from into Actions', () => {
   const navigate = vi.fn();
   const richRoom = {
     ...room,
-    allowScheduledFollowUp: true,
     autoDev: { status: 'running', cycle: 1, max: 3, waiting: false },
     continuedFrom: { from: 'discussions/2026-12-20-origin', ref: 'discussions/2026-12-20-origin', kind: 'sprint', title: 'Origin board', status: 'open', url: '/r/my-room/origin/__room' },
   };
@@ -273,12 +272,11 @@ it('keeps phone title row to one status+autodev line, hides follow-up pill, and 
   render(<App version="one" refresh={() => {}} navigate={navigate} />);
   reset({ room: richRoom });
 
-  // Status + auto dev share one #disc-meta line; follow-up pill is absent from title row
+  // Status + auto dev share one #disc-meta line
   const meta = document.getElementById('disc-meta')!;
   expect(meta).toBeTruthy();
   expect(meta.contains(document.getElementById('disc-status'))).toBe(true);
   expect(meta.contains(document.getElementById('disc-autodev'))).toBe(true);
-  expect(document.getElementById('disc-followup')).toBeNull();
 
   // Continued from lives inside Actions menu and reuses the same handler
   const actionsMenu = document.getElementById('actions-menu')!;
@@ -290,10 +288,9 @@ it('keeps phone title row to one status+autodev line, hides follow-up pill, and 
   fireEvent.click(cfLink);
   expect(navigate).toHaveBeenCalledWith('/r/my-room/origin/__room');
 
-  // Above 600px: follow-up pill and Continued from return to #disc-info
+  // Above 600px: Continued from returns to #disc-info
   setWidth(1280);
   expect(document.getElementById('disc-meta')).toBeNull();
-  expect(document.getElementById('disc-followup')).toBeTruthy();
   expect(discInfo.contains(document.getElementById('disc-continued-from'))).toBe(true);
 });
 

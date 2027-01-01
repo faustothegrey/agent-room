@@ -54,5 +54,6 @@ replying.
 
 ## No worker
 An analysis board has no worker: do the reading, calculations, scripts and report writing
-yourselves. Rounds are capped at 10 laps per User message, with no automatic summary (manual
-`/summary` works).
+yourselves. Rounds are capped at 10 laps per User message. A newly queued follow-up can trigger a
+summary under the room's **Agents may start boards** rules in `group-chat.md`. The User can also
+ask for a summary with `/summary`.

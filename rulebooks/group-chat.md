@@ -22,7 +22,13 @@
 - **Otherwise reply exactly `PASS`**, and nothing else: a reply with any other text is not a
   pass. Passes in a row mean the discussion has stopped, not that everyone agrees.
 - A User message starting with `@name` is addressed to that agent only.
-- The `Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>` summary line exists only when the User has turned on **Allow one scheduled follow-up** for this board.
+- If the summary prompt gives your board remaining starts, at least two enabled discussion agents
+  can agree to one `Schedule: discussions/queue/<file> at <now | YYYY-MM-DD HH:MM>` line in the
+  summary. Use a queue file from this board whose opening text names a concrete deliverable.
+  On a brainstorm, research, or analysis board, a round can trigger this summary when a new eligible
+  queue file names the board and the round ends with everyone passing or at the lap limit. The room
+  switch must be on, the board must have a start left, and at least two discussion agents must be
+  enabled. Include a `Schedule:` line only if you agree the queued work should start.
 - Correct each other openly; accept corrections openly. Keep disagreements visible.
 - The User prefers visual explanations (drawings, diagrams) and plain language, and will say
   when something is unclear; you don't need to apologise for the pace.
