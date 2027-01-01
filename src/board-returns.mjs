@@ -1,7 +1,5 @@
-// Board return-trip tracking and delivery: remembers when a manually started queued board should
-// send its result back to its parent board, records its outcome once (on full merge, close, or
-// discard), delivers one agent-room message to the parent (now, after a running turn, or on
-// Continue/Resume), and reports waiting children for the parent's header.
+// Board return-trip tracking and delivery: keeps the parent waiting for one final result,
+// can deliver an independent early report, and routes both through the parent's board lifecycle.
 // Loaded by src/boards.mjs with its version tag so Reload replaces both together.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -81,6 +79,18 @@ export function createBoardReturns({
     }
   }
 
+  // The final delivery keeps its original fields and ID on the record so existing checkpoints
+  // still recognize it. An early report carries the same delivery fields under its own ID.
+  function findDelivery(records, id) {
+    const record = records.find((r) => r.id === id || (r.early && r.early.id === id));
+    if (!record) return null;
+    return { record, delivery: record.id === id ? record : record.early };
+  }
+
+  function pendingDelivery(delivery) {
+    return delivery?.status === 'pending-delivery' && !!delivery.result;
+  }
+
   function resolveRef(root, side) {
     if (!side?.ref) return { status: 'missing' };
     return resolveSourceBoard(root, side.ref, { transcript: side.transcript || null });
@@ -94,7 +104,7 @@ export function createBoardReturns({
     return fallback || resolved.name;
   }
 
-  // Registers (or updates) a waiting return record for a manually started queued child board.
+  // Registers (or updates) a waiting return record for a queued child board.
   // Idempotent per child directory so launch retries never create duplicate records.
   function registerReturn(ctx, { parentRef, childDir, childRef, childTitle }) {
     const parentResolved = resolveSourceBoard(ctx.cwd, parentRef);
@@ -106,11 +116,12 @@ export function createBoardReturns({
     if (parentReal === childReal) return null;
 
     const records = readRecords(ctx.cwd);
-    const existing = records.find((r) => {
-      if (r.status !== 'waiting') return false;
+    const sameChild = records.filter((r) => {
       const res = resolveRef(ctx.cwd, r.child);
       return res.status === 'found' && realOr(res.dir) === childReal;
     });
+    const existing = sameChild.find((r) => r.status === 'waiting');
+    if (!existing && sameChild.length) return sameChild.at(-1);
 
     const parentSide = {
       ref: parentResolved.ref,
@@ -180,6 +191,9 @@ export function createBoardReturns({
   }
 
   function formatReturnMessage(result) {
+    if (result.outcome === 'early-report') {
+      return `Early report from **${result.childTitle}** (\`${result.childRef}\`):\n\n${result.text}`;
+    }
     const lines = [];
     let outcomeText;
     if (result.outcome === 'merged') {
@@ -213,25 +227,25 @@ export function createBoardReturns({
     return lines.join('\n\n');
   }
 
-  function markDelivered(root, recordId) {
+  function markDelivered(root, deliveryId) {
     const records = readRecords(root);
-    const rec = records.find((r) => r.id === recordId);
-    if (!rec || rec.status === 'delivered') return false;
-    rec.status = 'delivered';
-    rec.deliveredAt = new Date().toISOString();
+    const delivery = findDelivery(records, deliveryId)?.delivery;
+    if (!pendingDelivery(delivery)) return false;
+    delivery.status = 'delivered';
+    delivery.deliveredAt = new Date().toISOString();
     writeRecords(root, records);
     return true;
   }
 
-  function markRoundStarted(root, recordIds) {
-    const idSet = new Set(recordIds);
+  function markRoundStarted(root, deliveryIds) {
     const records = readRecords(root);
     const started = [];
     const now = new Date().toISOString();
-    for (const rec of records) {
-      if (!idSet.has(rec.id) || rec.roundStartedAt) continue;
-      rec.roundStartedAt = now;
-      started.push(rec.id);
+    for (const id of deliveryIds) {
+      const delivery = findDelivery(records, id)?.delivery;
+      if (!delivery || delivery.roundStartedAt) continue;
+      delivery.roundStartedAt = now;
+      started.push(id);
     }
     if (started.length) writeRecords(root, records);
     return started;
@@ -300,12 +314,11 @@ export function createBoardReturns({
 
       const filterFresh = () => {
         const records = readRecords(openParent.cwd);
-        const byId = new Map(records.map((r) => [r.id, r]));
         const transcript = openParent.state?.transcript ?? [];
         return (openParent.pendingReturnRounds ?? []).filter((item) => {
           if (item.owner !== owner || item.afterCatchUp) return false;
-          const rec = byId.get(item.recordId);
-          if (!rec || rec.roundStartedAt || rec.catchUpStartedAt) return false;
+          const delivery = findDelivery(records, item.recordId)?.delivery;
+          if (!delivery || delivery.roundStartedAt || delivery.catchUpStartedAt) return false;
           const after = transcript.slice(item.transcriptIndex + 1);
           return !after.some((m) => !m?.returnId);
         });
@@ -314,6 +327,10 @@ export function createBoardReturns({
       let eligible = filterFresh();
       if (!eligible.length) {
         openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
+        return;
+      }
+      if (eligible.every((item) => item.roundOnly)) {
+        enqueueRoundSentinel(openParent);
         return;
       }
 
@@ -333,7 +350,7 @@ export function createBoardReturns({
       eligible = filterFresh();
       if (!eligible.length) return;
 
-      if (!info?.needsCatchUp) {
+      if (eligible.every((item) => item.roundOnly) || !info?.needsCatchUp) {
         enqueueRoundSentinel(openParent);
         return;
       }
@@ -369,9 +386,16 @@ export function createBoardReturns({
         }
       }
 
-      const recordIds = markCatchUpStarted(openParent.cwd, eligible.map((item) => item.recordId));
+      const catchUpIds = eligible.filter((item) => !item.roundOnly).map((item) => item.recordId);
+      if (!catchUpIds.length) {
+        enqueueRoundSentinel(openParent);
+        return;
+      }
+      const recordIds = markCatchUpStarted(openParent.cwd, catchUpIds);
       openParent.pendingReturnRounds = (openParent.pendingReturnRounds ?? []).filter((item) => item.owner !== owner || item.afterCatchUp);
       if (!recordIds.length) return;
+      // Early reports can share the subsequent round without triggering or claiming catch-up.
+      recordIds.push(...eligible.filter((item) => item.roundOnly).map((item) => item.recordId));
 
       const notice = `Catching up ${info.branch} with ${info.targetBranch} and rerunning tests because of the returned result…`;
       log(openParent, `_(${notice})_\n\n`);
@@ -457,17 +481,21 @@ export function createBoardReturns({
     return false;
   }
 
-  function queueReturnRound(openParent, recordId, transcriptIndex, { merged = false } = {}) {
+  function queueReturnRound(openParent, recordId, transcriptIndex, { merged = false, roundOnly = false } = {}) {
     if (!runRound || !returnRoundPrompt || !openParent.say) return false;
     if (openParent.activeReturnCatchUp && showsBoard(openParent, openParent.activeReturnCatchUp.owner)) {
-      const added = markCatchUpStarted(openParent.cwd, [recordId]);
-      if (added.length) openParent.activeReturnCatchUp.recordIds.push(recordId);
+      const activeIds = openParent.activeReturnCatchUp.recordIds;
+      if (roundOnly) {
+        if (isEligibleForReturnRound(openParent) && !activeIds.includes(recordId)) activeIds.push(recordId);
+      } else if (markCatchUpStarted(openParent.cwd, [recordId]).length) {
+        activeIds.push(recordId);
+      }
       return true;
     }
     if (!isEligibleForReturnRound(openParent)) return false;
     const queue = (openParent.pendingReturnRounds ??= []);
     if (!queue.some((item) => item.recordId === recordId)) {
-      queue.push({ recordId, transcriptIndex, owner: ownerOf(openParent), merged });
+      queue.push({ recordId, transcriptIndex, owner: ownerOf(openParent), merged, roundOnly });
     }
     if (merged && isSprintBoard(openParent) && inspectReturnCatchUp && catchUpWithBranch) {
       if (!openParent.returnPrepPending) {
@@ -495,8 +523,10 @@ export function createBoardReturns({
       const stillPending = [];
       for (const item of (ctx.pendingReturnRounds ?? []).splice(0)) {
         if (item.owner === currentOwner && !item.afterCatchUp && item.recordId) {
-          const added = markCatchUpStarted(ctx.cwd, [item.recordId]);
-          if (added.length) ctx.activeReturnCatchUp.recordIds.push(item.recordId);
+          const activeIds = ctx.activeReturnCatchUp.recordIds;
+          if (item.roundOnly ? !activeIds.includes(item.recordId) : markCatchUpStarted(ctx.cwd, [item.recordId]).length) {
+            activeIds.push(item.recordId);
+          }
         } else {
           stillPending.push(item);
         }
@@ -522,18 +552,17 @@ export function createBoardReturns({
 
     const filterEligible = () => {
       const records = readRecords(ctx.cwd);
-      const byId = new Map(records.map((r) => [r.id, r]));
       const transcript = ctx.state?.transcript ?? [];
       return forHere.filter((item) => {
         if (item.afterCatchUp) {
           const ids = Array.isArray(item.recordIds) ? item.recordIds : [];
           return ids.some((id) => {
-            const rec = byId.get(id);
-            return rec && !rec.roundStartedAt;
+            const delivery = findDelivery(records, id)?.delivery;
+            return delivery && !delivery.roundStartedAt;
           });
         }
-        const rec = byId.get(item.recordId);
-        if (!rec || rec.roundStartedAt) return false;
+        const delivery = findDelivery(records, item.recordId)?.delivery;
+        if (!delivery || delivery.roundStartedAt) return false;
         // Skip if agents or User already had a turn/message since this result arrived.
         const after = transcript.slice(item.transcriptIndex + 1);
         if (after.some((m) => !m?.returnId)) return false;
@@ -590,10 +619,11 @@ export function createBoardReturns({
     return true;
   }
 
-  function notifyClosedParent(ctx, record, parentResolved) {
-    if (record.notifiedClosedAt) return;
+  function notifyClosedParent(ctx, record, delivery, parentResolved) {
+    if (delivery.notifiedClosedAt) return;
     const parentTitle = boardTitleFor(ctx, parentResolved, record.parent.title);
-    const notice = `Result from ${record.result.childTitle} arrived for closed board ${parentTitle}. Resume ${parentTitle} to see it.`;
+    const label = delivery === record ? 'Result' : 'Early report';
+    const notice = `${label} from ${delivery.result.childTitle} arrived for closed board ${parentTitle}. Resume ${parentTitle} to see it.`;
     const openContexts = siblings(ctx).filter((c) => !c.stopped);
     if (openContexts.length) {
       for (const c of openContexts) note(c, notice);
@@ -601,20 +631,20 @@ export function createBoardReturns({
       note(ctx, notice);
     }
     const records = readRecords(ctx.cwd);
-    const stored = records.find((r) => r.id === record.id);
-    if (stored && stored.status === 'pending-delivery') {
+    const stored = findDelivery(records, delivery.id)?.delivery;
+    if (pendingDelivery(stored)) {
       stored.notifiedClosedAt = new Date().toISOString();
       writeRecords(ctx.cwd, records);
     }
   }
 
-  function deliverToOpenParent(openParent, record, { allowRound = false } = {}) {
-    if (alreadyInParent(openParent, record.id)) {
-      if (!openParent.shownReturns?.has(record.id)) markDelivered(openParent.cwd, record.id);
+  function deliverToOpenParent(openParent, delivery, { live = false, fromQueue = false } = {}) {
+    const { id, result } = delivery;
+    if (alreadyInParent(openParent, id)) {
+      if (!openParent.shownReturns?.has(id)) markDelivered(openParent.cwd, id);
       return false;
     }
-    const text = formatReturnMessage(record.result);
-    const message = { speaker: 'agent-room', text, returnId: record.id };
+    const message = { speaker: 'agent-room', text: formatReturnMessage(result), returnId: id };
 
     if (openParent.state?.workbench) {
       const label = originLabel(openParent);
@@ -623,7 +653,7 @@ export function createBoardReturns({
         ? postWorkbenchMessage(openParent, { message, origin: label, owner })
         : null;
       log(openParent, `**${message.speaker}**\n\n${message.text}\n\n`);
-      (openParent.shownReturns ??= new Set()).add(record.id);
+      (openParent.shownReturns ??= new Set()).add(id);
       let savedInCheckpoint = false;
       if (openParent.lastRound && saveable(openParent)) {
         saveCheckpoint(openParent, { rethrow: true });
@@ -638,17 +668,17 @@ export function createBoardReturns({
         }
       }
       if (savedInCheckpoint) {
-        markDelivered(openParent.cwd, record.id);
-        openParent.shownReturns.delete(record.id);
+        markDelivered(openParent.cwd, id);
+        openParent.shownReturns.delete(id);
       }
       showHeader(openParent);
       return true;
     }
 
-    if (openParent.busy && openParent.say) {
+    if (!fromQueue && openParent.busy && openParent.say) {
       const queue = (openParent.pendingReturns ??= []);
-      if (!queue.some((item) => item.recordId === record.id)) {
-        queue.push({ recordId: record.id, owner: ownerOf(openParent) });
+      if (!queue.some((item) => item.recordId === id)) {
+        queue.push({ recordId: id, owner: ownerOf(openParent) });
         openParent.say(BOARD_RETURN_DELIVER);
       }
       showHeader(openParent);
@@ -659,18 +689,19 @@ export function createBoardReturns({
     openParent.state.transcript.push(message);
     const transcriptIndex = openParent.state.transcript.length - 1;
     toScreen(openParent, { type: 'message', message: openParent.docs.messageView(message) });
-    (openParent.shownReturns ??= new Set()).add(record.id);
+    (openParent.shownReturns ??= new Set()).add(id);
     if (saveable(openParent)) {
       captureRound(openParent);
       if (!openParent.checkpointError) {
-        markDelivered(openParent.cwd, record.id);
-        openParent.shownReturns.delete(record.id);
+        markDelivered(openParent.cwd, id);
+        openParent.shownReturns.delete(id);
       }
     } else {
       showHeader(openParent);
     }
-    if (allowRound && !record.roundStartedAt && !record.catchUpStartedAt) {
-      queueReturnRound(openParent, record.id, transcriptIndex, { merged: record.result?.outcome === 'merged' });
+    const early = result.outcome === 'early-report';
+    if (live && (!early || delivery.allowRound) && !delivery.roundStartedAt && !delivery.catchUpStartedAt) {
+      queueReturnRound(openParent, id, transcriptIndex, { merged: result.outcome === 'merged', roundOnly: early });
     }
     return true;
   }
@@ -688,34 +719,15 @@ export function createBoardReturns({
       else showHeader(ctx);
       return true;
     }
-    const records = readRecords(ctx.cwd);
-    const rec = records.find((r) => r.id === item.recordId);
-    if (!rec || rec.status !== 'pending-delivery' || !rec.result) return false;
+    const found = findDelivery(readRecords(ctx.cwd), item.recordId);
+    if (!found || !pendingDelivery(found.delivery)) return false;
+    const { record, delivery } = found;
     if (!ctx.state?.brainstorm && ctx.board && isClosing(ctx, ctx.board.name)) {
-      const parentResolved = resolveRef(ctx.cwd, rec.parent);
-      if (parentResolved.status === 'found') notifyClosedParent(ctx, rec, parentResolved);
+      const parentResolved = resolveRef(ctx.cwd, record.parent);
+      if (parentResolved.status === 'found') notifyClosedParent(ctx, record, delivery, parentResolved);
       return false;
     }
-    if (alreadyInParent(ctx, rec.id)) {
-      if (!ctx.shownReturns?.has(rec.id)) markDelivered(ctx.cwd, rec.id);
-      return false;
-    }
-    const text = formatReturnMessage(rec.result);
-    const message = { speaker: 'agent-room', text, returnId: rec.id };
-    log(ctx, `**${message.speaker}**\n\n${message.text}\n\n`);
-    ctx.state.transcript.push(message);
-    toScreen(ctx, { type: 'message', message: ctx.docs.messageView(message) });
-    (ctx.shownReturns ??= new Set()).add(rec.id);
-    if (saveable(ctx)) {
-      captureRound(ctx);
-      if (!ctx.checkpointError) {
-        markDelivered(ctx.cwd, rec.id);
-        ctx.shownReturns.delete(rec.id);
-      }
-    } else {
-      showHeader(ctx);
-    }
-    return true;
+    return deliverToOpenParent(ctx, delivery, { fromQueue: true });
   }
 
   // Called after saveCheckpoint writes a checkpoint containing ctx's current chat/worker log:
@@ -730,8 +742,13 @@ export function createBoardReturns({
     return marked;
   }
 
-  function attemptDelivery(ctx, record) {
-    if (!record || record.status !== 'pending-delivery' || !record.result) return false;
+  function openContextFor(ctx, dir) {
+    const realDir = realOr(dir);
+    return siblings(ctx).find((c) => !c.stopped && c.board?.dir && realOr(c.board.dir) === realDir);
+  }
+
+  function attemptDelivery(ctx, record, delivery) {
+    if (!pendingDelivery(delivery)) return false;
     const parentResolved = resolveRef(ctx.cwd, record.parent);
     if (parentResolved.status !== 'found') {
       // Parent was deleted; stop trying to deliver.
@@ -742,20 +759,28 @@ export function createBoardReturns({
     }
     const parentIsClosing = parentResolved.rootDir === 'discussions' && isClosing(ctx, parentResolved.name);
     if (parentIsClosing) {
-      notifyClosedParent(ctx, record, parentResolved);
+      notifyClosedParent(ctx, record, delivery, parentResolved);
       return false;
     }
-    const parentReal = realOr(parentResolved.dir);
-    const openParent = siblings(ctx).find((c) => !c.stopped && c.board?.dir && realOr(c.board.dir) === parentReal);
+    const openParent = openContextFor(ctx, parentResolved.dir);
     if (openParent) {
-      return deliverToOpenParent(openParent, record, { allowRound: true });
+      return deliverToOpenParent(openParent, delivery, { live: true });
     }
 
     const isClosed = parentResolved.rootDir === 'discussions' && closedBoards(ctx).includes(parentResolved.name);
     if (isClosed) {
-      notifyClosedParent(ctx, record, parentResolved);
+      notifyClosedParent(ctx, record, delivery, parentResolved);
     }
     return false;
+  }
+
+  function tryDelivery(ctx, record, delivery) {
+    try {
+      attemptDelivery(ctx, record, delivery);
+    } catch (err) {
+      const label = delivery === record ? 'result' : 'early report';
+      note(ctx, `✗ Could not deliver ${label} from ${delivery.result.childTitle} to ${record.parent.title}: ${err.message || err}. The ${label} was kept so it can be retried.`, true);
+    }
   }
 
   // Delivers any pending results targeting `ctx`'s currently open board (called on Continue / Resume / Start fresh / aborted Close).
@@ -766,10 +791,13 @@ export function createBoardReturns({
     const records = readRecords(ctx.cwd);
     let delivered = 0;
     for (const rec of records) {
-      if (rec.status !== 'pending-delivery' || !rec.result) continue;
+      const pending = [rec.early, rec].filter(pendingDelivery);
+      if (!pending.length) continue;
       const parentResolved = resolveRef(ctx.cwd, rec.parent);
       if (parentResolved.status === 'found' && realOr(parentResolved.dir) === targetReal) {
-        if (deliverToOpenParent(ctx, rec)) delivered++;
+        for (const delivery of pending) {
+          if (deliverToOpenParent(ctx, delivery)) delivered++;
+        }
       }
     }
     return delivered;
@@ -795,15 +823,59 @@ export function createBoardReturns({
     return { pointer: `${childResolved.ref}/`, summaryText: null, summaryMeta: null };
   }
 
-  function completeWaitingChild(ctx, { childDir, childRef, childTitle, childKind, outcome, commit = null, targetBranch = null, reason = null, isClosed = false, summary = null }) {
+  function waitingForChild(root, records, childDir) {
     const childReal = realOr(childDir);
-    if (!childReal) return false;
-    const records = readRecords(ctx.cwd);
-    const matching = records.filter((r) => {
+    if (!childReal) return [];
+    return records.filter((r) => {
       if (r.status !== 'waiting') return false;
-      const res = resolveRef(ctx.cwd, r.child);
+      const res = resolveRef(root, r.child);
       return res.status === 'found' && realOr(res.dir) === childReal;
     });
+  }
+
+  function recordEarlyReport(ctx, { childDir, text, allowRound = false }) {
+    if (typeof text !== 'string' || !text.trim()) return false;
+    const records = readRecords(ctx.cwd);
+    const matching = waitingForChild(ctx.cwd, records, childDir).filter((record) => !record.early);
+    if (!matching.length) return false;
+
+    for (const record of matching) {
+      const child = resolveRef(ctx.cwd, record.child);
+      record.early = {
+        id: randomUUID(),
+        status: 'pending-delivery',
+        result: {
+          outcome: 'early-report',
+          childTitle: boardTitleFor(ctx, child, record.child.title),
+          childRef: child.ref,
+          text,
+        },
+        allowRound: allowRound === true,
+        deliveredAt: null,
+        notifiedClosedAt: null,
+        roundStartedAt: null,
+        catchUpStartedAt: null,
+      };
+    }
+    writeRecords(ctx.cwd, records);
+    for (const record of matching) tryDelivery(ctx, record, record.early);
+    return true;
+  }
+
+  function earlyReportWasShown(ctx, record) {
+    const { id, status } = record.early;
+    if (status === 'delivered') return true;
+    const parent = resolveRef(ctx.cwd, record.parent);
+    if (parent.status !== 'found') return false;
+    if (alreadyInParent(openContextFor(ctx, parent.dir), id)) return true;
+    const saved = readCheckpoint(ctx, parent.key);
+    return [saved?.state?.transcript, saved?.worker].some((messages) =>
+      Array.isArray(messages) && messages.some((m) => m?.returnId === id));
+  }
+
+  function completeWaitingChild(ctx, { childDir, childRef, childTitle, childKind, outcome, commit = null, targetBranch = null, reason = null, isClosed = false, summary = null }) {
+    const records = readRecords(ctx.cwd);
+    const matching = waitingForChild(ctx.cwd, records, childDir);
     if (!matching.length) return false;
 
     const childResolved = resolveSourceBoard(ctx.cwd, childRef) || { status: 'found', ref: childRef, dir: childDir, kind: childKind, key: childKind === 'brainstorm' ? childRef : childRef.split('/').at(-1), name: childRef.split('/').at(-1) };
@@ -827,18 +899,13 @@ export function createBoardReturns({
     };
 
     for (const rec of matching) {
+      if (rec.early && !earlyReportWasShown(ctx, rec)) delete rec.early;
       rec.status = 'pending-delivery';
       rec.result = result;
     }
     writeRecords(ctx.cwd, records);
 
-    for (const rec of matching) {
-      try {
-        attemptDelivery(ctx, rec);
-      } catch (err) {
-        note(ctx, `✗ Could not deliver result from ${finalTitle} to ${rec.parent.title}: ${err.message || err}. The result was kept so it can be retried.`, true);
-      }
-    }
+    for (const rec of matching) tryDelivery(ctx, rec, rec);
     showHeader(ctx);
     return true;
   }
@@ -965,6 +1032,7 @@ export function createBoardReturns({
     registerReturn,
     removeWaitingForChild,
     cancelReturn,
+    recordEarlyReport,
     onBoardMerged,
     onBoardClosed,
     onBoardDeleted,
