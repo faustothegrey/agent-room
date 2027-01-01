@@ -355,14 +355,14 @@ function wire(ctx) {
     return queueWork(ctx, text);
   };
   // `researchKind`: the Deep / Theoretical choice sent with a new research board's first message.
-  ctx.screen.say = (line, confirmed, researchKind, staged) => {
+  ctx.screen.say = (line, confirmed, researchKind, staged, fromQueue = false) => {
     if (!line.trim().startsWith('/')) {
       autoDevInput(ctx, 'you sent a message');
       if (!staged) chooseResearchKind(ctx, researchKind);
     }
     // Quit room closes every discussion open in this folder.
     if (line.trim() === '/quit') for (const c of siblings(ctx)) if (c !== ctx) c.say?.('/quit');
-    return ctx.say(line, confirmed, staged && { ...staged, researchKind });
+    return ctx.say(line, confirmed, staged && { ...staged, researchKind }, fromQueue);
   };
   ctx.screen.newRoom = (body) => newRoom(ctx, body);
   ctx.screen.setPrimary = (on) => setPrimaryRoom(ctx, on);
@@ -1208,10 +1208,10 @@ function removedHint(command, name) {
   return `/${command} is now /resume ${n} (it continues where the sprint stopped, or starts from its handoff if it was never saved), or /fresh ${n} to start new sessions from its handoff.`;
 }
 
-export async function handleLine(line, ctx, staged) {
+export async function handleLine(line, ctx, staged, fromQueue = undefined) {
   if (staged) {
     try {
-      if (!ctx.state.workbench) return await handleMessage(line, ctx, staged);
+      if (!ctx.state.workbench) return await handleMessage(line, ctx, staged, fromQueue);
       const warning = await sendWorkbenchInstruction(ctx, line, staged);
       if (warning) note(ctx, `✗ ${warning} Nothing was sent.\n\n${line}\n`, true);
     }
@@ -1278,16 +1278,21 @@ export async function handleLine(line, ctx, staged) {
     return note(ctx, `${ctx.usage.usageReport({ totals: ctx.totals, agents: [...ctx.room.agents, ctx.worker], quota })}\n`);
   }
   if (!boardKinds.hasAgents(boardKinds.boardKindFromState(ctx.state))) return sendWorkbenchInstruction(ctx, line);
-  return handleMessage(line, ctx);
+  return handleMessage(line, ctx, undefined, fromQueue);
 }
 
-async function handleMessage(line, ctx, staged) {
+async function handleMessage(line, ctx, staged, fromQueue) {
   autoDevInput(ctx, 'you sent a message');
   // The session's first message opens its discussion, unless it names an unknown agent (runRound
   // then refuses it, and nothing is created).
   const to = /^@(\w[\w-]*)/.exec(line)?.[1].toLowerCase();
   const known = !to || ctx.room.agents.some((a) => a.name.toLowerCase() === to);
-  const roundOpts = ctx.queueAcceptWaiter?.text === line ? ctx.queueAcceptWaiter.roundOpts : null;
+  const matchingWaiter = ctx.queueAcceptWaiter?.text === line ? ctx.queueAcceptWaiter : null;
+  // Older input loops and in-memory callers may omit provenance. The current CLI passes
+  // it explicitly so a human message identical to the queued text remains human-authored.
+  const queueWaiter = fromQueue !== false ? matchingWaiter : null;
+  if (fromQueue && !queueWaiter) return;
+  const roundOpts = queueWaiter?.roundOpts;
   let completed = false;
   const finishRound = (result) => {
     if (completed || !roundOpts?.onDone) return;
@@ -1307,31 +1312,26 @@ async function handleMessage(line, ctx, staged) {
       if (staged) chooseResearchKind(ctx, staged.researchKind);
       const newBoard = !ctx.board;
       if (!ctx.logPath && !(await openBoard(ctx, line, newBoard ? staged?.folder : undefined))) {
-        rejectQueueWaiter(ctx, new Error('Could not open the board to record the opening message.'), { refused: true });
+        if (queueWaiter) rejectQueueWaiter(ctx, new Error('Could not open the board to record the opening message.'), { refused: true });
         return;
       }
       if (staged && !newBoard) {
         try { line = staged.placeIn(join(ctx.board.dir, 'files')); }
         catch (err) {
-          rejectQueueWaiter(ctx, err, { refused: true });
+          if (queueWaiter) rejectQueueWaiter(ctx, err, { refused: true });
           return note(ctx, `✗ Couldn't save the attachments: ${err.message}\nYour message was not sent. Here it is, to send again:\n\n${line}\n`, true);
         }
       }
     }
-    const result = await runRound(line, ctx, roundOpts ? {
-      beforeLap: roundOpts.beforeLap ?? null,
-      onFirstTurn: roundOpts.onFirstTurn ?? null,
-      suppressRoundAttention: !!roundOpts.suppressRoundAttention,
-      openingReturn: roundOpts.openingReturn,
-    } : undefined);
+    const result = await runRound(line, ctx, { ...roundOpts, queueWaiter, userAuthored: !queueWaiter });
     finishRound(result);
     return result;
   } catch (err) {
-    rejectQueueWaiter(ctx, err, { refused: true });
+    if (queueWaiter && ctx.queueAcceptWaiter === queueWaiter) rejectQueueWaiter(ctx, err, { refused: true });
     finishRound({ ending: 'failed', stoppedReason: null, failedError: err?.message || String(err) });
     throw err;
   } finally {
-    if (ctx.queueAcceptWaiter?.text === line) {
+    if (queueWaiter && ctx.queueAcceptWaiter === queueWaiter) {
       rejectQueueWaiter(ctx, new Error('The board did not record the opening message.'), { refused: true });
     }
     finishRound({ ending: 'failed', stoppedReason: null, failedError: 'The board did not finish the opening round.' });
@@ -1469,7 +1469,7 @@ async function runSummary(ctx, auto = false, extra, { deciding = false, onResult
 // `speaker`: who the opening message is from (the User, auto dev's "Worker report", or "Scheduler").
 // `run`: the auto dev run this round belongs to: it is always summarized, and the summary decides what's next.
 // `beforeLap`: optional async hook checked before each lap after the first; returning a reason stops the round early.
-async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = null, onFirstTurn = null, suppressRoundAttention = false, openingReturn = null } = {}) {
+async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = null, onFirstTurn = null, suppressRoundAttention = false, openingReturn = null, queueWaiter = null, userAuthored = false } = {}) {
   let started = 0;
   const roundStart = Date.now();
   let turns = 0;
@@ -1498,11 +1498,15 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
         const tokens = m.usage ? ` · ${ctx.usage.formatUsage(m.usage)}` : '';
         const secs = m.speaker === speaker ? '' : ` (${((Date.now() - started) / 1000).toFixed(0)}s${tokens})`;
         log(ctx, `**${m.speaker}**${m.error ? ' — failed' : ''}${secs}\n\n${m.text}\n\n`);
-        if (m === ctx.state.transcript[openingIndex] && m.speaker === speaker && ctx.queueAcceptWaiter?.text === m.text) {
-          const waiter = ctx.queueAcceptWaiter;
-          ctx.queueAcceptWaiter = null;
-          try { waiter.onAccepted?.(); } catch {}
-          waiter.resolve();
+        if (m === ctx.state.transcript[openingIndex] && m.speaker === speaker) {
+          if (queueWaiter && ctx.queueAcceptWaiter === queueWaiter) {
+            ctx.queueAcceptWaiter = null;
+            try { queueWaiter.onAccepted?.(); } catch {}
+            queueWaiter.resolve();
+          } else if (userAuthored && ctx.board) {
+            try { scheduler.resetBoardStarts(scheduleRoom(ctx), folderOf(ctx)); }
+            catch (err) { note(ctx, `✗ Could not save the board's remaining starts: ${err.message}`, true); }
+          }
         }
         if (m.speaker !== speaker) setScreenThinking(ctx, null);
         toScreen(ctx, { type: 'message', message: ctx.docs.messageView(m) }); // the page hides passes
@@ -1569,7 +1573,7 @@ async function runRound(line, ctx, { speaker = 'User', run = null, beforeLap = n
     return result;
   } catch (err) {
     // An unknown @name: nothing was sent or recorded.
-    rejectQueueWaiter(ctx, err, { refused: true });
+    if (queueWaiter && ctx.queueAcceptWaiter === queueWaiter) rejectQueueWaiter(ctx, err, { refused: true });
     showHeader(ctx);
     if (onFirstTurn && !started) out(ctx, red(`✗ ${err.message}`));
     else note(ctx, `✗ ${err.message}`, true);
@@ -2026,6 +2030,15 @@ const boards = boardsModule.createBoards({
     c.state.allowScheduledFollowUp = null;
     scheduler.setFollowUpGrant(scheduleRoom(c), boardRef, !!grantId, grantId || null);
   }, pageOf,
+  initializeBoardStarts: (c, ref, options) => scheduler.initializeBoardStarts(scheduleRoom(c), ref, options),
+  prepareBoardStartsDeletion: (c, ref) => {
+    const forget = scheduler.prepareBoardStartsDeletion(scheduleRoom(c), ref);
+    if (!forget) return null;
+    return () => {
+      try { forget(); }
+      catch (err) { note(c, `✗ Could not clear the deleted board's start count: ${err.message}`, true); }
+    };
+  },
   modelLabel, currentSettings, saveClosed,
   formatTrail: (c, dir) => trailViewFor(c, dir),
   reportedWorkerTests: laneModule.reportedWorkerTests,
@@ -2109,6 +2122,7 @@ const scheduler = schedulerModule.createScheduler({
     inspectResearchBoard: (room, boardName) => inspectResearchBoard(ctxForRoom(room), boardName),
     inspectQueuedBoard: (room, req) => inspectQueuedTarget(ctxForRoom(room), req),
     currentBoard: (room) => currentBoardFacts(ctxForRoom(room)),
+    boardStartIdentity: (room, ref, transcript) => boards.boardStartIdentity(ctxForRoom(room), ref, transcript),
     fromNamesCurrentBoard: (room, fromRef) => fromNamesBoard(ctxForRoom(room), fromRef),
     resolveSource: (room, from) => {
       const ref = typeof from === 'string' ? from.trim() : '';
@@ -2154,6 +2168,8 @@ const scheduler = schedulerModule.createScheduler({
 });
 export const scheduleFile = (ctx) => scheduler.scheduleFile(scheduleRoom(ctx));
 export const readSchedule = (ctx) => scheduler.readSchedule(scheduleRoom(ctx));
+export const readBoardStarts = (ctx, ref = folderOf(ctx)) => scheduler.readBoardStarts(scheduleRoom(ctx), ref);
+export const useBoardStart = (ctx, ref = folderOf(ctx)) => scheduler.useBoardStart(scheduleRoom(ctx), ref);
 export const getSchedule = (ctx) => scheduler.getSchedule(scheduleRoom(ctx));
 export const saveSchedule = (ctx, body) => scheduler.saveSchedule(scheduleRoom(ctx), body);
 export const runScheduledTask = (ctx, taskId, opts) => scheduler.runScheduledTask(scheduleRoom(ctx), taskId, opts);
@@ -2240,7 +2256,8 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
     onRefused?.();
     throw new Error(`Unknown agent @${to}.`);
   }
-  const sayFn = targetCtx.screen?.say ?? targetCtx.say;
+  const screenSay = targetCtx.screen?.say;
+  const sayFn = screenSay ?? targetCtx.say;
   if (typeof sayFn !== 'function') {
     onRefused?.();
     throw new Error('This board cannot accept messages.');
@@ -2276,7 +2293,9 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
   } : null;
   await new Promise((resolve, reject) => {
     targetCtx.queueAcceptWaiter = { text: queuedBoard.body, resolve, reject, onAccepted, onRefused, roundOpts };
-    Promise.resolve().then(() => sayFn(queuedBoard.body, false, queuedBoard.kind === 'research' ? queuedBoard.researchKind : undefined)).then(
+    Promise.resolve().then(() => screenSay
+      ? screenSay(queuedBoard.body, false, queuedBoard.kind === 'research' ? queuedBoard.researchKind : undefined, undefined, true)
+      : sayFn(queuedBoard.body, false, undefined, true)).then(
       (warning) => {
         if (typeof warning === 'string') rejectQueueWaiter(targetCtx, new Error(warning), { refused: true });
       },

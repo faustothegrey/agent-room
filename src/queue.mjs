@@ -530,7 +530,7 @@ export function createQueue({
         pendingBoardRef: pending?.boardRef ?? null,
         scheduled,
         sendBack: effectiveSendBack,
-        delegatedAppointmentId: scheduled && expectedApproved?.sendBack ? delegatedAppointmentId : null,
+        delegatedAppointmentId: scheduled && expectedApproved ? delegatedAppointmentId : null,
         beforeLap,
         onFirstTurn,
         onBoardCreated(boardRef) {

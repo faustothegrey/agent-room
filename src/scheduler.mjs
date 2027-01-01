@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import * as defaultBoardKinds from './board-kinds.mjs';
 const { normalizeTestEvidence } = await import(`./lanes.mjs${new URL(import.meta.url).search}`);
+const MAX_BOARD_STARTS = 3;
 
 export const SCHEDULE_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEDULE_EVERY_MS = 15_000;
@@ -98,7 +99,7 @@ export function createScheduler({
 
   function readSchedule(room) {
     const file = scheduleFile(room);
-    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {}, followUpGrants: {}, spentGrants: {} });
+    const empty = () => ({ version: 1, root: realpathSync(room.root), quotaFloor: DEFAULT_QUOTA_FLOOR, tasks: [], queued: {}, followUpGrants: {}, spentGrants: {}, boardStarts: [] });
     if (!existsSync(file)) return empty();
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'));
@@ -152,7 +153,10 @@ export function createScheduler({
           };
         }
       }
-      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued, followUpGrants, spentGrants };
+      const boardStarts = Array.isArray(parsed.boardStarts) ? parsed.boardStarts.filter((entry) =>
+        entry && typeof entry.ref === 'string' && typeof entry.transcript === 'string' && entry.transcript
+        && Number.isInteger(entry.remaining) && entry.remaining >= 0 && entry.remaining <= MAX_BOARD_STARTS) : [];
+      return { version: 1, root: realpathSync(room.root), quotaFloor, tasks, queued, followUpGrants, spentGrants, boardStarts };
     } catch {
       return empty();
     }
@@ -171,11 +175,79 @@ export function createScheduler({
         queued: data.queued ?? {},
         followUpGrants: data.followUpGrants ?? {},
         spentGrants: data.spentGrants ?? {},
+        boardStarts: data.boardStarts ?? [],
       }, null, 2) + '\n', { mode: 0o600 });
       renameSync(temp, file);
     } finally {
       if (existsSync(temp)) unlinkSync(temp);
     }
+  }
+
+  function startCountEntries(room, data, board, { checkTranscript = true } = {}) {
+    const name = basename(board.ref);
+    return data.boardStarts.filter(({ ref, transcript }) =>
+      basename(ref) === name && boards.boardStartIdentity(room, ref, checkTranscript ? transcript : null)?.dir === board.dir);
+  }
+
+  function readBoardStarts(room, ref) {
+    const board = boards?.boardStartIdentity?.(room, ref);
+    if (!board) return null;
+    return startCountEntries(room, readSchedule(room), board)[0]?.remaining ?? MAX_BOARD_STARTS;
+  }
+
+  function updateBoardStarts(room, ref, remainingFor) {
+    const board = boards?.boardStartIdentity?.(room, ref);
+    if (!board?.transcript) return null;
+    const data = readSchedule(room);
+    const [existing] = startCountEntries(room, data, board);
+    const remaining = remainingFor(existing?.remaining);
+    if (remaining === null) return null;
+    if (existing?.remaining !== remaining) {
+      if (existing) existing.remaining = remaining;
+      else data.boardStarts.push({ ref: board.ref, transcript: board.transcript, remaining });
+      writeSchedule(room, data);
+    }
+    return remaining;
+  }
+
+  function useBoardStart(room, ref) {
+    return updateBoardStarts(room, ref, (remaining = MAX_BOARD_STARTS) => remaining > 0 ? remaining - 1 : null);
+  }
+
+  function resetBoardStarts(room, ref) {
+    return updateBoardStarts(room, ref, () => MAX_BOARD_STARTS);
+  }
+
+  function initializeBoardStarts(room, ref, { fresh, delegated }) {
+    if (!fresh) {
+      if (delegated) updateBoardStarts(room, ref, (remaining = 0) => remaining);
+      return;
+    }
+    const board = boards?.boardStartIdentity?.(room, ref);
+    if (!board?.transcript) return;
+    const data = readSchedule(room);
+    // This directory was just claimed for a new board. Clear stale counts even when a
+    // previous board at the same path used exactly the same minute in its transcript name.
+    const stale = new Set(startCountEntries(room, data, board, { checkTranscript: false }));
+    const kept = data.boardStarts.filter((entry) => !stale.has(entry));
+    if (delegated) kept.push({ ref: board.ref, transcript: board.transcript, remaining: 0 });
+    if (!delegated && kept.length === data.boardStarts.length) return;
+    data.boardStarts = kept;
+    writeSchedule(room, data);
+  }
+
+  // Resolve the identity before the folder disappears. Only remove the count after deletion succeeds.
+  function prepareBoardStartsDeletion(room, ref) {
+    const board = boards?.boardStartIdentity?.(room, ref);
+    if (!board) return null;
+    const entries = startCountEntries(room, readSchedule(room), board);
+    if (!entries.length) return null;
+    return () => {
+      const data = readSchedule(room);
+      data.boardStarts = data.boardStarts.filter((entry) =>
+        !entries.some((old) => old.ref === entry.ref && old.transcript === entry.transcript));
+      writeSchedule(room, data);
+    };
   }
 
   function broadcastSchedule(room) {
@@ -930,7 +1002,7 @@ export function createScheduler({
           const launchResult = await queue.startQueuedBoard(room, queueId, freshAppt.approved.body, {
             scheduled: true,
             sendBack: !!freshAppt.approved.sendBack,
-            delegatedAppointmentId: freshAppt.delegated && freshAppt.approved.sendBack ? appointmentId : null,
+            delegatedAppointmentId: freshAppt.delegated ? appointmentId : null,
             expectedApproved: freshAppt.approved,
             beforeLap,
             onFirstTurn({ boardName, boardTitle } = {}) {
@@ -1078,6 +1150,11 @@ export function createScheduler({
     scheduleFile,
     readSchedule,
     writeSchedule,
+    readBoardStarts,
+    useBoardStart,
+    resetBoardStarts,
+    initializeBoardStarts,
+    prepareBoardStartsDeletion,
     broadcastSchedule,
     getSchedule,
     getQueuedSchedule,

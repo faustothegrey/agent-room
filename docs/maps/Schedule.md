@@ -19,7 +19,7 @@ flowchart LR
 
 ## Source files
 
-- `src/scheduler.mjs` — schedule storage, due checks, quota guard, scheduled run execution, attention items and delegated follow-up decisions. It waits for the opening round and summary or the first worker task, and asks Boards to recover a delegated return when it finds an interrupted appointment.
+- `src/scheduler.mjs` — schedule storage, due checks, quota guard, scheduled run execution, attention items and delegated follow-up decisions. It stores each board's remaining starts. It waits for the opening round and summary or the first worker task, and asks Boards to recover a delegated return when it finds an interrupted appointment.
 
 ## What remains hard to draw
 
