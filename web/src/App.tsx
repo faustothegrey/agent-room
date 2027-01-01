@@ -70,6 +70,7 @@ const BOARD_ICONS = new Map<string, { icon: string; label: string }>([
   ['analysis', { icon: '📊', label: 'Analysis' }],
   ['research', { icon: '🔬', label: 'Research' }],
   ['brainstorm', { icon: '💡', label: 'Brainstorm' }],
+  ['porch', { icon: '🪑', label: 'Porch' }],
 ]);
 const layoutKey = (folder: string, board: string) => 'agent-room:board-layout:' + JSON.stringify([folder, board]);
 const boardName = (path: string | null | undefined) => path?.replace(/\/+$/, '').split('/').at(-1) || null;
@@ -234,7 +235,7 @@ const displayTitle = (name: string | undefined, title: string | undefined) => {
   return saved && saved !== name ? saved : (name ?? '').replace(/^[0-9]{4}-[0-9]{2}-[0-9]{2}-/, '').replace(/-/g, ' ');
 };
 const binary = /\.(icns|ico|bmp|tiff?|heic|avif|zip|tar|gz|tgz|bz2|xz|7z|rar|zst|dmg|pkg|iso|bin|exe|dll|so|dylib|a|o|wasm|woff2?|ttf|otf|eot|mp3|wav|ogg|flac|m4a|aac|mp4|mov|webm|avi|mkv|sqlite3?|db|pyc|class|jar)$/i;
-const inBoard = (file: string) => { const p = file.split('/'); return (p[0] === 'discussions' || p[0] === 'brainstorms') && (/^\d{4}-\d{2}-\d{2}-/.test(p[1] || '') || p[1] === 'archive' || p[1] === 'deferred'); };
+const inBoard = (file: string) => { const p = file.split('/'); return (p[0] === 'porch' && p.length > 1) || (p[0] === 'discussions' || p[0] === 'brainstorms') && (/^\d{4}-\d{2}-\d{2}-/.test(p[1] || '') || p[1] === 'archive' || p[1] === 'deferred'); };
 function FileTree({ files, prefix, doc, unviewable, expanded, toggle, choose, openFolder }: { files: string[]; prefix: string; doc: string | null; unviewable: string[]; expanded: Set<string>; toggle: (path: string, open: boolean) => void; choose: (path: string) => void; openFolder?: (path: string) => void }) {
   const folders = [...new Set(files.filter((f) => f.includes('/')).map((f) => f.split('/')[0]))].sort();
   const entries = files.filter((f) => !f.includes('/')).sort();
@@ -1032,7 +1033,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     document.addEventListener('scroll', afterChange, true); document.addEventListener('keydown', key, true);
     return () => { cancelAnimationFrame(frame); document.removeEventListener('mousemove', refreshOutline, true); document.removeEventListener('click', click, true); document.removeEventListener('scroll', afterChange, true); document.removeEventListener('keydown', key, true); };
   }, [capturing]);
-  const shownBoard = JSON.stringify([room?.folder, room?.active, room?.workbench, room?.brainstorm, room?.research, room?.analysis, peek?.path, viewLayout?.name, viewLayout?.board]);
+  const shownBoard = JSON.stringify([room?.folder, room?.active, room?.workbench, room?.brainstorm, room?.research, room?.analysis, room?.boardPolicy?.current.kind === 'porch', peek?.path, viewLayout?.name, viewLayout?.board]);
   const previousBoard = useRef(shownBoard);
   // Keep the same voice-input board identity when a new unnamed board receives its first name in place
   // (room event with active: null -> path, no reset); any other board change bumps the key and discards.
@@ -1619,7 +1620,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
           if (event.file) setSubtab('document');
           else { setFocusTarget(null); setFocusCollapsed(false); setSubtab('explorer'); }
         } else if (!focusTargetRef.current) {
-          setSubtab(event.file ? 'document' : 'explorer'); if (event.file) openDocument();
+          setSubtab(event.file ? 'document' : 'explorer'); if (event.file && !event.background) openDocument();
         }
       } else if (event.type === 'room') {
         const prevRoom = roomRef.current;
@@ -1673,6 +1674,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
 
   const isDataAnalysis = room?.roomType === 'data-analysis';
   const policy = room?.boardPolicy ?? null;
+  const onPorch = policy?.current.kind === 'porch';
   const canCreate = (kind: BoardKind) => !!policy?.creatable.includes(kind);
   const title = (remote ? displayTitle(remote.line.name ?? undefined, remote.line.title ?? undefined) : displayTitle(peek?.name ?? room?.active?.split('/').at(-1), peek?.title ?? room?.board)) || 'agent-room';
   const titleKind = title === 'agent-room' ? null : remote ? remote.line.kind ?? null : peek ? peek.kind ?? null : policy?.current.kind ?? null;
@@ -1705,17 +1707,18 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       const rec = replica?.received.find((l) => l.board === d && l.node === node), mine = received?.board === d ? received : null;
       return displayTitle((mine?.name || rec?.local || rec?.name || d) ?? undefined, (mine?.title || rec?.title) ?? undefined) + ' · ' + rest.join('/');
     }
+    if (file.startsWith('porch/')) return 'Porch · ' + file.slice('porch/'.length);
     const p = file.split('/'), dated = (n: string | undefined) => /^\d{4}-\d{2}-\d{2}-/.test(n ?? '');
     if ((p[0] === 'discussions' || p[0] === 'brainstorms') && p.length >= 3 && dated(p[1])) return boardTitle(p[1], p[0] + '/' + p[1], p[0] === 'brainstorms') + ' · ' + p.slice(2).join('/');
     if ((p[0] === 'discussions' || p[0] === 'brainstorms') && p.length >= 4 && (p[1] === 'archive' || p[1] === 'deferred') && dated(p[2])) return boardTitle(p[2], p.slice(0, 3).join('/'), p[0] === 'brainstorms') + ' · ' + p.slice(3).join('/');
     return 'Room checkout · ' + file;
   };
-  const tabTitle = doc ? docLabel(doc) + ' · agent-room' : title !== 'agent-room' && (remote || peek || room?.active || room?.brainstorm || room?.workbench) ? title + ' · agent-room' : 'agent-room';
+  const tabTitle = doc ? docLabel(doc) + ' · agent-room' : title !== 'agent-room' && (remote || peek || room?.active || room?.brainstorm || room?.workbench || onPorch) ? title + ' · agent-room' : 'agent-room';
   useEffect(() => { document.title = tabTitle; }, [tabTitle]);
   // Send to agents, on a transcript of an earlier session (not this one): a normal message asking
   // the agents to read it as background; its old sessions are not resumed.
   const docParts = doc ? doc.split('/') : [];
-  const transcriptDoc = !!doc && docParts.length >= 3 && docParts.length <= 5 && (docParts[0] === 'discussions' || docParts[0] === 'brainstorms') && docParts.at(-2) === 'transcripts' && docParts.at(-1)!.endsWith('.md')
+  const transcriptDoc = !!doc && docParts.length >= 3 && docParts.length <= 5 && (docParts[0] === 'discussions' || docParts[0] === 'brainstorms' || docParts[0] === 'porch') && docParts.at(-2) === 'transcripts' && docParts.at(-1)!.endsWith('.md')
     && !!room && !room.workbench && doc !== room.transcript && !remote && input;
   const mergeControls = (name: string) => {
     const info = workerInfo?.mergeable?.[name], discardable = workerInfo?.discardable?.includes(name);
@@ -1812,7 +1815,12 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     pendingWorkerTarget.current = willFilePeek ? null : { path: target.path, replyId: cleanReplyId };
     activateBoard(target);
   };
+  const showPorch = () => { if (!onPorch) void boardCommand('/porch'); else if (peekRef.current) void backToCurrent(); else setFilePeek(null); };
   const describeSourceBoard = (src: Extract<ContinuedFromInfo, { status: 'available' }>) => {
+    if (src.kind === 'porch') {
+      const url = onPorch ? null : room?.open?.find((entry) => entry.kind === 'porch')?.url ?? src.url;
+      return { openUrl: url, tip: onPorch ? 'The Porch is the current board' : 'Open the Porch', open: url ? () => notesGuard(() => navigate(url)) : showPorch };
+    }
     const parts = src.ref.split('/');
     const name = parts.at(-1) ?? src.ref;
     const brainstorm = src.kind === 'brainstorm';
@@ -1910,7 +1918,9 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
   const canClose = !!(canAct && policy?.current.canClose);
   const canCancel = !!(canAct && policy?.current.canCancel);
   const currentConversions = canAct ? (policy?.current.conversions ?? []) : [];
-  const hasBoardActions = canSummary || (!!room?.active && currentConversions.length > 0) || canClose;
+  const startAnew = canAct ? policy?.current.startAnew ?? null : null;
+  const messageHint = `Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, ${onPorch ? '' : '/summary, '}/usage, /reload, /quit, /shutdown`;
+  const hasBoardActions = canSummary || !!startAnew || (!!room?.active && currentConversions.length > 0) || canClose;
   const creationActions = canAct ? BOARD_CREATION_ACTIONS.filter(([kind]) => canCreate(kind)) : [];
   const hasCreationActions = creationActions.length > 0;
   const showTalkTab = peek ? !!policy?.kinds[peek.kind]?.hasAgents : !!policy?.current.hasAgents;
@@ -2284,6 +2294,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
         orderSync={orderSync}
         boardTitle={boardTitle}
         renderMergeControls={mergeControls}
+        onOpenPorch={() => { returnToPhoneChat(); showPorch(); }}
         onOpenBoard={(...args) => { returnToPhoneChat(); activateBoard(...args); }}
         onOpenBoardWorker={(...args) => { returnToPhoneChat(); openBoardWorker(...args); }}
         onBackToCurrent={() => { returnToPhoneChat(); void backToCurrent(); }}
@@ -2342,6 +2353,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
+        {startAnew && <button type="button" disabled={startAnew.disabled} title={startAnew.reason ?? 'One agent updates the map from this conversation; then the chat clears and every agent starts fresh from the map. This conversation stays in its transcript.'} onClick={() => runAction('new-conversation', '/fresh porch', true)}>{armedActions['new-conversation'] && !startAnew.disabled ? 'Click again: the map is updated, then this chat clears' : 'New conversation'}</button>}
         {room?.active && currentConversions.map((target) => target === 'analysis'
           ? <button key={target} type="button" title={room.research ? 'Keep the folder and start fresh analysis sessions; linked recurring tasks are turned off.' : 'Move it to discussions/ with a .analysis marker: the same agents start fresh sessions with the analyzing rulebook, briefed from its transcripts and latest summary.'} onClick={() => runAction('convert-analysis', '/convert ' + room.active + ' analysis', true)}>{armedActions['convert-analysis'] ? room.research ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/ as an analysis board' : 'Turn into an analysis board'}</button>
           : target === 'research'
@@ -2445,7 +2457,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     {!peek && !viewLayout && !room?.workbench && <SettingsPanel scope="talk" room={room} post={(path, body) => post(path, body)} queue={settingsQueue} openSignal={membersOpen} />}
     <FailedAgents agents={room?.failedAgents} post={(path, body) => post(path, body)} status={(text) => addStatus(text, true)} />
     <ChatList id="chat" endLabel="Scroll to latest discussion messages" resetKey={chatReset}>
-    {waitingForFirstMessage && !room.workbench && messages.length === 0 && <p className="status">Describe what you want to work on. Sending your first message starts this {discussionKind} and gives it a title.</p>}
+    {waitingForFirstMessage && !room.workbench && messages.length === 0 && <p className="status">{onPorch ? 'Say what’s on your mind: the Porch is for talking freely and growing ideas.' : <>Describe what you want to work on. Sending your first message starts this {discussionKind} and gives it a title.</>}</p>}
     <section aria-label="Conversation">{messages.map((message, index) => <article key={index} className={'msg' + (message.error ? ' error' : '') + (message.outcome ? ' summary' + (message.outcome === 'agreed' ? '' : ' not-agreed') : '')}>
       <strong>{message.speaker}{message.error ? ' — failed' : ''}{message.meta ? ` · ${String(message.meta)}` : ''}</strong><div onClick={(event) => { const element = event.target as Element; const target = element.closest<HTMLAnchorElement>('a.mention'); if (target?.dataset.file) { event.preventDefault(); void showFile(target.dataset.file); } if (element.closest('[data-auto-dev="start"]')) void boardCommand('/autodev'); }} dangerouslySetInnerHTML={{ __html: (() => { const html = peek ? message.html : linkFiles(message.html, knownFiles, room?.active ?? null).html; return autoDev && autoDev.status !== 'running' && autoDev.status !== 'paused' && autoDev.offer && index === summaryIndex ? autoOfferHtml(html, autoDev.offer, autoDev.max) : html; })() }} />
     </article>)}</section>
@@ -2465,7 +2477,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       {!remote && <div className="composer-row">
         <AttachButton compact setFiles={setFiles} sending={sending} disabled={ended || !!peek || !room || !!room.workbench} />
         <textarea ref={boxRef} className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
-          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
+          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage && onPorch ? 'Write your first message…' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : messageHint}
           onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
         <VoiceInputButton compact id="talk-voice" disabled={ended} boardKey={voiceBoardKey} onInsert={(spoken) => insertIntoBox(boxRef.current, setText, spoken)} />
         <button type="button" className="send-btn" id="send" disabled={discSendDisabled} onClick={() => void send()}>Send</button>
@@ -2473,7 +2485,7 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
     </> : <>
       {!remote && <div className="composer-input">
         <textarea ref={boxRef} className="box" id="box" aria-label="Message to the agents" value={text} disabled={ended} onChange={(event) => setText(event.target.value)}
-          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : 'Message to the agents… (Enter sends, Shift+Enter for a new line). @name for one agent; /docs, /summary, /usage, /reload, /quit, /shutdown'}
+          placeholder={peek ? 'Peeking read-only — click Back to return to the active board.' : waitingForFirstMessage && onPorch ? 'Write your first message…' : waitingForFirstMessage ? `Write your first message… (starts this ${discussionKind} and gives it a title)` : autoDev?.status === 'running' ? 'Auto dev is running — sending a message pauses it. (Enter sends, Shift+Enter for a new line)' : messageHint}
           onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
         <VoiceInputButton id="talk-voice" disabled={ended} boardKey={voiceBoardKey} onInsert={(spoken) => insertIntoBox(boxRef.current, setText, spoken)} />
       </div>}

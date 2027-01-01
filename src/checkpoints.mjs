@@ -106,7 +106,7 @@ export function clearCheckpointListCache() {
 }
 
 // [{ name, at, kind: 'full' | 'fresh', title }], for the page's Resume tooltips and row titles.
-// A brainstorm's name is its key, "brainstorms/<name>".
+// A brainstorm's name is its key, "brainstorms/<name>"; the Porch's is "porch".
 export function checkpoints(root, stateDir = DEFAULT_STATE_DIR()) {
   const dir = checkpointDirectory(root, stateDir);
   if (!existsSync(dir)) return [];
@@ -120,7 +120,7 @@ export function checkpoints(root, stateDir = DEFAULT_STATE_DIR()) {
       const saved = JSON.parse(readFileSync(file, 'utf8'));
       const entry = saved.version === 1 && saved.root === realRoot && typeof saved.discussion?.name === 'string'
         ? [{
-          name: (saved.brainstorm ? `${BRAINSTORMS}/` : '') + saved.discussion.name,
+          name: (saved.brainstorm && !saved.porch ? `${BRAINSTORMS}/` : '') + saved.discussion.name,
           at: saved.at,
           kind: saved.fresh ? 'fresh' : 'full',
           ...(saved.fresh && { summary: !!saved.summary }),

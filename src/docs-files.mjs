@@ -187,10 +187,11 @@ function inside(dir, rel) {
 
 const isDatedBoard = (name) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}-/.test(name);
 const DISC_SECTIONS = new Set(['archive', 'deferred']);
-// Files inside a dated board (active, archived or deferred) or brainstorm (brainstorms/<date>-…):
+// Files inside a dated board (active, archived or deferred), brainstorm (brainstorms/<date>-…) or the Porch (porch/):
 // kept even when .gitignore ignores patterns such as transcripts/. Room checkout files outside them respect .gitignore.
 function inBoard(rel) {
   const p = rel.split(/[/\\]/);
+  if (p[0] === 'porch') return p.length >= 2;
   if (p[0] === 'brainstorms') return p.length >= 2 && (isDatedBoard(p[1]) || DISC_SECTIONS.has(p[1]));
   return p[0] === 'discussions' && ((p.length >= 2 && isDatedBoard(p[1])) || (p.length >= 2 && DISC_SECTIONS.has(p[1])));
 }
@@ -223,7 +224,7 @@ export function docFiles(dir, screen) {
     rootFiles = listFiles(dir).map((f) => f.split(sep).join('/')).filter((f) => !inBoard(f));
   }
   const discFiles = [];
-  for (const top of ['discussions', 'brainstorms']) {
+  for (const top of ['discussions', 'brainstorms', 'porch']) {
     try { discFiles.push(...listFiles(join(dir, top)).map((f) => top + '/' + f.split(sep).join('/')).filter(inBoard)); } catch {}
   }
   return [...new Set([...rootFiles, ...discFiles])].sort();

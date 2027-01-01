@@ -12,9 +12,20 @@
 export const WORKBENCH_MARKER = '.workbench';
 export const RESEARCH_MARKER = '.research';
 export const ANALYSIS_MARKER = '.analysis';
+// The Porch's one reference in its room: its folder under the root, its name in commands and its
+// checkpoint key. Its state is a brainstorm's (agents, no worker) with `porch: true` added.
+export const PORCH = 'porch';
+/** @param {unknown} ref @returns {boolean} */
+export const isPorchRef = (ref) => String(ref ?? '').trim().replace(/\/+$/, '') === PORCH;
+/**
+ * Whether a queued board sends its result back: as its file or the User asks, but never to the
+ * Porch, which takes no results back (the flag is then ignored).
+ * @param {{ from?: unknown; sendBack?: unknown }} board @returns {boolean}
+ */
+export const sendsResultBack = ({ from, sendBack }) => sendBack === true && !isPorchRef(from);
 
 /** @type {readonly BoardKind[]} */
-export const BOARD_KINDS = Object.freeze(['sprint', 'brainstorm', 'workbench', 'research', 'analysis']);
+export const BOARD_KINDS = Object.freeze(['sprint', 'brainstorm', 'workbench', 'research', 'analysis', 'porch']);
 
 /** @type {readonly RoomType[]} */
 export const ROOM_TYPES = Object.freeze(['app', 'data-analysis']);
@@ -22,8 +33,8 @@ export const ROOM_TYPES = Object.freeze(['app', 'data-analysis']);
 /**
  * @typedef {{
  *   marker: string | null;
- *   parentDir: 'discussions' | 'brainstorms';
- *   rulebook: 'discussing' | 'researching' | 'analyzing' | null;
+ *   parentDir: 'discussions' | 'brainstorms' | null;
+ *   rulebook: 'discussing' | 'researching' | 'analyzing' | 'porch' | null;
  *   label: string;
  *   possessive: string;
  *   hasWorker: boolean;
@@ -34,9 +45,9 @@ export const ROOM_TYPES = Object.freeze(['app', 'data-analysis']);
  *   manualSummary: boolean;
  *   schedulable: boolean;
  *   replicated: boolean;
- *   peekChat: 'closed' | 'archived-closed';
- *   deleteWhen: 'not-open' | 'closed' | 'archived-closed';
- *   closeWhen: 'not-closed' | 'active-brainstorm';
+ *   peekChat: 'closed' | 'archived-closed' | 'never';
+ *   deleteWhen: 'not-open' | 'closed' | 'archived-closed' | 'never';
+ *   closeWhen: 'not-closed' | 'active-brainstorm' | 'never';
  * }} BoardKindSpec
  */
 
@@ -133,6 +144,25 @@ export const BOARD_KIND_TABLE = Object.freeze({
     deleteWhen: 'closed',
     closeWhen: 'not-closed',
   }),
+  // One per room, always there: never created, closed, moved, converted or deleted.
+  porch: Object.freeze({
+    marker: null,
+    parentDir: null,
+    rulebook: 'porch',
+    label: 'Porch',
+    possessive: 'Porch’s',
+    hasWorker: false,
+    hasAgents: true,
+    hasWorkerTab: false,
+    autoSummary: false,
+    autoDev: false,
+    manualSummary: false,
+    schedulable: false,
+    replicated: false,
+    peekChat: 'never',
+    deleteWhen: 'never',
+    closeWhen: 'never',
+  }),
 });
 
 /**
@@ -157,6 +187,7 @@ export const ROOM_TYPE_TABLE = Object.freeze({
       workbench: freezeKinds([]),
       research: freezeKinds(['sprint']),
       analysis: freezeKinds([]),
+      porch: freezeKinds([]),
     }),
   }),
   'data-analysis': Object.freeze({
@@ -168,6 +199,7 @@ export const ROOM_TYPE_TABLE = Object.freeze({
       workbench: freezeKinds([]),
       research: freezeKinds(['analysis']),
       analysis: freezeKinds([]),
+      porch: freezeKinds([]),
     }),
   }),
 });
@@ -184,11 +216,12 @@ export function defaultBoardKind(roomType) {
 
 /**
  * Resolves the board kind from a room's state flags (or equivalent boolean bag).
- * Priority matches existing behaviour: brainstorm > workbench > research > analysis > sprint.
- * @param {{ brainstorm?: unknown; workbench?: unknown; research?: unknown; analysis?: unknown } | null | undefined} state
+ * Priority: porch (its state is also a brainstorm's) > brainstorm > workbench > research > analysis > sprint.
+ * @param {{ porch?: unknown; brainstorm?: unknown; workbench?: unknown; research?: unknown; analysis?: unknown } | null | undefined} state
  * @returns {BoardKind}
  */
 export function boardKindFromState(state) {
+  if (state?.porch) return 'porch';
   if (state?.brainstorm) return 'brainstorm';
   if (state?.workbench) return 'workbench';
   if (state?.research) return 'research';
@@ -201,7 +234,7 @@ export function kindSpec(kind) {
   return BOARD_KIND_TABLE[kind] ?? BOARD_KIND_TABLE.sprint;
 }
 
-/** @param {BoardKind} kind @returns {'discussing' | 'researching' | 'analyzing'} */
+/** @param {BoardKind} kind @returns {'discussing' | 'researching' | 'analyzing' | 'porch'} */
 export function rulebookForKind(kind) {
   return kindSpec(kind).rulebook ?? 'discussing';
 }
@@ -310,13 +343,13 @@ export function isDefaultEmptyBoard({ kind, roomType, started }) {
 
 /** @param {{ kind: BoardKind; roomType: string | null | undefined; active: boolean; multi: boolean; openCount: number }} opts @returns {boolean} */
 export function canCloseCurrent({ kind, roomType, active, multi, openCount }) {
-  return !!(multi && (active || kind !== defaultBoardKind(roomType) || openCount > 1));
+  return !!(multi && kind !== 'porch' && (active || kind !== defaultBoardKind(roomType) || openCount > 1));
 }
 
 /**
  * Whether /cancel is honoured on an unstarted board when it is the only open context in the room.
  * Matches server cancelCreation: never cancels the room's default empty board, and never cancels an
- * unstarted sprint (including in a data-analysis room).
+ * unstarted sprint (including in a data-analysis room) or the Porch.
  * @param {BoardKind} kind
  * @param {string | null | undefined} roomType
  * @returns {boolean}
@@ -324,24 +357,26 @@ export function canCloseCurrent({ kind, roomType, active, multi, openCount }) {
 export function canCancelSingle(kind, roomType) {
   const rt = normalizeRoomType(roomType);
   if (kind === defaultBoardKind(rt)) return false;
-  if (kind === 'sprint') return false;
+  if (kind === 'sprint' || kind === 'porch') return false;
   return true;
 }
 
 /** @param {{ kind: BoardKind; roomType: string | null | undefined; active: boolean; multi: boolean; openCount: number }} opts @returns {boolean} */
 export function canCancelCurrent({ kind, roomType, active, multi, openCount }) {
-  return !!(multi && !active && (openCount > 1 || canCancelSingle(kind, roomType)));
+  return !!(multi && !active && kind !== 'porch' && (openCount > 1 || canCancelSingle(kind, roomType)));
 }
 
 /** @param {{ kind: BoardKind; closed: boolean; archived: boolean }} opts @returns {boolean} */
 export function canPeekChatRow({ kind, closed, archived }) {
   const mode = kindSpec(kind).peekChat;
+  if (mode === 'never') return false;
   return mode === 'closed' ? !!closed : !!(closed && archived);
 }
 
 /** @param {{ kind: BoardKind; archived: boolean; current: boolean; open: boolean; closed: boolean }} opts @returns {{ shown: boolean; disabled: boolean }} */
 export function deleteRowEligibility({ kind, archived, current, open, closed }) {
   const mode = kindSpec(kind).deleteWhen;
+  if (mode === 'never') return { shown: false, disabled: true };
   if (mode === 'not-open') return { shown: true, disabled: !archived && (current || open) };
   if (mode === 'closed') return { shown: true, disabled: !closed || (!archived && (current || open)) };
   const shown = archived && closed;
@@ -351,6 +386,7 @@ export function deleteRowEligibility({ kind, archived, current, open, closed }) 
 /** @param {{ kind: BoardKind; closed: boolean; archived: boolean; current: boolean; open: boolean }} opts @returns {{ shown: boolean; disabled: boolean }} */
 export function closeRowEligibility({ kind, closed, archived, current, open }) {
   const mode = kindSpec(kind).closeWhen;
+  if (mode === 'never') return { shown: false, disabled: true };
   if (mode === 'active-brainstorm') return { shown: !archived, disabled: !(current || open) };
   return { shown: !closed, disabled: false };
 }
@@ -368,9 +404,10 @@ export function closeRowEligibility({ kind, closed, archived, current, open }) {
  *   current: boolean;
  *   open: boolean;
  * }} opts
- * @returns {{ allowed: true } | { allowed: false; code: 'open-brainstorm' | 'not-closed' | 'current' }}
+ * @returns {{ allowed: true } | { allowed: false; code: 'permanent' | 'open-brainstorm' | 'not-closed' | 'current' }}
  */
 export function canMoveBoard({ kind, to, closed, current, open }) {
+  if (kind === 'porch') return { allowed: false, code: 'permanent' };
   if (kind === 'brainstorm') {
     if (current || open || !closed) return { allowed: false, code: 'open-brainstorm' };
     return { allowed: true };
@@ -406,7 +443,7 @@ export function moveRowEligibility({ kind, section, closed, current, open }) {
 
   /** @param {'archive' | 'deferred'} to @returns {BoardRowMoveEligibility} */
   const checkTarget = (to) => {
-    if (section === to) return { shown: false, disabled: false };
+    if (section === to || kind === 'porch') return { shown: false, disabled: false };
     if (archived && kind === 'brainstorm') return { shown: true, disabled: false };
     const result = canMoveBoard({ kind, to, closed, current: archived ? false : current, open });
     if (result.allowed) return { shown: true, disabled: false };
@@ -422,7 +459,7 @@ export function moveRowEligibility({ kind, section, closed, current, open }) {
   return {
     archive: checkTarget('archive'),
     defer: checkTarget('deferred'),
-    makeActive: { shown: archived, disabled: false },
+    makeActive: { shown: archived && kind !== 'porch', disabled: false },
   };
 }
 
@@ -456,11 +493,12 @@ export function boardRowEligibility({ kind, roomType, archived, section, current
  *   active: boolean;
  *   multi: boolean;
  *   openCount: number;
+ *   newConversationRefusal?: string | null;
  *   boards?: { path: string; kind: BoardKind; archived: boolean; section?: 'archive' | 'deferred' | null; current: boolean; open: boolean; closed: boolean }[];
  * }} opts
  * @returns {BoardPolicy}
  */
-export function boardPolicyFor({ kind, roomType, active, multi, openCount, boards = [] }) {
+export function boardPolicyFor({ kind, roomType, active, multi, openCount, newConversationRefusal = null, boards = [] }) {
   const rt = normalizeRoomType(roomType);
   const spec = kindSpec(kind);
   /** @type {Record<BoardKind, BoardKindPolicy>} */
@@ -493,6 +531,7 @@ export function boardPolicyFor({ kind, roomType, active, multi, openCount, board
       canClose: canCloseCurrent({ kind, roomType: rt, active, multi, openCount }),
       canCancel: canCancelCurrent({ kind, roomType: rt, active, multi, openCount }),
       conversions: active ? allowedConversions(kind, rt) : [],
+      startAnew: kind === 'porch' ? { disabled: !!newConversationRefusal, reason: newConversationRefusal } : null,
     },
     kinds,
     rows,

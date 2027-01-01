@@ -522,6 +522,7 @@ function startAutoDev(ctx) {
     workbench: 'auto dev is not used on a workbench',
     research: 'auto dev is not used on a research board',
     analysis: 'auto dev is not used on an analysis board',
+    porch: 'auto dev is not used on the Porch',
   };
   const why = !f.allowsAutoDev ? noAutoDevReason[f.kind]
     : !f.started ? 'it needs a started sprint'
@@ -924,7 +925,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
       return strict ? msg : note(ctx, `✗ ${msg} The instruction was not sent.`, true);
     }
     const hint = f.isDataAnalysis ? '' : ' Open a sprint to send work.';
-    const msg = `${f.kind === 'analysis' ? 'An analysis' : 'A research'} board has no worker.${hint}`;
+    const msg = `${f.kind === 'porch' ? 'The Porch' : f.kind === 'analysis' ? 'An analysis board' : 'A research board'} has no worker.${hint}`;
     return strict ? msg : note(ctx, `✗ ${msg} The instruction was not sent.`, true);
   }
   if (f.name && f.closing) {

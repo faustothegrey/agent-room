@@ -1,6 +1,6 @@
 # Boards
 
-This file covers sprints, brainstorms, workbenches, research and analysis boards, saved files, checkpoints, room types, conversions, and Close. Domain maps: [Boards](../maps/Boards.md), [Checkpoints](../maps/Checkpoints.md).
+This file covers sprints, brainstorms, the Porch, workbenches, research and analysis boards, saved files, checkpoints, room types, conversions, and Close. Domain maps: [Boards](../maps/Boards.md), [Checkpoints](../maps/Checkpoints.md).
 
 ## Sprints and saved files
 
@@ -50,7 +50,7 @@ Your first message asks Claude for a short title (using no tools or saved sessio
 - On the screen, a folder can have several boards (sprints and brainstorms) open at once, each with its own agent sessions, chat, auto dev, worker session, worktree, and queue (at most two worker tasks run at once in a folder). Switching boards while one waits for its worker sends the task's report back to its own board.
 - Clicking an open row (or **Continue** in `⋯`) shows it as it is, even during a round, without restarting anything. An unstarted open board shows **Go to** in its menu. For row state labels, see [Row states and warnings](RoomPage.md#row-states-and-warnings).
 - The **+🏃**, **+🔧**, **+📊**, **+🔬**, and **+💡** icons (or `/new`, `/workbench`, `/analysis`, `/research`, `/brainstorm`) open a new board beside the current one right away without waiting for an in-progress round or summary (reusing an unstarted board in place only when it is not busy). Continue, Resume, and Start fresh likewise open beside already-open boards.
-- **Quit room** ends the room, and Restart brings back every open non-empty sprint and brainstorm from its checkpoint.
+- **Quit room** ends the room, and Restart brings back every open non-empty sprint and brainstorm, and the Porch once it has started, from its checkpoint.
 - Only closed non-workbench boards replicate; replication sends the closing statement (including any pending-work line) but never the worker branch or worktree.
 
 ### Closing a board
@@ -70,6 +70,37 @@ Your first message asks Claude for a short title (using no tools or saved sessio
 - **Each sprint keeps its own worker session** (in terminal mode too). When a session ends via New sprint, Resume, Start fresh, or New brainstorm, running or queued worker tasks finish in that sprint's own worktree and worker session, reporting to its transcript, Worker-tab entries, and checkpoint (with a marker line in the Worker tab). The sprint you switch to gets its saved worker session (Resume; the same one if tasks are still running) or a fresh one (New sprint, Start fresh, or Resume from a closing statement or pending handoff). A brainstorm's worker session is never carried into a sprint, nor vice versa.
 - In terminal mode, one room runs one worker task at a time, so a task sent after switching starts once the earlier sprint's task ends.
 - After **Start fresh**, a task still running from the earlier session reports to that earlier session's transcript and the Worker tab without replacing the fresh session's worker in the checkpoint; its token usage is not counted in any sprint's totals.
+
+### The Porch
+
+Every room, of either type, has exactly one **Porch** (🪑): a permanent board for free conversation and growing ideas. Its row is always first in **Boards**. Click it, or use `/porch`, to open the Porch or switch to it if it is already open.
+
+- **Files:** it lives in `porch/` in the room root, created at the first message (which does not name the board): `map.md`, `transcripts/`, `drawings/`, and `files/`. Opening the Porch without writing anything leaves no files.
+- **Map:** `porch/map.md` starts with the headings **Open questions**, **Sparks**, **Older**, and **Not an interest**, and an existing one is never overwritten. It shows in the **Document** tab beside the chat, unless you choose another document. Agents edit it when you ask or correct it, when they queue an idea, and when you start a new conversation.
+- **Conversation:** it uses the room's discussion agents, turns, and `PASS` rules, with at most 3 laps per message and its own rulebook, `rulebooks/porch.md`. It has no worker, auto dev, summaries, or follow-up scheduling, and is not replicated. Agents queue a board from it only when you ask (see [Taking an idea further](#taking-an-idea-further)).
+- **Permanent:** it can't be closed, archived, deferred, deleted, or converted. Those actions are not shown, and the matching commands are refused.
+- **Continuing:** its chat and agent sessions survive switching boards, Quit room, and Restart, through its checkpoint (key `porch`). If that checkpoint can't be used, the next message starts fresh agent sessions, pointed at `map.md` and `transcripts/`.
+
+#### New conversation
+
+**New conversation** in **Actions ▾** (two clicks), or `/fresh porch`, ends the Porch's current conversation and starts another from its map. It is available when the Porch is idle, at least one discussion agent is switched on, and you have written at least one message in the current conversation; otherwise the button is disabled and the command refused, with the reason.
+
+1. The first enabled agent, in its current session, updates `porch/map.md` from the conversation: one line per entry, quoting you, with the date and a link to the transcript. Adding nothing is fine. Its short account shows in the chat.
+2. The chat clears and every agent gets a new session. The new chat starts with one line holding that account and the path of the old transcript, which stays readable. The next message opens a new transcript, and agents are briefed from the map. The same agents take part, and any you switched off stay off.
+
+- **If the update fails** (the agent fails or is stopped, the map ends up missing or without one of its four headings, or the checkpoint can't be saved), the map goes back as it was, the conversation and its sessions continue, and the chat says what happened. What the update had written is kept in the transcript.
+- **Restart** during the update brings back the old conversation and map. Restart after it keeps the new conversation, even before you write in it.
+- **Messages sent during the update** wait, then go in order to the new conversation, or to the current one if the update fails.
+
+#### Taking an idea further
+
+Ask on the Porch ("let's brainstorm that"), and one agent writes a [queued board](QueueAndSchedule.md#queue) with `from: porch`: the kind you name, or a brainstorm. Its opening message carries the idea, the question to explore, and your own wording. Nothing starts until you start it from **Queue**, now or with **Schedule start…**.
+
+- **From the board to the Porch:** the queue row and the new board's **Continued from** link show "Porch" and open it or switch to it, also after the board is closed, archived, or converted.
+- **From the map to the board:** the agent moves the idea's line to **Older** and ends it with a link to the queue file. When the board starts, agent-room replaces that link with "moved inside to `<title>`", which opens the board's first transcript; if the queued board is dropped, it removes the link and keeps the idea. Without that exact link the map is left alone. If the board later moves (archive, defer, convert), the link is corrected at the next new conversation.
+- **If the map can't be written**, the start or drop still goes ahead, and a note says so. These edits are kept when they meet a New conversation update, including one that fails or is cut off by Restart.
+- **What the new board's agents are told:** the opening message (or worker instruction) governs, and they look in `porch/map.md` or `porch/transcripts/` only if something in it is unclear.
+- **No results back:** the Porch takes none, so **Send result back** is not offered, and `send-back: true` is ignored.
 
 ### Brainstorms, workbenches and conversions
 
@@ -138,7 +169,7 @@ Your first message asks Claude for a short title (using no tools or saved sessio
 
 ### Room types (`room.md`)
 
-A room's root folder may hold a `room.md` file with a YAML front-matter header and a free-text description of the room (including a `## Folders` section in the template written by **Create room** or **Add room.md and open**). `room.md` marks a folder as an existing room when opened from the page via **Open room in folder…**; opening from the terminal, Restart, and Resume still work without `room.md` and never write it. When `room.md` exists, every discussion agent (sprint, brainstorm, research, analysis) is told in its first prompt to read it as context about the room.
+A room's root folder may hold a `room.md` file with a YAML front-matter header and a free-text description of the room (including a `## Folders` section in the template written by **Create room** or **Add room.md and open**). `room.md` marks a folder as an existing room when opened from the page via **Open room in folder…**; opening from the terminal, Restart, and Resume still work without `room.md` and never write it. When `room.md` exists, every discussion agent (sprint, brainstorm, research, analysis, Porch) is told in its first prompt to read it as context about the room.
 
 - **App room** (no `room.md`, or any `type` other than `data-analysis`): new work offers Sprints (**+🏃**, `/new`), Workbenches (**+🔧**, `/workbench`), Research (**+🔬**, `/research`), and Brainstorms (**+💡**, `/brainstorm`). It does not offer **+📊**, **New analysis**, or `/analysis` (any existing Analysis boards stay listed and can be reopened).
 - **Data-analysis room** (`type: data-analysis` in `room.md` front matter): new work offers only Analysis (**+📊**, `/analysis`), Research (**+🔬**, `/research`), and Brainstorms (**+💡**, `/brainstorm`). Sprint and workbench creation controls are hidden and `/new` and `/workbench` are refused. Opening the room starts on a new Analysis board, so sending the first message starts one. Brainstorms and research boards offer **Turn into an analysis board** (`/convert <ref> analysis`) instead of **Turn into a sprint**. Existing sprints and workbenches stay listed and can still be reopened, peeked, closed, and archived.

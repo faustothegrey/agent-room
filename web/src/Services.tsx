@@ -14,6 +14,7 @@ const QUEUED_KIND_ICON: Record<BoardKind, string> = {
   analysis: '📊',
   research: '🔬',
   brainstorm: '💡',
+  porch: '🪑',
 };
 
 export function testFailedTooltip(failed?: string[] | null): string {

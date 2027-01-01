@@ -46,7 +46,8 @@ mode; `/docs` opens a document separately in the browser.
   conversation pane, and a side pane for browsing files, reviewing documents, and previewing a local
   app — see [RoomPage.md](docs/reference/RoomPage.md#the-header).
 - **Boards:** sprints, workbenches, research boards, analysis boards, and brainstorms can run side
-  by side in one room, with saved files and local checkpoints — see
+  by side in one room, with saved files and local checkpoints, beside the room's one Porch for free
+  conversation — see
   [Boards.md](docs/reference/Boards.md#sprints-and-saved-files).
 - **Conversation & summaries:** discussion agents take turns around your messages and produce
   agreed summaries — see [Conversation.md](docs/reference/Conversation.md#turns-and-passes) and
@@ -63,7 +64,7 @@ in the relevant file under `docs/reference/`, not in `README.md`.
 | Area | Reference & main headings | Covers |
 |---|---|---|
 | Room page | [RoomPage.md](docs/reference/RoomPage.md) — [Header](docs/reference/RoomPage.md#the-header), [Layout](docs/reference/RoomPage.md#board-layout-and-panes), [Control bar](docs/reference/RoomPage.md#control-bar-and-services-panel), [Boards panel](docs/reference/RoomPage.md#boards-panel), [Side pane](docs/reference/RoomPage.md#side-pane-explorer-document-and-preview), [Attention API](docs/reference/RoomPage.md#attention-api), [Chrome badge](docs/reference/RoomPage.md#chrome-attention-badge) | Page URLs, header, tabs, Boards list, Peek, Explorer/Document/Preview, pointing, Focus mode, Office, Attention API and Chrome extension. |
-| Boards | [Boards.md](docs/reference/Boards.md) — [Sprints and saved files](docs/reference/Boards.md#sprints-and-saved-files), [Interrupted worker recovery](docs/reference/Boards.md#interrupted-worker-tasks-and-recovery), [Room types](docs/reference/Boards.md#room-types-roommd) | Sprints, brainstorms, workbenches, research and analysis boards, checkpoints, Resume/Start fresh, interrupted worker recovery, conversions, Close and `room.md`. |
+| Boards | [Boards.md](docs/reference/Boards.md) — [Sprints and saved files](docs/reference/Boards.md#sprints-and-saved-files), [Interrupted worker recovery](docs/reference/Boards.md#interrupted-worker-tasks-and-recovery), [The Porch](docs/reference/Boards.md#the-porch), [Room types](docs/reference/Boards.md#room-types-roommd) | Sprints, brainstorms, the Porch, workbenches, research and analysis boards, checkpoints, Resume/Start fresh, interrupted worker recovery, conversions, Close and `room.md`. |
 | Conversation | [Conversation.md](docs/reference/Conversation.md) — [Turns and passes](docs/reference/Conversation.md#turns-and-passes), [Summaries](docs/reference/Conversation.md#summaries) | Discussion turns, `@name`, passes, lap caps, agreed summaries and auto-summarize. |
 | Providers | [Providers.md](docs/reference/Providers.md) — [Choose providers](docs/reference/Providers.md#choose-providers-and-models), [Usage and quota](docs/reference/Providers.md#usage-and-quota), [Provider health](docs/reference/Providers.md#provider-health-and-monitoring), [Agents' Chrome](docs/reference/Providers.md#agents-chrome-claude-codex-and-agy) | Provider and model selection, defaults, token/quota gauges, health/permission/capability checks, leftovers and shared Agents' Chrome. |
 | Worker | [Worker.md](docs/reference/Worker.md) — [Worker panel](docs/reference/Worker.md#worker-panel), [Auto dev](docs/reference/Worker.md#auto-dev), [Merge and Close](docs/reference/Worker.md#merge-and-close), [Worktrees](docs/reference/Worker.md#the-workers-worktrees) | Worker tab, Capture UI live, Stop controls, auto dev cycles, Merge / Merge and Close / Close and Discard, rollbacks and worktrees. |

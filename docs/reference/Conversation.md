@@ -9,6 +9,7 @@ Send messages to the discussion agents in the **Discussion** tab: `Enter` sends;
 - Agents take turns in configured order, stopping when everyone passes consecutively, a turn fails, or the lap cap is reached (one lap is each selected agent speaking once):
   - **10 laps** on a sprint or analysis board
   - **20 laps** on a brainstorm
+  - **3 laps** on [the Porch](Boards.md#the-porch)
   - **30 laps** on a Deep research board (**6 laps** on other research boards)
 - Passes are hidden in the chat and retained in the transcript. Replies appear when complete.
 
@@ -16,7 +17,7 @@ Send messages to the discussion agents in the **Discussion** tab: `Enter` sends;
 
 ### Summary format and procedure
 
-**Summarize** (or `/summary`) asks the discussion agents to agree a summary under **Agreed**, **Disputed**, **Open**, **Next step**, and **Later** (see [the summary contract](../architecture.md#summary-contract) for what the code parses):
+**Summarize** (or `/summary`) asks the discussion agents to agree a summary under **Agreed**, **Disputed**, **Open**, **Next step**, and **Later** (see [the summary contract](../architecture.md#summary-contract) for what the code parses). The Porch and workbenches have no summaries.
 
 - Empty sections are omitted; at most eight points under **Agreed**, **Disputed**, and **Open**. Disagreements go under **Disputed** only; **Open** records what each point waits for and does not repeat the **Next step** question.
 - **Next step** holds exactly one action for you: `Answer:` a question, `Send to the Worker: "…"` with a one-line instruction word for word (a multi-line instruction must follow `Send to the Worker:` alone on its line as a `>` block quote; saved summaries in the old multi-line inline form still resume), or `Do:` an action of your own. **Later** lists remaining actions in order.

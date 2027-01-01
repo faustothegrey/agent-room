@@ -18,7 +18,7 @@ flowchart LR
 
 ## Source files
 
-- `src/queue.mjs` — Markdown parsing (including optional `send-back: true`), queue order and pending-launch state persistence, directory watching and confirmed board launch. It supplies round-start and round-end filename snapshots and checks whether a new file can still be started. It passes the delegated appointment ID through after verifying the approved launch, so Boards can initialize the count even for a child whose launch requests no return.
+- `src/queue.mjs` — Markdown parsing (including optional `send-back: true`), queue order and pending-launch state persistence, directory watching and confirmed board launch. It supplies round-start and round-end filename snapshots and checks whether a new file can still be started. It passes the delegated appointment ID through after verifying the approved launch, so Boards can initialize the count even for a child whose launch requests no return. It tells Boards when a queued board has started or been dropped, so the Porch can update its map's link.
 
 ## What remains hard to draw
 

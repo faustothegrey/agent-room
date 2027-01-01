@@ -10,12 +10,13 @@ import * as defaultInstructions from './instructions.mjs';
 
 export const MAX_LAPS = 10;
 export const BRAINSTORM_MAX_LAPS = 20;
+export const PORCH_MAX_LAPS = 3; // a casual remark doesn't set off a long debate
 // Research boards: per User or Scheduler message, by the board's kind (state.researchKind, from its
 // .research marker): Deep gets 30 laps, any other kind (Feasibility, Theoretical alone) 6.
 export const RESEARCH_MAX_LAPS = 6;
 export const DEEP_RESEARCH_MAX_LAPS = 30;
 export const maxLaps = (state) => state.research ? (state.researchKind?.deep ? DEEP_RESEARCH_MAX_LAPS : RESEARCH_MAX_LAPS)
-  : state.brainstorm ? BRAINSTORM_MAX_LAPS : MAX_LAPS;
+  : state.porch ? PORCH_MAX_LAPS : state.brainstorm ? BRAINSTORM_MAX_LAPS : MAX_LAPS;
 export const SUMMARY_TURNS_EACH = 3;
 
 export function isPass(text) {
@@ -113,7 +114,7 @@ export function createRoom(agents, state = { transcript: [], seen: new Map() }, 
     const usage = usageLine?.(agent);
     if (usage) parts.push(usage);
     // state.briefing (set by ui.mjs once the discussion folder exists): where to write, and so on.
-    if (seen.get(agent.name) === 0) parts.push(intro(agent, activeAgents(), state.research ? state.researchKind ?? {} : state.analysis ? 'analysis' : false), ...(state.briefing ? [state.briefing] : []));
+    if (seen.get(agent.name) === 0) parts.push(intro(agent, activeAgents(), state.research ? state.researchKind ?? {} : state.analysis ? 'analysis' : state.porch ? 'porch' : false), ...(state.briefing ? [state.briefing] : []));
     // After a Resume or Restart (ui.mjs): one sentence, in each agent's next prompt only.
     if (state.restored?.pending?.includes(agent.name)) parts.push(state.restored.text);
     parts.push(instr.fill(instr.NEW_MESSAGES, { messages: formatMessages(unseenFor(agent)),
@@ -152,6 +153,8 @@ export function createRoom(agents, state = { transcript: [], seen: new Map() }, 
     transcript,
     agents,
     promptFor,
+    // One turn of `agent` outside a round, with a `task` (the Porch's map update). Resolves to its entry.
+    turn: takeTurn,
     // Rejects on an unknown @name, before anything is recorded or sent. `speaker`: who the round's
     // first message is from (auto dev's "Worker report", or "Scheduler", sent to every agent), the User by default.
     // `beforeLap`: optional async hook called with the 0-based lap number before each lap after the first;

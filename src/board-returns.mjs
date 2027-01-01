@@ -111,6 +111,7 @@ export function createBoardReturns({
   function registerReturn(ctx, { parentRef, childDir, childRef, childTitle, delegated = null }) {
     const parentResolved = resolveSourceBoard(ctx.cwd, parentRef);
     if (!parentResolved || parentResolved.status !== 'found') return null;
+    if (parentResolved.kind === 'porch') return null; // the Porch takes no results back
     const childResolved = resolveSourceBoard(ctx.cwd, childRef);
     const childReal = realOr(childDir || childResolved?.dir);
     if (!childReal) return null;
