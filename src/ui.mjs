@@ -2009,6 +2009,7 @@ const boards = boardsModule.createBoards({
     leftBehindState: (...args) => workerFacts.leftBehindState(...args),
     lanePresence: (...args) => workerFacts.lanePresence(...args),
     pendingWork: (...args) => workerFacts.pendingWork(...args),
+    branchState: (...args) => workerFacts.branchState(...args),
   },
   day, hhmm, pad, clock, slug, SCHEDULE_TIME_RE, readSchedule: (...args) => readSchedule(...args), siblings, multi, fresh, ownerOf, originLabel,
   baseKey, roomPath, roomDefaults, parseSpec, specFor, load, wire, note, out, red, dim, bold, log,
@@ -2027,6 +2028,7 @@ const boards = boardsModule.createBoards({
   }, pageOf,
   modelLabel, currentSettings, saveClosed,
   formatTrail: (c, dir) => trailViewFor(c, dir),
+  reportedWorkerTests: laneModule.reportedWorkerTests,
   postWorkbenchMessage: (c, { message, origin, owner }) => {
     const view = { ...c.docs.messageView(message), origin, owner, ...(message.returnId && { returnId: message.returnId }) };
     shopOf(c).log.push(view);
@@ -2068,7 +2070,8 @@ const workshop = workshopModule.createWorkshop({
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
   plural, laneOf: (...args) => laneOf(...args), refreshWorker: (...args) => refreshWorker(...args),
-  worktreeFingerprint: (...args) => worktreeFingerprint(...args), recordTested: (...args) => recordTested(...args),
+  worktreeFingerprint: (...args) => worktreeFingerprint(...args), workerBranchState: (...args) => workerBranchState(...args),
+  recordTested: (...args) => recordTested(...args),
   checkMergeTreeClean, mergeReadiness: (...args) => mergeReadiness(...args),
   catchUpWithBranch: (...args) => catchUpWithBranch(...args), mergeLane: (...args) => mergeLane(...args),
 });
@@ -2087,7 +2090,7 @@ const laneActions = laneModule.createLaneActions({
 });
 export const { discardPreview, closeAndDiscard, mergeReadiness, mergeLanePreview, closeMergePreview,
   catchUpWithBranch, inspectReturnCatchUp, mergeLane, closeAndMerge, refreshWorker } = laneActions;
-const { laneOf, cleanupMergedOnClose, pushMergedOnClose, worktreeFingerprint, recordTested, workerFacts } = laneActions;
+const { laneOf, cleanupMergedOnClose, pushMergedOnClose, worktreeFingerprint, workerBranchState, recordTested, workerFacts } = laneActions;
 
 // Schedule receives only a plain { root, scheduleFile } descriptor and narrow domain interfaces;
 // ui.mjs maps each room descriptor back to its live ctx privately and owns the workshop timer.
@@ -2114,7 +2117,7 @@ const scheduler = schedulerModule.createScheduler({
       return sourceBoardView(ctx, ref, resolveSourceBoard(ctx.cwd, ref), openList(ctx));
     },
     runResearchBoard: (room, req) => runScheduledResearchBoard(ctxForRoom(room), req),
-    recoverDelegatedDiscussionReturn: (room, appointmentId) => boards.recoverDelegatedDiscussionReturn(ctxForRoom(room), appointmentId),
+    recoverDelegatedReturn: (room, appointmentId) => boards.recoverDelegatedReturn(ctxForRoom(room), appointmentId),
   },
   queue: {
     inspectQueuedBoard: (room, id) => boardQueue.inspectQueuedBoard(queueRoom(ctxForRoom(room)), id),
@@ -2203,7 +2206,13 @@ async function sendQueuedText(targetCtx, queuedBoard, { scheduled = false, befor
     const completion = scheduled ? new Promise((r) => { resolveCompletion = r; }) : null;
     const err = await sendWorkbenchInstruction(targetCtx, queuedBoard.body, undefined, {
       strict: true,
-      onDone: resolveCompletion ? (res) => {
+      openingReturn,
+      onDone: resolveCompletion ? async (res) => {
+        if (openingReturn && targetCtx.stopped && targetCtx.hub?.ending === 'restart') return;
+        if (openingReturn) {
+          try { await openingReturn.finish(res); }
+          catch (err) { note(targetCtx, `✗ Could not send the early workbench report: ${err.message || err}`, true); }
+        }
         const status = res?.stopped ? 'stopped' : res?.error ? 'failed' : 'ran';
         const reason = res?.error ?? (res?.stopped ? 'Stopped' : null);
         const tested = normalizeTestEvidence(res?.tested);

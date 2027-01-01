@@ -45,6 +45,8 @@ export function createBoardReturns({
   waitForCloseLock = null,
   inspectReturnCatchUp = null,
   catchUpWithBranch = null,
+  workerBranchState = null,
+  reportedWorkerTests = null,
 }) {
   function returnsFile(root) {
     return join(checkpointsStore.checkpointDirectory(root), 'returns.json');
@@ -865,7 +867,7 @@ export function createBoardReturns({
         roundStartedAt: null,
         catchUpStartedAt: null,
       };
-      if (record.delegated) delete record.delegated.summary;
+      clearOpeningEvidence(record);
     }
     writeRecords(ctx.cwd, records);
     for (const record of matching) tryDelivery(ctx, record, record.early);
@@ -886,7 +888,7 @@ export function createBoardReturns({
   function publishFinalResult(ctx, records, matching, result, options) {
     for (const rec of matching) {
       if (rec.early && !earlyReportWasShown(ctx, rec)) delete rec.early;
-      if (rec.delegated) delete rec.delegated.summary;
+      clearOpeningEvidence(rec);
       rec.status = 'pending-delivery';
       rec.result = result;
     }
@@ -896,8 +898,18 @@ export function createBoardReturns({
     return true;
   }
 
+  function clearOpeningEvidence(record) {
+    if (!record.delegated) return;
+    delete record.delegated.summary;
+    delete record.delegated.workerTask;
+  }
+
+  function pendingDelegatedReturn(record) {
+    return record?.status === 'waiting' && !!record.delegated && !record.early;
+  }
+
   function pendingDelegatedDiscussion(record) {
-    return record?.status === 'waiting' && !!record.delegated && record.delegated.kind !== 'workbench' && !record.early;
+    return pendingDelegatedReturn(record) && record.delegated.kind !== 'workbench';
   }
 
   function finishDelegatedDiscussion(ctx, returnId, round = {}, { interrupted = false } = {}) {
@@ -946,15 +958,61 @@ export function createBoardReturns({
     }, { live: !interrupted });
   }
 
-  function delegatedDiscussionReturn(ctx, returnId) {
+  async function finishDelegatedWorkbench(ctx, returnId, result = {}) {
+    const records = readRecords(ctx.cwd);
+    const record = records.find((r) => r.id === returnId);
+    if (!pendingDelegatedReturn(record) || record.delegated.kind !== 'workbench' || !record.delegated.started) return false;
+    let child = resolveRef(ctx.cwd, record.child);
+    if (child.status !== 'found' || isClosing(ctx, child.name) || closedBoards(ctx).includes(child.name)) return false;
+
+    const task = record.delegated.workerTask ?? {};
+    const outcome = task.outcome ?? result;
+    const after = task.outcome && task.after ? task.after : (await workerBranchState?.(ctx, child.name)) ?? task.after;
+    const reply = task.reply ?? (result.error ? null : result.reply);
+    const tested = reportedWorkerTests?.(reply);
+    // The child may have moved or begun closing while its worktree was being read.
+    child = resolveRef(ctx.cwd, record.child);
+    if (child.status !== 'found' || isClosing(ctx, child.name) || closedBoards(ctx).includes(child.name)) return false;
+    const incomplete = task.restarted && !task.outcome
+      ? 'The first worker task was interrupted by Restart.'
+      : outcome.stopped ? 'The first worker task was stopped by the User.'
+        : outcome.error ? `The first worker task failed: ${outcome.error}` : null;
+    const comparable = task.before?.fingerprint && after?.fingerprint;
+    const changed = comparable && (task.before.fingerprint !== after.fingerprint
+      || task.before.commit !== after.commit || task.before.branch !== after.branch);
+    const location = 'changes are still on the worker branch or in its worktree. They are unmerged and absent from the parent’s checkout.';
+    const text = [
+      incomplete && `Incomplete: ${incomplete}`,
+      after?.branch ? `Branch: \`${after.branch}\`.` : 'The worker branch could not be determined.',
+      after?.commit ? `Latest commit: \`${after.commit}\`.` : 'No branch commit was available.',
+      comparable ? (changed ? `The ${location}` : 'The first worker task made no changes to the branch or worktree.')
+        : `The starting and ending branch state could not both be read. Any ${location}`,
+      tested ? `Worker-reported tests: ${tested.result}.${tested.failed?.length ? `\n\n${tested.failed.map((line) => `- ${line}`).join('\n')}` : ''}`
+        : 'No test result was reported.',
+      reply ? `Worker reply:\n\n${reply}` : 'No worker reply was saved.',
+    ].filter(Boolean).join('\n\n');
+    return recordEarlyReport(ctx, { childDir: child.dir, returnId, text, allowRound: !task.restarted });
+  }
+
+  function delegatedOpeningReturn(ctx, returnId, kind) {
     const read = () => {
       const records = readRecords(ctx.cwd);
       return { records, record: records.find((r) => r.id === returnId) };
     };
+    const saveWorkerProgress = (progress) => {
+      const { records, record } = read();
+      if (!pendingDelegatedReturn(record) || !record.delegated.started || record.delegated.kind !== 'workbench') return;
+      record.delegated.workerTask = { ...record.delegated.workerTask, ...progress };
+      try {
+        writeRecords(ctx.cwd, records);
+      } catch (err) {
+        note(ctx, `✗ Could not save the early workbench report: ${err.message || err}`, true);
+      }
+    };
     return {
       accept() {
         const { records, record } = read();
-        if (!pendingDelegatedDiscussion(record) || record.delegated.started) return;
+        if (!pendingDelegatedReturn(record) || record.delegated.started) return;
         record.delegated.started = true;
         writeRecords(ctx.cwd, records);
       },
@@ -969,13 +1027,41 @@ export function createBoardReturns({
         record.delegated.summary = { status, text: result?.text, outcome: result?.outcome, round };
         writeRecords(ctx.cwd, records);
       },
-      finish: (round) => finishDelegatedDiscussion(ctx, returnId, round),
+      saveWorkerProgress,
+      finish(result) {
+        if (kind !== 'workbench') return finishDelegatedDiscussion(ctx, returnId, result);
+        const { record } = read();
+        if (!record?.delegated.workerTask?.outcome) {
+          saveWorkerProgress({
+            outcome: { error: result.error, stopped: result.stopped },
+            ...(!result.error && result.reply && { reply: result.reply }),
+          });
+        }
+        return finishDelegatedWorkbench(ctx, returnId, result);
+      },
     };
   }
 
-  function recoverDelegatedDiscussionReturn(ctx, appointmentId) {
-    const record = readRecords(ctx.cwd).find((r) => r.delegated?.appointmentId === appointmentId);
-    if (record) finishDelegatedDiscussion(ctx, record.id, {}, { interrupted: true });
+  function recoverDelegatedReturn(ctx, appointmentId) {
+    const records = readRecords(ctx.cwd);
+    const record = records.find((r) => r.delegated?.appointmentId === appointmentId);
+    if (!record) return;
+    if (record.delegated.kind !== 'workbench') return finishDelegatedDiscussion(ctx, record.id, {}, { interrupted: true });
+    if (!pendingDelegatedReturn(record) || !record.delegated.started) return;
+    // Keep recovery quiet even if an aborted Close delays delivery until after this check.
+    record.delegated.workerTask = { ...record.delegated.workerTask, restarted: true };
+    writeRecords(ctx.cwd, records);
+    return finishDelegatedWorkbench(ctx, record.id);
+  }
+
+  function finishWorkbenchReturnAfterCloseAborted(ctx) {
+    const records = waitingForChild(ctx.cwd, readRecords(ctx.cwd), ctx.board?.dir);
+    for (const rec of records) {
+      const task = rec.delegated?.workerTask;
+      if (rec.delegated?.kind === 'workbench' && (task?.outcome || task?.restarted) && !rec.early) {
+        finishDelegatedWorkbench(ctx, rec.id).catch((err) => note(ctx, `✗ Could not send the early workbench report: ${err.message || err}`, true));
+      }
+    }
   }
 
   function completeWaitingChild(ctx, { childDir, childRef, childTitle, childKind, outcome, commit = null, targetBranch = null, reason = null, isClosed = false, summary = null }) {
@@ -1129,8 +1215,9 @@ export function createBoardReturns({
     removeWaitingForChild,
     cancelReturn,
     recordEarlyReport,
-    delegatedDiscussionReturn,
-    recoverDelegatedDiscussionReturn,
+    delegatedOpeningReturn,
+    recoverDelegatedReturn,
+    finishWorkbenchReturnAfterCloseAborted,
     onBoardMerged,
     onBoardClosed,
     onBoardDeleted,

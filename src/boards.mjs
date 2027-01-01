@@ -48,7 +48,7 @@ export function createBoards({
   plural, cleanupMergedOnClose, pushMergedOnClose = null, refreshQuota, pushReplica,
   startThinking, stopThinking, setScreenThinking, when, describe, writeSchedule,
   broadcastSchedule, persistFollowUpGrant = null, pageOf, modelLabel, currentSettings, saveClosed,
-  formatTrail = null, postWorkbenchMessage = null,
+  formatTrail = null, postWorkbenchMessage = null, reportedWorkerTests = null,
   hasPendingInput = null, checkReturnQuota = null, checkReturnLapQuota = null,
   waitForCloseLock = null, inspectReturnCatchUp = null, catchUpWithBranch = null,
 }) {
@@ -1858,8 +1858,8 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, sched
       delegated: scheduled && delegatedAppointmentId ? { appointmentId: delegatedAppointmentId, kind: queuedBoard.kind } : null,
     });
     if (record?.status === 'waiting' && record.delegated && !record.delegated.started
-      && record.delegated.appointmentId === delegatedAppointmentId && queuedBoard.kind !== 'workbench') {
-      openingReturn = delegatedDiscussionReturn(targetCtx, record.id);
+      && record.delegated.appointmentId === delegatedAppointmentId) {
+      openingReturn = delegatedOpeningReturn(targetCtx, record.id, record.delegated.kind);
     }
   } else if (pendingBoardRef && !sendBack && boardRefValue) {
     removeWaitingForChild(ctx, boardRefValue);
@@ -1871,7 +1871,7 @@ async function startQueueBoard(ctx, { queuedBoard, pendingBoardRef = null, sched
     onFirstTurn,
     openingReturn,
     onAccepted: () => {
-      openingReturn?.accept();
+      if (queuedBoard.kind !== 'workbench') openingReturn?.accept();
       onAccepted?.(boardRefValue);
     },
     onRefused: () => onRefused?.(boardRefValue),
@@ -2084,7 +2084,7 @@ const {
 const {
   BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, returnsFile: boardReturnsFile, readRecords: readBoardReturns,
   registerReturn, removeWaitingForChild, cancelReturn: cancelBoardReturn,
-  delegatedDiscussionReturn, recoverDelegatedDiscussionReturn,
+  delegatedOpeningReturn, recoverDelegatedReturn, finishWorkbenchReturnAfterCloseAborted,
   onBoardMerged, onBoardClosed, onBoardDeleted,
   deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, onCheckpointSaved, waitingForParent,
 } = createBoardReturns({
@@ -2119,6 +2119,8 @@ const {
   waitForCloseLock,
   inspectReturnCatchUp,
   catchUpWithBranch,
+  workerBranchState: workerFacts?.branchState,
+  reportedWorkerTests,
 });
 
 const { cancelClose, closeNamedBoard } = createBoardClose({
@@ -2127,8 +2129,11 @@ const { cancelClose, closeNamedBoard } = createBoardClose({
   loadCheckpoint, briefing, firstLine, closeContext, goto, endSession, defaultsForNew, switchTo,
   boardsWorkshop, workerFacts, siblings, multi, ownerOf, parseSpec, load, note, log, toScreen,
   showHeader, plural, cleanupMergedOnClose, pushMergedOnClose, modelLabel, currentSettings, saveClosed,
-  invalidateTrails, onBoardClosed, onCloseAborted: (c) => deliverPendingReturns(c),
+  invalidateTrails, onBoardClosed, onCloseAborted: (c) => {
+    deliverPendingReturns(c);
+    if (c.state?.workbench) finishWorkbenchReturnAfterCloseAborted(c);
+  },
 });
 
-return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedDiscussionReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
+return { SECTIONS, DATED, BRAINSTORMS, FROM_BRAINSTORM_MARKER, CONTINUED_FROM_MARKER, resolveSourceBoard, readContinuedFrom, resolveContinuedFrom, parseBreadcrumbs, readBreadcrumbs, boardBreadcrumbs, cachedBoardBreadcrumbs, invalidateTrails, listedBoards, isWorkbenchDir, isWorkbenchName, workbenchNames, isResearchDir, readResearchKind, syncResearchKind, chooseResearchKind, researchNames, recordResearchLap, researchStats, isAnalysisDir, analysisNames, ROOM_FILE, hasRoomFile, hasBoardDirs, readRoomType, readPreviewCommand, isDataAnalysisRoom, writeRoomFile, isBoard, folderOf, boardRef, moveBoard, requestRollback, confirmRollbackArchive, rollbackReport, openBoard, briefing, closedEntries, closedBoards, readMerged, writeMerged, recordMerged, clearMerged, checkpoints, writeCheckpoint, readCheckpoint, captureRound, saveCheckpoint, workOf, persistWork, clock, firstLine, leftBehind, detachWorker, saveLeftWorker, peekBoard, resumeBoard, refOf, startFresh, convertBrainstormToResearch, convertBrainstormToAnalysis, convertResearchToSprint, convertResearchToAnalysis, convertBrainstorm, deleteBrainstorm, deleteResearch, newSprint, newBrainstorm, newWorkbench, newResearch, newAnalysis, goto, openBeside, openBoardInNewContext, closeContext, opensBeside, runsAtOnce, newSprintBeside, newBrainstormBeside, newWorkbenchBeside, newResearchBeside, newAnalysisBeside, closeBoard, cancelCreation, cancelClose, closeNamedBoard, WORKBENCH_MARKER, RESEARCH_MARKER, ANALYSIS_MARKER, createBoardFolder, createSessionFile, listSchedulableBoards, boardKindOfRef, inspectResearchBoard, inspectQueuedTarget, runScheduledResearchBoard, currentBoardFacts, fromNamesBoard, boardUrlForRef, startQueueBoard, recoverDelegatedReturn, laneActionsBoards, workshopBoards, isClosing, closingStates, rollbackViews, BOARD_RETURN_DELIVER, BOARD_RETURN_ROUND, boardReturnsFile, readBoardReturns, cancelBoardReturn, deliverPendingReturns, deliverQueuedReturn, runBoardReturnRound, waitingForParent };
 }

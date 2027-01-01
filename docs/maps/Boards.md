@@ -28,7 +28,7 @@ flowchart LR
 - `src/board-rollbacks.mjs` — sprint rollback task requests, token-checked worker rollback reports, archive confirmation, Workshop rollback hooks and header views.
 - `src/board-close.mjs` — named-board closing (waiting for worker tasks, closing statements, worktree cleanup/push, checkpoint and closed-marker persistence, replication snapshots, and cancellation).
 - `src/board-continued-from.mjs` — reading, resolving and formatting board-to-board links (`.continued-from` markers, briefing context, and `closing-statement.md` `## Breadcrumbs` forward and reverse lookups).
-- `src/board-returns.mjs` — return records store the delegated appointment and its opening summary for Restart recovery. Research, analysis, and brainstorm openings can complete the wait. Sprints send an early report under a separate ID and keep waiting for the final result. Merged results can trigger catch-up, and the header handles cancelling a wait and missing children.
+- `src/board-returns.mjs` — return records store a delegated appointment and its opening summary or first worker task evidence for Restart recovery. Research, analysis, and brainstorm openings can complete the wait. Sprints and workbenches send an early report under a separate ID and keep waiting for the final result. Merged results can trigger catch-up, and the header handles cancelling a wait and missing children.
 - `src/boards.mjs` — board lifecycle, session capture/restore, archive/defer/delete, research lap stats, room-wide state and narrow domain ports.
 - `src/checkpoints.mjs` — local checkpoint, closed-marker and merged-work file storage (see [Checkpoints](Checkpoints.md)).
 

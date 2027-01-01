@@ -2630,12 +2630,15 @@ async function multiRoom({ worker } = {}) {
 }
 
 async function delegatedOpening(t, kind, {
-  delegated = true, sendBack = true, round = 'passed', summary = 'agreed', hold = null,
+  delegated = true, sendBack = true, round = 'passed', summary = 'agreed', hold = null, worker, prepareParent,
 } = {}) {
   const { readFileSync, rmSync } = await import('node:fs');
   const ui = await import('../src/ui.mjs');
-  const { hub, first, contexts } = await multiRoom();
+  const { hub, first, contexts } = await multiRoom({ worker });
   t.after(() => {
+    for (const ctx of contexts()) {
+      for (const lane of ctx.shop?.lanes.values() ?? []) clearTimeout(lane.recheck);
+    }
     rmSync(`${first.cwd}.workers`, { recursive: true, force: true });
     rmSync(first.cwd, { recursive: true, force: true });
   });
@@ -2651,6 +2654,7 @@ async function delegatedOpening(t, kind, {
   configure(first);
   for (const name of ['A', 'B', 'worker:W']) first.sessions.set(name, { id: crypto.randomUUID(), started: true });
   await handleLine('Parent board', first);
+  if (prepareParent) await prepareParent(first);
   if (kind === 'analysis') ui.writeRoomFile(first.cwd, 'data-analysis');
   const from = `discussions/${first.board.name}`;
   const title = `Opening ${kind}`;
@@ -2664,7 +2668,7 @@ async function delegatedOpening(t, kind, {
     await handleLine('/summary', first);
     for (const agent of first.room.agents) agent.turn = async () => 'PASS';
   } else {
-    ui.saveSchedule(first, { action: 'scheduleQueue', queueId: id, title, startAt: '2026-12-31T12:00:00Z', approved: { kind, from, body, sendBack } });
+    ui.saveSchedule(first, { action: 'scheduleQueue', queueId: id, title, startAt: new Date().toISOString(), approved: { kind, from, body, sendBack } });
   }
   assert.equal(ui.getSchedule(first).queued[0]?.state, 'scheduled');
 
@@ -2901,6 +2905,226 @@ test('Close during the delegated round and Cancel during its summary prevent a s
   await cancelled.running;
   assert.deepEqual(cancelled.returns(), []);
   assert.equal(cancelled.record(), undefined);
+});
+
+async function delegatedWorkbench(t, {
+  delegated = true, sendBack = true, change = 'commit', tests = 'passed', hold = false,
+  failure = null, parentHasWork = false,
+} = {}) {
+  const { execFileSync } = await import('node:child_process');
+  const { writeFileSync } = await import('node:fs');
+  const { ensureWorktree, workerPlace } = await import('../src/lanes.mjs');
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args]).toString().trim();
+  const reply = 'The first reply explains the change.\n\nIt also includes a second paragraph.';
+  let release, workerCalls = 0, catchUpCalls = 0, head;
+  const f = await delegatedOpening(t, 'workbench', {
+    delegated, sendBack,
+    prepareParent: (parent) => {
+      git(parent.cwd, 'config', 'user.name', 'Test');
+      git(parent.cwd, 'config', 'user.email', 'test@example.com');
+      if (change === 'tracked') {
+        writeFileSync(`${parent.cwd}/workbench-change.txt`, 'original content\n');
+        git(parent.cwd, 'add', 'workbench-change.txt');
+        git(parent.cwd, 'commit', '-qm', 'Add tracked input');
+      }
+    },
+    worker: async (ctx) => {
+      const { path } = ctx.workerDir;
+      if (!ctx.state.workbench) {
+        catchUpCalls++;
+        git(path, 'merge', 'main', '-m', `[${ctx.board.name}] Catch up with main`);
+        return `Caught up with the workbench result.\nDocs: none needed, because this is a test.\nTested: ${git(path, 'rev-parse', 'HEAD')} with main ${git(path, 'rev-parse', 'main')}: tests passed`;
+      }
+      if (++workerCalls > 1) return 'Reply to a later instruction.';
+      if (change !== 'none') writeFileSync(`${path}/workbench-change.txt`, 'workbench output\n');
+      if (change === 'commit') {
+        git(path, 'add', 'workbench-change.txt');
+        git(path, 'commit', '-qm', `[${ctx.board.name}] Workbench output`);
+      }
+      head = git(path, 'rev-parse', 'HEAD');
+      if (hold) await new Promise((resolve, reject) => {
+        release = (error) => error ? reject(new Error(error)) : resolve();
+      });
+      if (failure) throw new Error(failure);
+      const testLine = tests === 'passed'
+        ? `\nTested: ${head} with main ${git(path, 'rev-parse', 'main')}: tests passed`
+        : tests === 'failed' ? '\nFailed: parser rejects a valid header' : '';
+      return `${reply}\n\nDocs: none needed, because this is a test.${testLine}`;
+    },
+  });
+  if (parentHasWork) {
+    const lane = await workerPlace(f.first.cwd, f.first.board.name);
+    await ensureWorktree(lane);
+    writeFileSync(`${lane.path}/parent-change.txt`, 'unmerged parent output\n');
+    git(lane.path, 'add', 'parent-change.txt');
+    git(lane.path, 'commit', '-qm', 'Parent work');
+  }
+  return {
+    ...f, reply, git, head: () => head, holding: () => !!release, release: (error) => release?.(error),
+    workerCalls: () => workerCalls, catchUpCalls: () => catchUpCalls,
+  };
+}
+
+for (const [label, opts, status, changes] of [
+  ['a passing test line', {}, /Worker-reported tests: passed/, /unmerged and absent from the parent’s checkout/],
+  ['no test line and untracked changes', { tests: 'none', change: 'untracked' }, /No test result was reported/, /unmerged and absent from the parent’s checkout/],
+  ['only tracked edits', { tests: 'none', change: 'tracked' }, /No test result was reported/, /unmerged and absent from the parent’s checkout/],
+  ['a standalone Failed line', { tests: 'failed', change: 'untracked' }, /Worker-reported tests: failed[\s\S]*parser rejects a valid header/, /unmerged and absent from the parent’s checkout/],
+  ['no changes', { tests: 'none', change: 'none' }, /No test result was reported/, /made no changes to the branch or worktree/],
+]) {
+  test(`delegated workbench reports its first task with ${label}`, async (t) => {
+    const f = await delegatedWorkbench(t, opts);
+    const [outcome] = await f.running;
+    assert.equal(outcome.status, 'ran', outcome.reason);
+    assert.equal(f.returns().length, 1);
+    const [{ text }] = f.returns();
+    assert.ok(text.includes(f.reply));
+    assert.ok(text.includes(`worker/${f.child().board.name}`));
+    assert.ok(text.includes(f.head()));
+    assert.match(text, status);
+    assert.match(text, changes);
+    assert.doesNotMatch(text, /Incomplete/);
+    assert.equal(f.record().status, 'waiting');
+    assert.equal(f.first.screen.room.waitingReturns.length, 1);
+    assert.equal(f.child().queued.includes('/quit'), false);
+    assert.ok(f.first.queued.includes(f.ui.BOARD_RETURN_ROUND));
+    assert.equal(f.catchUpCalls(), 0);
+    if (label === 'a passing test line') {
+      await handleLine('A second instruction.', f.child());
+      await f.child().workQueue;
+      assert.equal(f.workerCalls(), 2);
+      assert.equal(f.returns().length, 1);
+    }
+  });
+}
+
+test('a failed or stopped delegated workbench reports the incomplete task and latest commit', async (t) => {
+  const failed = await delegatedWorkbench(t, { failure: 'the worker failed after committing' });
+  assert.equal((await failed.running)[0].status, 'failed');
+  assert.match(failed.returns()[0].text, /Incomplete: The first worker task failed: the worker failed after committing/);
+  assert.ok(failed.returns()[0].text.includes(failed.head()));
+  assert.match(failed.returns()[0].text, /No test result was reported/);
+
+  const stopped = await delegatedWorkbench(t, { hold: true });
+  await until(stopped.holding);
+  stopped.ui.stopWorker(stopped.child(), 'now');
+  stopped.release('worker process stopped');
+  assert.equal((await stopped.running)[0].status, 'stopped');
+  assert.match(stopped.returns()[0].text, /Incomplete: The first worker task was stopped by the User/);
+  assert.ok(stopped.returns()[0].text.includes(stopped.head()));
+});
+
+for (const completed of [false, true]) {
+  test(`Restart ${completed ? 'after saving' : 'during'} a delegated workbench’s first task recovers one early report`, async (t) => {
+    const f = await delegatedWorkbench(t, { hold: true });
+    await until(f.holding);
+    assert.equal(f.schedule().state, 'running');
+    const child = f.child();
+    const interrupt = () => {
+      child.hub.ending = 'restart';
+      child.stopped = true;
+    };
+    if (completed) {
+      const broadcast = child.docs.broadcast;
+      child.docs = { ...child.docs, broadcast(screen, event) {
+        if (event.type === 'checkpoint' && event.kind === 'worker-finished') interrupt();
+        broadcast(screen, event);
+      } };
+    } else {
+      interrupt();
+    }
+    if (completed) {
+      f.release();
+      await child.workQueue;
+    }
+    assert.equal(f.schedule().state, 'running');
+    assert.deepEqual(f.returns(), []);
+    const resumed = await f.restart();
+    if (!completed) {
+      f.release('worker interrupted by Restart');
+      await child.workQueue;
+    }
+    const reports = () => resumed.state.transcript.filter((m) => m.returnId);
+    assert.equal(reports().length, 1);
+    assert.ok(reports()[0].text.includes(f.head()));
+    if (completed) {
+      assert.ok(reports()[0].text.includes(f.reply));
+      assert.match(reports()[0].text, /Worker-reported tests: passed/);
+      assert.doesNotMatch(reports()[0].text, /Incomplete/);
+    } else {
+      assert.match(reports()[0].text, /Incomplete: The first worker task was interrupted by Restart/);
+    }
+    assert.equal(f.record().status, 'waiting');
+    assert.ok(!resumed.queued.includes(f.ui.BOARD_RETURN_ROUND));
+    await f.ui.checkSchedule(resumed);
+    assert.equal(f.workerCalls(), 1);
+    assert.equal(reports().length, 1);
+  });
+}
+
+test('Close or Cancel during a delegated workbench task suppresses its early report', async (t) => {
+  const closing = await delegatedWorkbench(t, { hold: true });
+  await until(closing.holding);
+  const child = closing.child();
+  const close = handleLine('/close', child);
+  await until(() => closing.first.screen.room.closingBoards?.[child.board.name] === 'waiting');
+  closing.release();
+  await close;
+  await closing.running;
+  assert.equal(closing.returns().length, 1);
+  assert.match(closing.returns()[0].text, /closed without merging/);
+  assert.equal(closing.record().early, undefined);
+
+  const cancelled = await delegatedWorkbench(t, { hold: true });
+  await until(cancelled.holding);
+  assert.equal(cancelled.ui.cancelBoardReturn(cancelled.first, cancelled.record().id), true);
+  cancelled.release();
+  await cancelled.running;
+  await handleLine('/close', cancelled.child());
+  assert.deepEqual(cancelled.returns(), []);
+});
+
+test('a delegated workbench’s early report and later merge each reach the parent, with catch-up only after merge', async (t) => {
+  const f = await delegatedWorkbench(t, { parentHasWork: true });
+  await f.running;
+  const { first, ui } = f;
+  assert.equal(first.queued.shift(), ui.BOARD_RETURN_ROUND);
+  assert.equal(await handleLine(ui.BOARD_RETURN_ROUND, first), true);
+  assert.equal(f.catchUpCalls(), 0);
+  assert.equal(f.record().early.catchUpStartedAt, null);
+  assert.ok(f.record().early.roundStartedAt);
+
+  const child = f.child();
+  const preview = await ui.mergeLanePreview(first, child.board.name);
+  assert.equal((await ui.mergeLane(first, child.board.name, preview.preview.snapshot)).ok, true);
+  await until(() => first.queued.includes(ui.BOARD_RETURN_ROUND), 4000);
+  assert.equal(await handleLine(first.queued.shift(), first), true);
+  assert.equal(f.catchUpCalls(), 1);
+  assert.equal(f.returns().length, 2);
+  assert.notEqual(f.returns()[0].returnId, f.returns()[1].returnId);
+  assert.match(f.returns()[1].text, /merged as|merged into/);
+  assert.ok(f.record().catchUpStartedAt);
+  assert.ok(f.record().roundStartedAt);
+  assert.equal(f.record().early.catchUpStartedAt, null);
+  assert.ok(first.state.transcript.some((entry) => /Caught up with the workbench result/.test(entry.text)));
+});
+
+test('User-scheduled workbenches still send only the final result', async (t) => {
+  const f = await delegatedWorkbench(t, { delegated: false });
+  assert.equal((await f.running)[0].status, 'ran');
+  assert.equal(f.record().status, 'waiting');
+  assert.equal(f.record().delegated, undefined);
+  assert.deepEqual(f.returns(), []);
+  await handleLine('/close', f.child());
+  assert.equal(f.returns().length, 1);
+  assert.match(f.returns()[0].text, /closed without merging/);
+});
+
+test('an agent-scheduled workbench without approved send-back reports nothing', async (t) => {
+  const f = await delegatedWorkbench(t, { sendBack: false, change: 'none', tests: 'none' });
+  assert.equal((await f.running)[0].status, 'ran');
+  assert.equal(f.record(), undefined);
+  assert.deepEqual(f.returns(), []);
 });
 
 test('on the screen, New discussion keeps the discussion open with its sessions; Resume of an open one goes there; brainstorms open beside them, several at once', async () => {

@@ -1024,8 +1024,10 @@ export function createScheduler({
     // 2. Recover any queued appointment left in 'running' after a crash/restart.
     for (const [queueId, entry] of queuedEntries) {
       if (entry.state === 'running' && !running.has(queueRunningKey(queueId))) {
-        if (entry.delegated && entry.approved.sendBack && entry.approved.kind !== 'workbench' && entry.appointmentId) {
-          boards?.recoverDelegatedDiscussionReturn?.(room, entry.appointmentId);
+        if (entry.delegated && entry.approved.sendBack && entry.appointmentId) {
+          await boards?.recoverDelegatedReturn?.(room, entry.appointmentId);
+          const currentEntry = readSchedule(room).queued[queueId];
+          if (currentEntry?.appointmentId !== entry.appointmentId || currentEntry.state !== 'running') continue;
         }
         const currentBoard = queue?.inspectQueuedBoard?.(room, queueId) ?? null;
         if (currentBoard?.pendingStatus === 'sending') {

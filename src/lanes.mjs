@@ -389,8 +389,16 @@ export async function readTested(place) {
 }
 const TESTED_FULL = /^Tested: ([0-9a-f]{40,64}) with (?:main|\S+) ([0-9a-f]{40,64}): tests (passed|failed)\.?$/;
 const TESTED_SHORT = /^Tested: ([0-9a-f]{7,64}) with (?:main|\S+) ([0-9a-f]{7,64}): tests (passed|failed)\.?$/i;
+const WORKER_TESTED_LINE = /^Tested: ([0-9a-f]{7,64}) with (?:main|\S+) ([0-9a-f]{7,64}): tests (passed|failed)\.?[ \t]*$/gm;
 const TESTED_ANY = /^\s*[*_`]*Tested\b/i;
 const DOCS_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?Docs:(?:\*\*)?\s+\S/i;
+export function reportedWorkerTests(reply) {
+  const tested = [...String(reply ?? '').matchAll(WORKER_TESTED_LINE)].at(-1);
+  if (tested?.[3] === 'passed') return { result: 'passed' };
+  const failed = parseFailedLines(reply);
+  return tested || failed.length ? { result: 'failed', failed } : null;
+}
+
 // Checks a worker report's formal structure against the task's Git state. Returns a list of problems.
 export function checkWorkerReport(reply, { askedCatchUp = false, mergePending = false, mainInHead = false, mainMoved = false, ownCommits = 0 } = {}) {
   const oweTested = Boolean((askedCatchUp || ownCommits > 0) && !mergePending && mainInHead && !mainMoved);
@@ -1565,10 +1573,19 @@ async function worktreeFingerprint(place) {
   const { snapshot } = await collectWorktreeSnapshot(place, head, existsSync(place.path), { includeIgnored: false });
   return snapshot;
 }
+async function workerBranchState(place) {
+  if (!place || place.disabled) return null;
+  const [commit, fingerprint] = await Promise.all([
+    git(place.top, 'rev-parse', '--verify', '-q', `refs/heads/${place.branch}^{commit}`).catch(() => null),
+    existsSync(place.path) ? worktreeFingerprint(place).catch(() => null) : null,
+  ]);
+  return { branch: place.branch, commit, fingerprint };
+}
+
 // The worker's last "Tested: <branch commit> with main <main commit>: tests passed|failed" line, if
 // Git agrees: the branch commit is on its branch, it contains the main commit, which is main's.
 async function recordTested(ctx, place, text, owner, label, { replyId = null } = {}) {
-  const m = [...String(text).matchAll(/^Tested: ([0-9a-f]{7,64}) with (?:main|\S+) ([0-9a-f]{7,64}): tests (passed|failed)\.?[ \t]*$/gm)].at(-1);
+  const m = [...String(text).matchAll(WORKER_TESTED_LINE)].at(-1);
   if (!m) return null;
   try {
     const main = await mainRef(place.top);
@@ -1603,6 +1620,10 @@ async function recordTested(ctx, place, text, owner, label, { replyId = null } =
 // Narrow Boards-facing worker-facts port: reports Git branch, commit and worktree facts
 // without holding board rules or user-facing messages.
 const workerFacts = {
+  async branchState(ctx, name) {
+    const place = await workerPlace(workshop.roomRoot(ctx), name).catch(() => null);
+    return workerBranchState(place);
+  },
   async unmergedCommits(ctx, name) {
     const place = await placeFor(ctx, null);
     if (place.disabled) return [];
@@ -1694,5 +1715,5 @@ async function inspectReturnCatchUp(ctx, name) {
 }
 
 return { discardPreview, closeAndDiscard, mergeReadiness, mergeLanePreview, closeMergePreview, catchUpWithBranch, inspectReturnCatchUp,
-  mergeLane, closeAndMerge, refreshWorker, laneOf, cleanupMergedOnClose, pushMergedOnClose, worktreeFingerprint, recordTested, workerFacts };
+  mergeLane, closeAndMerge, refreshWorker, laneOf, cleanupMergedOnClose, pushMergedOnClose, worktreeFingerprint, workerBranchState, recordTested, workerFacts };
 }

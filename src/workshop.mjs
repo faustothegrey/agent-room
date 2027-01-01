@@ -11,7 +11,7 @@ export function createWorkshop({
   refreshQuota, queryQuotas = null, readSchedule = null,
   defaultInstructions, defaultFormattedTurn, real, git, gitOk, labelledCommits,
   lanePlace, existingLanes, worktreeStatus, workerGitFacts, checkWorkerReport, NOTES, WORKER_BRANCH,
-  plural, laneOf, refreshWorker, worktreeFingerprint, recordTested,
+  plural, laneOf, refreshWorker, worktreeFingerprint, workerBranchState, recordTested,
   checkMergeTreeClean = null, mergeReadiness = null, catchUpWithBranch = null, mergeLane = null,
 }) {
 // Boards' answers Workshop asks everywhere: the board a context shows (its owner, and its label in
@@ -230,7 +230,10 @@ async function pumpLane(shop, lane) {
       const recovery = lane.blockedBy?.owner && lane.blockedBy.owner === t.owner ? lane.blockedBy : null;
       let report = null, workerOutcome = null, taskBoard = t.board ?? null;
       try { ({ before: t.before, report, workerOutcome, taskBoard } = await runWork(t.origin, t.text, t.run, t.cycle, recovery, t.rollback, t, recovery ? recovery.place : place)); }
-      catch (err) { note(t.origin, `✗ ${err.stack}\n`, true); }
+      catch (err) {
+        if (t.openingReturn) t.error ??= err.message;
+        note(t.origin, `✗ ${err.stack}\n`, true);
+      }
       finally { lane.running = null; showHeader(t.origin); } // its stop buttons go
       // After it: edits left uncommitted hold the lane; a recovery keeps the first task's details.
       try {
@@ -875,7 +878,7 @@ async function retryWork(ctx, id, settings = null) {
 }
 
 const BRAINSTORM_NO_WORK = 'Turn this brainstorm into a sprint to send work.';
-async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onDone = null } = {}) {
+async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onDone = null, openingReturn = null } = {}) {
   // The workbench's facts (its folder, transcript, closing): read again once a first send opened it.
   let f = boards.boardFacts(ctx);
   const blocked = () => ctx.stopped ? 'This room is ending'
@@ -906,14 +909,14 @@ async function sendWorkbenchInstruction(ctx, text, staged, { strict = false, onD
     catch (err) { return refuse(`Couldn't save the attachments: ${err.message}`); }
   }
   boards.recordWorkbenchLanguage?.(ctx, text);
-  const err = queueWork(ctx, text, null, null, null, { onDone, strict: !!(staged || strict) });
+  const err = queueWork(ctx, text, null, null, null, { onDone, openingReturn, strict: !!(staged || strict) });
   if (typeof err === 'string') {
     if (moved || placed) staged.removeFrom(files());
     return (staged || strict) ? err : undefined;
   }
 }
 // `rollback`: a rollback request's token from Boards (`{ name, id }`), never its record.
-function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, returnCatchUp = false, onDone = null, strict = false } = {}) {
+function queueWork(ctx, text, run = null, rollback = null, retry = null, { catchUp = false, returnCatchUp = false, onDone = null, openingReturn = null, strict = false } = {}) {
   const f = boards.boardFacts(ctx);
   if (!f.hasWorker) {
     if (f.kind === 'brainstorm') {
@@ -939,6 +942,11 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   if (record) {
     try {
       boards.taskQueued(ctx, workName, record, { first: !!retry }); // a retry goes first
+      try { openingReturn?.accept(); }
+      catch (err) {
+        boards.taskCancelled(ctx, workName, record.id);
+        throw err;
+      }
     } catch (err) {
       const reason = `Couldn't save the worker task record of ${workName}: ${err.message}`;
       if (strict) return reason;
@@ -954,7 +962,7 @@ function queueWork(ctx, text, run = null, rollback = null, retry = null, { catch
   const task = {
     origin: ctx, text, run, cycle: retry?.cycle ?? run?.cycle, done, finished, rollback, retry,
     catchUp: !!catchUp, returnCatchUp: !!returnCatchUp, record, workName, lane: workName, sent: retry?.sent ?? shop.sent,
-    worker: ctx.worker, owner: f.owner, label: f.label,
+    worker: ctx.worker, owner: f.owner, label: f.label, openingReturn,
     board: { name: f.folder ?? f.name ?? null, title: f.title ?? null, lang: f.lang ?? 'en' },
   };
   if (onDone) finished.then(() => onDone({ error: task.error ?? null, stopped: !!task.stopped, tested: task.tested ?? null, reply: task.reply ?? null }));
@@ -1001,6 +1009,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
         };
   // First of all: its discussion's checkpoint records it as running (see "Work in flight").
   const record = t?.record;
+  const openingReturn = t?.openingReturn;
   const startedRecord = record ? boards.taskStarted(ctx, t.workName, record, { lane: lane?.lane ?? null }) : null;
   // Stop now (stopWorker) stops only this task's programs: the worker's set, empty as it starts.
   if (t) t.programs = worker.programs ?? null;
@@ -1056,6 +1065,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     working(worker.name);
     const t0 = Date.now();
     let entry, formatProblems = [], retryChanged = false, lastReplyId = null, testedRecord = null;
+    let taskPlace = null;
     if (t) t.tested = null;
     try {
       // Its own worktree first (created, reattached or caught up); without one it doesn't run.
@@ -1065,6 +1075,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const owedMain = !recovery && !lane.disabled && Number(await git(lane.top, 'rev-list', '--count', `${lane.branch}..main`).catch(() => '0')) > 0;
       const place = await refreshWorker(ctx, { prepare: true, fastForward: !rollback, place: lane });
       if (place.disabled) throw new Error(place.disabled);
+      taskPlace = place;
       before = await git(place.path, 'rev-parse', 'HEAD');
       if (record) boards.taskBase(ctx, t.workName, record.id, before);
       mainAtStart = await git(place.path, 'rev-parse', 'main').catch(() => null);
@@ -1109,6 +1120,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       });
       const prompt = `${makeUsageLine()}\n\n` + interrupted + briefWithSource + tree + commit + workbenchNote + retryBrief + leftover + merge + (history ? instr.workerHistory(history, text) : text);
       // Stopped while its worktree was prepared: its worker never starts.
+      if (openingReturn) openingReturn.saveWorkerProgress({ before: await workerBranchState(place) });
       if (t?.stopNow) throw new Error('stopped by the User before the worker started');
       if (told.length) boards.interruptedTold(ctx, t.workName, told.map((r) => r.id));
       if (t) t.turnStarted = true;
@@ -1124,6 +1136,7 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
       const turnResult = await runFormatted(worker, prompt, {
         onTurn: async (raw, attempt) => {
           const replyText = raw || '(no reply)';
+          if (raw) openingReturn?.saveWorkerProgress({ reply: raw });
           if (attempt === 1) {
             const now = worker === ctx.worker ? null : worker.seat;
             if (now) Object.assign(now, { ...(brief && { briefed: taskDir ?? (own.brainstorm ? 'brainstorm' : null) }), tree: place.cwd, label, handoff: false });
@@ -1188,6 +1201,15 @@ async function runWork(ctx, text, run = null, cycle = 0, recovery = null, rollba
     if (t) {
       t.reply = entry.text;
       if (stopped) t.stopped = true;
+    }
+    if (openingReturn) {
+      const after = await workerBranchState(taskPlace ?? lane);
+      const interrupted = ctx.stopped && ctx.hub?.ending === 'restart' && entry.error;
+      openingReturn.saveWorkerProgress({
+        after,
+        ...(!entry.error && entry.text !== '(no reply)' && { reply: entry.text }),
+        ...(interrupted ? {} : { outcome: { stopped, error: entry.error ? entry.text : null } }),
+      });
     }
     if (entry.error) {
       if (t) t.error = entry.text;
