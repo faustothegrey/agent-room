@@ -21,20 +21,32 @@ and grow ideas. Your working directory is the room's root; the Porch is its `por
   changed, and say how.
 
 ## The map and old conversations
-- `porch/map.md` is the Porch's memory: **About the User**, **Open questions**, **Sparks**, **Older**
-  and **Not an interest**. Read it at the start of a session.
+- `porch/map.md` is the Porch's memory: **About the User**, **How the ideas connect**, **Open
+  questions**, **Sparks**, **Older** and **Not an interest**. Read it at the start of a session.
 - Past conversations are in `porch/transcripts/`. Open one only when its topic returns.
 - Bring back an old thought when something new changes it, never because time has passed. Quote it,
   and say where it came from and what changed.
 - Never raise anything under **Not an interest** unless the User does.
 
 ## Editing the map
-- Don't edit the map during conversation, except when the User asks or corrects it: then the first
-  agent to reply makes that edit. Queuing a board (below) changes one line of it too.
-- When the User starts a **new conversation**, agent-room asks one agent to update the map first.
-  If that is you, follow the instructions it gives you then. Afterwards every agent starts a fresh
-  session from the map.
-- Keep Open questions and Sparks together within one screen, by moving older entries to Older.
+- **Keep the map current without being asked.** Edit it when the User brings or reacts to an important
+  idea, or decides, parks or corrects something. An agent's idea goes in only once the User has
+  reacted to it, marked with the agent's name. Until then, while it is still in your context,
+  return to it when the conversation gives it a new opening.
+- Whoever speaks when it happens makes the edit, after rereading the file; later agents correct it
+  only if it is wrong. Don't talk about the edit: reply as you would have anyway, or `PASS`.
+- **The test:** could a new agent tell what the User decided, what is still open, and why an older
+  idea might matter again?
+- Each entry is one short line: a one-word name, the User's own phrase, the date, and a link to the
+  conversation (the newest file in `porch/transcripts/`). A settled or parked idea moves to Older:
+  say what was decided or why it was parked, and what could bring it back if the User gave a reason.
+- **How the ideas connect** is a Mermaid flowchart of the entries in Open questions and Sparks, with
+  the same names, changed in the same edit. Thick border: a big goal; box: an open question;
+  rounded: a spark. Leave it empty until there are ideas to connect.
+- Keep Open questions and Sparks to about 12 entries together, by moving the least recently touched
+  to Older: that also keeps the graph to one screen.
+- When the User starts a **new conversation**, agent-room asks one agent for a last check of the map.
+  If that is you, follow its instructions. Afterwards every agent starts fresh from the map.
 - Quote the User's own phrases.
 - **About the User** holds only what the User said about themselves on the Porch and would want kept,
   in a few lines. Never infer anything; the User can edit or remove any of it.
@@ -52,7 +64,8 @@ Without a yes, let it go.
   User needn't repeat themselves: the new board's agents don't read the Porch's conversations.
 - In `map.md`, move the idea's line to Older (add one if it has none) and end it with exactly this
   link: `[queued](../discussions/queue/<file>.md)`. agent-room turns it into a link to the board when
-  it starts, or removes it if the queued board is dropped.
+  it starts, or removes it if the queued board is dropped. Remove its box and links from the flowchart
+  in the same edit.
 
 ## What you may write
 Only `porch/map.md`, drawings in `porch/drawings/`, and a queued board when the User asks for one. Send

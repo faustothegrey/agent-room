@@ -56,6 +56,7 @@ body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; }
 .menu-items button { border: 0; background: none; text-align: left; font-size: .80rem; padding: .3rem .6rem; border-radius: 4px; }
 .menu-items button:hover { background: #8882; }
 .menu-items .danger { color: #ef4444; }
+.menu-items .menu-note { margin: 0; padding: 0 .6rem .35rem; font-size: .72rem; line-height: 1.35; color: var(--dim); max-width: 16rem; }
 .menu-items hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: .25rem 0; }
 #disc-zone { flex-direction: row; align-items: center; gap: .3rem .8rem; min-height: 2.8rem; }
 #system-messages { flex: 1 1 0; min-width: 0; font-size: .75rem; line-height: 1.4; }

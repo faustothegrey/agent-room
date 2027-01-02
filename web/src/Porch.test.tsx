@@ -55,9 +55,10 @@ for (const roomType of ['app', 'data-analysis']) {
     await waitFor(() => expect([...document.querySelectorAll('iframe')].some((f) => f.getAttribute('src')?.includes('porch/map.md'))).toBe(true));
     expect(document.title).toContain('The Porch · map.md');
 
-    // New conversation takes a second click, then the chat starts over with a link to the old one.
+    // New conversation takes a second click, shows its visible note, then the chat starts over with a link to the old one.
     const user = userEvent.setup();
     expect(screen.getByPlaceholderText(/Message to the agents/).getAttribute('placeholder')).not.toContain('/summary');
+    expect(screen.getByText('Checks the map, then starts a fresh chat from it. This chat stays in the transcript.')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'New conversation' }));
     expect(sent).not.toContain('/fresh porch');
     await user.click(screen.getByRole('button', { name: /^Click again: the map is updated/ }));

@@ -11,7 +11,7 @@ import { rulebookPath } from '../src/instructions.mjs';
 import { checkpoints, checkpointFile } from '../src/checkpoints.mjs';
 import { docFiles, servable } from '../src/docs-files.mjs';
 
-const MAP = '# The Porch\n\n## About the User\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
+const MAP = '# The Porch\n\n## About the User\n\n## How the ideas connect\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
 
 function roomFolder(t, roomType = 'app') {
   const cwd = mkdtempSync(join(tmpdir(), 'porch-'));
@@ -406,6 +406,30 @@ test('porch: New conversation updates the map in the current session, then clear
   assert.ok(text.includes(old) && text.includes('good morning'));
   assert.match(sent.at(-1)[1], /read \S*\/porch\/map\.md[\s\S]*continues the Porch[\s\S]*The previous conversation is in/);
   assert.doesNotMatch(sent.at(-1)[1], /the sea again/);
+});
+
+test('porch: a five-heading map requires and gains How the ideas connect at New conversation', async (t) => {
+  const fiveHeadingMap = '# The Porch\n\n## About the User\n\n## Open questions\n\n## Sparks\n\n## Older\n\n## Not an interest\n';
+  let addHeading = false;
+  const r = await talkedPorch(t, (file) => {
+    if (!addHeading) return 'Nothing to add.';
+    const text = readFileSync(file, 'utf8');
+    writeFileSync(file, text.replace('## About the User\n', '## About the User\n\n## How the ideas connect\n'));
+    return 'Added the How the ideas connect heading.';
+  });
+  writeFileSync(r.file, fiveHeadingMap);
+  const was = snapshot(r);
+
+  // Without adding the missing sixth heading, New conversation refuses and keeps the conversation.
+  await handleLine('/fresh porch', r.porch);
+  await stillTheSame(r, was);
+  assert.match(texts(r.porch).at(-1), /had lost "How the ideas connect"/);
+
+  // Once the agent adds the sixth heading, New conversation succeeds and the map keeps it.
+  addHeading = true;
+  await handleLine('/fresh porch', r.porch);
+  assert.equal(readFileSync(r.file, 'utf8'), MAP);
+  assert.match(texts(r.porch)[0], /Added the How the ideas connect heading\./);
 });
 
 const failures = {

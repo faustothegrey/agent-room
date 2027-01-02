@@ -120,13 +120,13 @@ export const PORCH_BRIEFING = `This is the Porch, this room's one board for free
 export const PORCH_CONTINUED = `This session continues the Porch from earlier ones. Their transcripts are in {dir}/transcripts/: open one only when a topic returns.`;
 // The one turn before a new conversation on the Porch (boards.mjs newPorchConversation).
 export const PORCH_MAP_TASK = `The User is starting a new conversation on the Porch. Before this one ends, don't answer the messages above: update {map} from this conversation.
-- Add only questions the User keeps returning to and ideas the User reacted to. Adding nothing is a fine result.
+- The map should already be current: this is the last check before every agent starts fresh from it. Could a new agent tell what the User decided, what is still open, and why an older idea might matter again? Add or correct what is missing, including ideas the User brought or reacted to. In Older, say what was decided or why an idea was parked, and what could bring it back if the User gave a reason. If nothing is missing and all six headings are present, change nothing.
 - Write one line per entry, quoting the User's own phrase, with the date ({date}) and a link to this conversation: [transcript]({transcript}).
 - Keep Open questions and Sparks together to about 12 lines, by moving the least recently touched entries to Older. Never delete entries from Older or Not an interest.
 - Put a topic under Not an interest only if the User said so. Respect the User's own edits to the map.
 - Keep links to queued boards (../discussions/queue/…) and to boards. If a linked board has moved (into archive/ or deferred/, or from brainstorms/ to discussions/ once converted), correct its link.
 - Under About the User, add only what the User said about themselves on the Porch and would want kept, in a few lines. Never infer anything. It may stay empty.
-- Keep the map's five headings: About the User, Open questions, Sparks, Older, Not an interest. Add any that is missing; About the User goes first.
+- Keep the map's six headings: About the User, How the ideas connect, Open questions, Sparks, Older, Not an interest. Add any that is missing; About the User goes first. Its flowchart matches the entries in Open questions and Sparks; leave it empty if there is nothing to connect yet.
 Change only map.md. Then reply with one or two sentences on what you changed.`;
 
 // The closing statement: a one-off agent with the worker's provider and model (room.mjs).
