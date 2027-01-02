@@ -2353,7 +2353,10 @@ export function App({ version, refresh, navigate = navigatePage }: Props) {
       <summary aria-label="Discussion actions" title="Actions">Actions</summary>
       <div className="menu-items">
         {canSummary && <button type="button" onClick={() => runAction('summary', '/summary', false)}>Summarize</button>}
-        {startAnew && <button type="button" disabled={startAnew.disabled} title={startAnew.reason ?? 'One agent updates the map from this conversation; then the chat clears and every agent starts fresh from the map. This conversation stays in its transcript.'} onClick={() => runAction('new-conversation', '/fresh porch', true)}>{armedActions['new-conversation'] && !startAnew.disabled ? 'Click again: the map is updated, then this chat clears' : 'New conversation'}</button>}
+        {startAnew && <>
+          <button type="button" disabled={startAnew.disabled} aria-describedby="new-conversation-note" title={startAnew.reason ?? 'Checks the map, then starts a fresh chat from it. This chat stays in the transcript.'} onClick={() => runAction('new-conversation', '/fresh porch', true)}>{armedActions['new-conversation'] && !startAnew.disabled ? 'Click again: the map is updated, then this chat clears' : 'New conversation'}</button>
+          <p id="new-conversation-note" className="menu-note">Checks the map, then starts a fresh chat from it. This chat stays in the transcript.</p>
+        </>}
         {room?.active && currentConversions.map((target) => target === 'analysis'
           ? <button key={target} type="button" title={room.research ? 'Keep the folder and start fresh analysis sessions; linked recurring tasks are turned off.' : 'Move it to discussions/ with a .analysis marker: the same agents start fresh sessions with the analyzing rulebook, briefed from its transcripts and latest summary.'} onClick={() => runAction('convert-analysis', '/convert ' + room.active + ' analysis', true)}>{armedActions['convert-analysis'] ? room.research ? 'Click again: research sessions end and scheduled tasks turn off' : 'Click again: it moves to discussions/ as an analysis board' : 'Turn into an analysis board'}</button>
           : target === 'research'

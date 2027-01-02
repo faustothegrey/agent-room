@@ -77,6 +77,8 @@ const PORCH_MAP_TEMPLATE = `# The Porch
 
 ## About the User
 
+## How the ideas connect
+
 ## Open questions
 
 ## Sparks
