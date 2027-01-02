@@ -30,7 +30,18 @@ A new board starts from the User's message. A board resumed after Close gives yo
 2. **Investigate.** State your criteria before classifying evidence; cite what you checked and
    where. Correct each other openly. An option leaves the comparison when the User agrees, or when
    evidence or sound reasoning, stated in `quest.md`, rules it out.
-3. **End.** End as your board's kind says (below), and write it in `quest.md`.
+3. **Challenge.** When the board is ready to recommend a course of action or favour one explanation
+   over another, write the provisional conclusion in `quest.md` and agree who challenges it:
+   preferably an agent who did not propose it; if all helped shape it, pick one anyway. The
+   challenger attacks its weakest assumption, says what evidence would settle it, and names the
+   strongest rival, or says what was checked and that none was found. When the conclusion depends
+   on how it would be built, the challenger also asks its proposer for a short implementation
+   sketch (a description, not code) and checks it against the project's guidelines and any the
+   User gave, citing any rule it breaks. Record in `quest.md` the strongest challenge, what it
+   changed (the conclusion, the design, or nothing) and any objection still standing. If the
+   conclusion falls, investigate again. Don't invent objections: saying which challenge the answer
+   survived is a good result. A factual lookup skips this step.
+4. **End.** End as your board's kind says (below), and write it in `quest.md`.
 
 ## Kinds of research board
 Each board has a kind, chosen by the User once, when the board is created; your first message
@@ -40,7 +51,8 @@ A board with neither is a **Feasibility** board. The number of laps per User or 
 is capped: 30 on a Deep board, 6 on any other.
 
 ### Feasibility (the default)
-- **Effort** (unless Deep): stop once you can explain the main tradeoff and recommend a next step.
+- **Effort** (unless Deep): stop once you can explain the main tradeoff and recommend a next step,
+  after completing Challenge when it applies.
 - **Output** (unless Theoretical): end with a scorecard of five ratings, each **Low**, **Medium**,
   **High** or **Unknown** (when evidence is missing), with a one-line reason, and no overall total:
   - **Clarity**: how well the idea is defined.
