@@ -256,7 +256,7 @@ export const instructionSets = [
     pieces: [
       { id: 'rulebook: citizenship', intent: 'Shared rules for every agent on the platform: purpose, usage line, never answering for the User, stating how you know a claim, and seeing files / the internet.', when: 'every turn (system instructions, layer 1)', ref: 'citizenship' },
       { id: 'rulebook: group-chat', intent: 'Rules for agents in a room conversation: turns, PASS, @name, open disagreement, and pointable tables, diagrams and charts.', when: 'every turn (system instructions, layer 2)', ref: 'group-chat' },
-      { id: 'rulebook: researching', intent: 'Research board rules: quests, Frame → Investigate → End, writing quest.md and learnings.md, no worker, and a section per kind (Feasibility, Deep, Theoretical).', when: 'every turn (system instructions, layer 3)', ref: 'researching' },
+      { id: 'rulebook: researching', intent: 'Research board rules: quests, Frame → Investigate → Challenge → End, writing quest.md and learnings.md, no worker, and a section per kind (Feasibility, Deep, Theoretical).', when: 'every turn (system instructions, layer 3)', ref: 'researching' },
       { id: 'intro', intent: 'Names the agent and the participants, gives the turn order, points at the research rulebooks, names the board\'s kind and which rulebook sections apply, and states the PASS rule.', when: 'first turn only', content: RESEARCH_INTRO },
       { id: 'briefing', intent: 'Whether it is a new or continued research board, its folder, and where to write; a continued session also gets the closing statement and any latest summary.', when: 'once, with the first prompt (after the folder exists)', content: RESEARCH_BRIEFING },
     ],
